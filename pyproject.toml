@@ -21,6 +21,10 @@ extend-exclude = ["apps/voice-runtime/src/voice_runtime/config/models.py"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP", "SIM", "RUF"]
+ignore = ["E501"]  # line length is enforced by ruff format
+
+[tool.ruff.lint.isort]
+known-first-party = ["voice_runtime"]
 
 [tool.mypy]
 strict = true

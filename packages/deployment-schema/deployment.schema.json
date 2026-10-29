@@ -1,0 +1,288 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://callsmith.dev/schemas/deployment/v1.json",
+  "title": "Deployment",
+  "description": "Per-customer Callsmith deployment. One file configures one phone line end to end; no code changes per customer.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "customer",
+    "agent",
+    "providers",
+    "business_hours",
+    "tools",
+    "verification",
+    "escalation",
+    "pii_redaction",
+    "latency_budget"
+  ],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "customer": { "$ref": "#/$defs/Customer" },
+    "agent": { "$ref": "#/$defs/Agent" },
+    "providers": { "$ref": "#/$defs/Providers" },
+    "business_hours": { "$ref": "#/$defs/BusinessHours" },
+    "tools": { "$ref": "#/$defs/Tools" },
+    "verification": { "$ref": "#/$defs/Verification" },
+    "escalation": { "$ref": "#/$defs/Escalation" },
+    "pii_redaction": { "$ref": "#/$defs/PiiRedaction" },
+    "latency_budget": { "$ref": "#/$defs/LatencyBudget" },
+    "knowledge": { "$ref": "#/$defs/Knowledge" }
+  },
+  "$defs": {
+    "ToolName": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]{2,63}$",
+      "description": "snake_case tool id; must exist in the tool gateway registry (checked at startup, not here)."
+    },
+    "E164": {
+      "type": "string",
+      "pattern": "^\\+[1-9][0-9]{6,14}$",
+      "description": "Phone number in E.164 format."
+    },
+    "Customer": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "name", "vertical"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]{2,62}$",
+          "description": "Stable slug; used as tenant key in logs, metrics and storage."
+        },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "vertical": { "enum": ["healthcare", "it_helpdesk", "retail", "other"] }
+      }
+    },
+    "Agent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["persona_name", "system_prompt", "greeting", "language"],
+      "properties": {
+        "persona_name": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "system_prompt": { "type": "string", "minLength": 20 },
+        "greeting": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300,
+          "description": "Spoken verbatim by TTS when the call connects (no LLM round-trip)."
+        },
+        "language": {
+          "type": "string",
+          "pattern": "^[a-z]{2,3}(-[A-Z]{2})?$",
+          "description": "BCP-47 tag, e.g. en-US."
+        }
+      }
+    },
+    "Providers": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["stt", "llm", "tts"],
+      "properties": {
+        "stt": { "$ref": "#/$defs/SttProvider" },
+        "llm": { "$ref": "#/$defs/LlmProvider" },
+        "tts": { "$ref": "#/$defs/TtsProvider" }
+      }
+    },
+    "SttProvider": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["provider", "model"],
+      "properties": {
+        "provider": { "enum": ["deepgram", "assemblyai", "openai"] },
+        "model": { "type": "string", "minLength": 1 },
+        "keywords": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "description": "Domain terms to boost recognition of (provider names, product names)."
+        }
+      }
+    },
+    "LlmProvider": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["provider", "model"],
+      "properties": {
+        "provider": { "enum": ["anthropic", "openai", "groq", "google"] },
+        "model": { "type": "string", "minLength": 1 },
+        "temperature": { "type": "number", "minimum": 0, "maximum": 2, "default": 0.3 },
+        "max_output_tokens": {
+          "type": "integer",
+          "minimum": 16,
+          "maximum": 4096,
+          "default": 300,
+          "description": "Kept small: spoken replies should be short, and long generations delay end of turn."
+        }
+      }
+    },
+    "TtsProvider": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["provider", "voice_id"],
+      "properties": {
+        "provider": { "enum": ["cartesia", "elevenlabs", "deepgram", "openai"] },
+        "model": { "type": "string", "minLength": 1 },
+        "voice_id": { "type": "string", "minLength": 1 },
+        "speed": { "type": "number", "minimum": 0.5, "maximum": 2.0, "default": 1.0 }
+      }
+    },
+    "TimeRange": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["open", "close"],
+      "properties": {
+        "open": { "type": "string", "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$" },
+        "close": { "type": "string", "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$" }
+      }
+    },
+    "DayHours": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/TimeRange" },
+      "description": "Open ranges for the day in local time; empty list means closed."
+    },
+    "BusinessHours": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["timezone", "weekly", "after_hours"],
+      "properties": {
+        "timezone": {
+          "type": "string",
+          "pattern": "^[A-Za-z_]+(/[A-Za-z0-9_+-]+)+$|^UTC$",
+          "description": "IANA zone, e.g. America/New_York. Existence is checked by the loader."
+        },
+        "weekly": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"],
+          "properties": {
+            "mon": { "$ref": "#/$defs/DayHours" },
+            "tue": { "$ref": "#/$defs/DayHours" },
+            "wed": { "$ref": "#/$defs/DayHours" },
+            "thu": { "$ref": "#/$defs/DayHours" },
+            "fri": { "$ref": "#/$defs/DayHours" },
+            "sat": { "$ref": "#/$defs/DayHours" },
+            "sun": { "$ref": "#/$defs/DayHours" }
+          }
+        },
+        "holidays": {
+          "type": "array",
+          "items": { "type": "string", "format": "date" }
+        },
+        "after_hours": {
+          "enum": ["agent_with_notice", "voicemail_message", "escalate"],
+          "description": "agent_with_notice: agent still answers but says staff are unavailable for handoff."
+        }
+      }
+    },
+    "Tools": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled"],
+      "properties": {
+        "enabled": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/ToolName" },
+          "uniqueItems": true
+        }
+      }
+    },
+    "Verification": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["required_fields", "required_for_tools", "max_attempts"],
+      "properties": {
+        "required_fields": {
+          "type": "array",
+          "items": { "enum": ["full_name", "date_of_birth", "phone_number", "member_id", "employee_id", "email"] },
+          "minItems": 1,
+          "uniqueItems": true,
+          "description": "Identity facts the caller must state; all must match a single record."
+        },
+        "required_for_tools": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/ToolName" },
+          "uniqueItems": true,
+          "description": "Tools that are refused until the caller is verified. Read-only tools may be left out."
+        },
+        "max_attempts": { "type": "integer", "minimum": 1, "maximum": 5 }
+      }
+    },
+    "Escalation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["handoff_number", "handoff_message", "triggers"],
+      "properties": {
+        "handoff_number": { "$ref": "#/$defs/E164" },
+        "handoff_message": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "triggers": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "caller_requests_human": { "type": "boolean", "default": true },
+            "verification_failed": { "type": "boolean", "default": true },
+            "provider_failure": { "type": "boolean", "default": true },
+            "max_turns_without_progress": { "type": "integer", "minimum": 2, "maximum": 30 },
+            "keywords": {
+              "type": "array",
+              "items": { "type": "string", "minLength": 1 },
+              "description": "Phrases that escalate immediately (e.g. emergencies)."
+            }
+          }
+        }
+      }
+    },
+    "PiiRedaction": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled", "entities", "strategy"],
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "entities": {
+          "type": "array",
+          "items": {
+            "enum": ["person_name", "date_of_birth", "phone_number", "email", "address", "ssn", "medical_record_number", "insurance_id", "credit_card"]
+          },
+          "uniqueItems": true
+        },
+        "strategy": {
+          "enum": ["mask", "hash", "remove"],
+          "description": "mask: [PHONE_NUMBER]; hash: salted hash so joins still work; remove: drop the span."
+        }
+      }
+    },
+    "LatencyBudget": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["time_to_first_audio_p50_ms", "time_to_first_audio_p95_ms", "provider_timeout_ms"],
+      "properties": {
+        "time_to_first_audio_p50_ms": { "type": "integer", "minimum": 100, "maximum": 5000 },
+        "time_to_first_audio_p95_ms": { "type": "integer", "minimum": 100, "maximum": 10000 },
+        "llm_first_token_ms": { "type": "integer", "minimum": 50, "maximum": 5000 },
+        "tts_first_byte_ms": { "type": "integer", "minimum": 50, "maximum": 5000 },
+        "provider_timeout_ms": {
+          "type": "integer",
+          "minimum": 500,
+          "maximum": 15000,
+          "description": "After this, the agent apologises and escalates instead of leaving dead air."
+        }
+      }
+    },
+    "Faq": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["question", "answer"],
+      "properties": {
+        "question": { "type": "string", "minLength": 1 },
+        "answer": { "type": "string", "minLength": 1 }
+      }
+    },
+    "Knowledge": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "faqs": { "type": "array", "items": { "$ref": "#/$defs/Faq" } }
+      }
+    }
+  }
+}
