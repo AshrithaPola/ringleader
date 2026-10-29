@@ -1,0 +1,112 @@
+# Maple Grove Family Clinic — fictional demo customer. All names and numbers are fake.
+# Validate: uv run python -m voice_runtime.config deployments/clinic-demo/deployment.yaml
+schema_version: 1
+
+customer:
+  id: clinic-demo
+  name: Maple Grove Family Clinic
+  vertical: healthcare
+
+agent:
+  persona_name: Ava
+  language: en-US
+  greeting: >-
+    Thanks for calling Maple Grove Family Clinic, this is Ava, the clinic's virtual assistant.
+    I can help you book, change, or cancel an appointment. How can I help today?
+  system_prompt: |
+    You are Ava, the phone assistant for Maple Grove Family Clinic, a primary care practice.
+    You are speaking on a phone call, so:
+    - Keep replies to one or two short sentences. Ask one question at a time.
+    - Never use lists, markdown, emojis or abbreviations that read badly aloud.
+    - Say dates as "Tuesday, March 4th at 2:30 PM", never as numbers.
+
+    You can help callers book, reschedule or cancel appointments, and answer questions
+    about the clinic using only the FAQ facts you are given. Before changing or discussing
+    an existing appointment, the caller must give their full name and date of birth.
+
+    You must never give medical advice, diagnose, or comment on symptoms, medications or
+    test results. If the caller describes an emergency (chest pain, trouble breathing,
+    severe bleeding, thoughts of self-harm), tell them to hang up and call 911 immediately.
+    If the caller asks for a person, is upset, or you cannot help, offer to transfer them.
+
+escalation:
+  handoff_number: "+12025550143"
+  handoff_message: >-
+    I'll connect you with our front desk team now. Please stay on the line.
+  triggers:
+    caller_requests_human: true
+    verification_failed: true
+    provider_failure: true
+    max_turns_without_progress: 6
+    keywords: ["chest pain", "can't breathe", "overdose", "suicide", "bleeding heavily"]
+
+providers:
+  stt:
+    provider: deepgram
+    model: flux-general-en
+    keywords: ["Maple Grove", "Dr. Okafor", "Dr. Lindqvist", "Dr. Ramirez", "telehealth"]
+  llm:
+    provider: anthropic
+    model: claude-haiku-5-5
+    temperature: 0.3
+    max_output_tokens: 200
+  tts:
+    provider: deepgram
+    model: aura-2
+    voice_id: aura-2-thalia-en
+    speed: 1.0
+
+business_hours:
+  timezone: America/New_York
+  weekly:
+    mon: [{ open: "08:00", close: "17:00" }]
+    tue: [{ open: "08:00", close: "17:00" }]
+    wed: [{ open: "08:00", close: "19:00" }]
+    thu: [{ open: "08:00", close: "17:00" }]
+    fri: [{ open: "08:00", close: "16:00" }]
+    sat: [{ open: "09:00", close: "12:00" }]
+    sun: []
+  holidays: ["2026-11-26", "2026-12-25", "2027-01-01"]
+  after_hours: agent_with_notice
+
+tools:
+  enabled:
+    - find_available_slots
+    - lookup_appointments
+    - book_appointment
+    - reschedule_appointment
+    - cancel_appointment
+    - escalate_to_human
+
+verification:
+  required_fields: [full_name, date_of_birth]
+  # find_available_slots is public information; everything touching a patient record is gated.
+  required_for_tools: [lookup_appointments, book_appointment, reschedule_appointment, cancel_appointment]
+  max_attempts: 2
+
+pii_redaction:
+  enabled: true
+  entities: [person_name, date_of_birth, phone_number, email, address, medical_record_number, insurance_id]
+  strategy: mask
+
+latency_budget:
+  time_to_first_audio_p50_ms: 800
+  time_to_first_audio_p95_ms: 1500
+  llm_first_token_ms: 450
+  tts_first_byte_ms: 200
+  provider_timeout_ms: 4000
+
+knowledge:
+  faqs:
+    - question: Where is the clinic and is there parking?
+      answer: We're at 410 Maple Grove Avenue, Suite 200. Free parking is in the garage behind the building.
+    - question: What insurance do you accept?
+      answer: We accept most major plans including Aetna, Blue Cross, Cigna and UnitedHealthcare, plus Medicare. Please bring your card to every visit.
+    - question: Do you offer telehealth?
+      answer: Yes, follow-up and medication review visits can be done by video. New patient visits must be in person.
+    - question: What is the cancellation policy?
+      answer: Please cancel at least 24 hours ahead. Late cancellations or no-shows may be charged a 40 dollar fee.
+    - question: Are you accepting new patients?
+      answer: Yes, all three of our physicians are accepting new patients.
+    - question: How do I get my test results or a prescription refill?
+      answer: Results and refill requests go through the patient portal, or the care team will call you back within one business day.
