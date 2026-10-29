@@ -1,0 +1,44 @@
+[project]
+name = "callsmith"
+version = "0.1.0"
+description = "Config-driven, phone-callable voice agent platform for customer service"
+requires-python = ">=3.12"
+dependencies = ["voice-runtime"]
+
+[tool.uv]
+package = false
+
+[tool.uv.workspace]
+members = ["apps/voice-runtime"]
+
+[tool.uv.sources]
+voice-runtime = { workspace = true }
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+extend-exclude = ["apps/voice-runtime/src/voice_runtime/config/models.py"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM", "RUF"]
+
+[tool.mypy]
+strict = true
+python_version = "3.12"
+plugins = ["pydantic.mypy"]
+files = ["apps/voice-runtime/src", "scripts"]
+
+[tool.pytest.ini_options]
+testpaths = ["apps/voice-runtime/tests"]
+markers = ["db: needs a running, seeded Postgres (make up && make seed)"]
+
+[dependency-groups]
+dev = [
+    "datamodel-code-generator==0.87.0",
+    "jsonschema==4.26.0",
+    "mypy==2.4.1",
+    "pytest==9.2.0",
+    "ruff==0.17.3",
+    "types-jsonschema==4.26.0.20261006",
+    "types-pyyaml==6.0.12.20260906",
+]
