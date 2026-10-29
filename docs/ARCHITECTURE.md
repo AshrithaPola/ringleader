@@ -1,0 +1,85 @@
+# Architecture
+
+## Principle: one platform, many deployments
+
+Every customer-specific choice (prompt, greeting, voice, providers, hours, enabled tools,
+verification, escalation, redaction, latency targets) lives in
+`deployments/<customer>/deployment.yaml`. The runtime code has no `if customer == ...` branches.
+Adding the IT helpdesk customer should be a new YAML file plus any *generic* tools it needs in
+the gateway, with no changes to the voice runtime.
+
+```mermaid
+flowchart LR
+    caller((Caller)) -->|PSTN| twilio[Twilio]
+    twilio <-->|Media Streams WS| rt
+
+    subgraph live[Live call path · budget ~300-800 ms per turn]
+        rt[voice-runtime<br/>FastAPI + Pipecat]
+        rt <--> stt[STT]
+        rt <--> llm[LLM]
+        rt <--> tts[TTS]
+        rt <-->|typed tool calls| gw[tool-gateway<br/>TypeScript]
+        gw <--> pg[(Postgres)]
+    end
+
+    cfg[/deployment.yaml/] -->|validated at startup| rt
+    cfg --> gw
+    rt -->|/metrics| prom[Prometheus] --> graf[Grafana]
+    rt -->|transcripts| pg
+
+    subgraph post[Post-call path · minutes, never blocks a call]
+        pg -->|redacted batch export| sf[(Snowflake<br/>Cortex)]
+    end
+    dash[dashboard] --> pg
+```
+
+## Components
+
+| Component | Phase | Role |
+|---|---|---|
+| `packages/deployment-schema` | 0 | JSON Schema for `deployment.yaml`; source for Python and TS types |
+| `apps/voice-runtime` | 0–1 | Loads a deployment, runs the Pipecat pipeline per call, emits metrics, writes transcripts |
+| `infra/` | 0 | Postgres, Prometheus, Grafana via Docker Compose |
+| `apps/tool-gateway` | 2 | Typed, authenticated, audited tools over Postgres |
+| evals | 3 | Simulated callers; latency, task success, escalation precision/recall |
+| Snowflake | 4 | Post-call analytics only |
+| `apps/dashboard` | 5 | Operator UI |
+
+## Why Snowflake is never on the live path
+
+A voice turn has roughly 300–800 ms from the end of caller speech to first agent audio before it
+feels laggy. STT finalization, LLM first token and TTS first byte already consume most of that.
+Warehouse queries are seconds, not milliseconds. So the live path only touches Postgres
+(single-digit ms indexed lookups), and Snowflake receives redacted data after the call ends.
+
+## Data model (Phase 0)
+
+`providers` → `appointment_slots` ← `appointments` → `patients`. All tables carry `customer_id`.
+
+- **Exclusion constraint** on `appointment_slots (provider_id, tstzrange)`: a provider can't
+  have overlapping slots, enforced by the database rather than application code.
+- **Partial unique index** on `appointments (slot_id) where status = 'booked'`: two concurrent
+  booking calls for the same slot can't both succeed. The loser gets a unique violation, which
+  the Phase 2 tool turns into "that time was just taken, here are alternatives".
+- **`patients_verify_idx`** on `(customer_id, lower(last_name), date_of_birth)` backs caller
+  verification (name + DOB).
+
+## PHI data flow
+
+All seed data is synthetic. This section describes where PHI *would* flow in a real deployment
+and how each hop is protected. (Designed with HIPAA in mind; not a compliance claim.)
+
+| Where | PHI present | Protection |
+|---|---|---|
+| Phone audio (Twilio) | Voice, spoken name/DOB | Twilio BAA required; TLS media streams; recording disabled by default |
+| STT / LLM / TTS providers | Transcribed speech, prompts | Only use providers under a BAA with zero data retention; TLS; nothing stored provider-side |
+| voice-runtime memory | Conversation context | Per-call only, never cached across calls; logs carry `call_id`/`turn_id`, **not transcript text** |
+| `patients`, `appointments.reason` | Identity, visit reason | Postgres encryption at rest + TLS in prod; access only through the tool gateway's scoped service token |
+| Tool gateway audit log | Who did what to which record | Record IDs, not values; append-only |
+| Transcripts table (Phase 1) | Full conversation | Stored pre-redaction for the retention window only; redaction hook runs before any export |
+| Snowflake (Phase 4) | **None** | Only redacted transcripts (per `pii_redaction`) and outcome labels |
+| Metrics / Grafana | **None** | Labels are `customer_id`, provider, outcome; never caller data |
+
+Verification gates every tool that reads or changes a patient record
+(`verification.required_for_tools`). An unverified caller can still hear available slots and
+FAQ answers, which contain no PHI.
