@@ -19,12 +19,12 @@ jobs:
           POSTGRES_USER: callsmith
           POSTGRES_PASSWORD: callsmith-local-only
           POSTGRES_DB: callsmith
-        ports: ["5432:5432"]
+        ports: ["5433:5432"]  # same host port as infra/docker-compose.yml
         options: >-
           --health-cmd "pg_isready -U callsmith -d callsmith"
           --health-interval 2s --health-timeout 3s --health-retries 30
     env:
-      DATABASE_URL: postgresql://callsmith:callsmith-local-only@localhost:5432/callsmith
+      DATABASE_URL: postgresql://callsmith:callsmith-local-only@localhost:5433/callsmith
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: astral-sh/setup-uv@v10.3.3

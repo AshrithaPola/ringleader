@@ -59,7 +59,8 @@ deployment.yaml: invalid deployment config
   - verification.required_for_tools: not in tools.enabled: delete_everything
 ```
 
-Local services: Grafana http://localhost:3000 (admin / see `.env`), Prometheus http://localhost:9090.
+Local services: Postgres on `localhost:5433` (not 5432, to avoid clashing with a local or WSL
+Postgres), Grafana http://localhost:3000 (admin / see `.env`), Prometheus http://localhost:9090.
 
 ## Layout
 
