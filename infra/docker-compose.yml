@@ -1,4 +1,4 @@
-name: callsmith
+name: ringleader
 
 services:
   postgres:

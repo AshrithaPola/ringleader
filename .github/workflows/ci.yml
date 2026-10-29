@@ -16,15 +16,15 @@ jobs:
       postgres:
         image: postgres:18.6
         env:
-          POSTGRES_USER: callsmith
-          POSTGRES_PASSWORD: callsmith-local-only
-          POSTGRES_DB: callsmith
+          POSTGRES_USER: ringleader
+          POSTGRES_PASSWORD: ringleader-local-only
+          POSTGRES_DB: ringleader
         ports: ["5433:5432"]  # same host port as infra/docker-compose.yml
         options: >-
-          --health-cmd "pg_isready -U callsmith -d callsmith"
+          --health-cmd "pg_isready -U ringleader -d ringleader"
           --health-interval 2s --health-timeout 3s --health-retries 30
     env:
-      DATABASE_URL: postgresql://callsmith:callsmith-local-only@localhost:5433/callsmith
+      DATABASE_URL: postgresql://ringleader:ringleader-local-only@localhost:5433/ringleader
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: astral-sh/setup-uv@v10.3.3

@@ -1,8 +1,8 @@
-# Callsmith
+# Ring Leader
 
 **A phone-callable voice agent platform for customer service, deployed per customer with one config file.**
 
-Callsmith answers real phone calls, holds a natural conversation (streaming STT → LLM → TTS with
+Ring Leader answers real phone calls, holds a natural conversation (streaming STT → LLM → TTS with
 barge-in), takes actions through typed, audited tools, and hands off to a human when it should.
 Each customer is a `deployment.yaml`: persona, voice, providers, hours, tools, caller
 verification, escalation, PII redaction and latency budgets. The first customer is a clinic

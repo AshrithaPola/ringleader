@@ -1,7 +1,7 @@
 [project]
 name = "voice-runtime"
 version = "0.1.0"
-description = "Callsmith voice runtime: FastAPI + Pipecat call handling, configured per deployment"
+description = "Ring Leader voice runtime: FastAPI + Pipecat call handling, configured per deployment"
 requires-python = ">=3.12"
 dependencies = [
     "psycopg[binary]==3.3.6",

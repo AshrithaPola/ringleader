@@ -1,5 +1,5 @@
 [project]
-name = "callsmith"
+name = "ringleader"
 version = "0.1.0"
 description = "Config-driven, phone-callable voice agent platform for customer service"
 requires-python = ">=3.12"

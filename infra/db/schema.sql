@@ -1,4 +1,4 @@
--- Callsmith clinic domain schema. Idempotent: safe to apply on every `make seed`.
+-- Ring Leader clinic domain schema. Idempotent: safe to apply on every `make seed`.
 -- PHI lives only in `patients` (and appointment.reason). See docs/ARCHITECTURE.md#phi-data-flow.
 -- Every row carries customer_id: one database serves many deployments, scoped by tenant.
 

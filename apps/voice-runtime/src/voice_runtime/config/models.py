@@ -256,7 +256,7 @@ class Providers(BaseModel):
 
 class Deployment(BaseModel):
     """
-    Per-customer Callsmith deployment. One file configures one phone line end to end; no code changes per customer.
+    Per-customer Ring Leader deployment. One file configures one phone line end to end; no code changes per customer.
     """
 
     model_config = ConfigDict(

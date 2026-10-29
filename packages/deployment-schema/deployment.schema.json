@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://callsmith.dev/schemas/deployment/v1.json",
+  "$id": "https://ringleader.dev/schemas/deployment/v1.json",
   "title": "Deployment",
-  "description": "Per-customer Callsmith deployment. One file configures one phone line end to end; no code changes per customer.",
+  "description": "Per-customer Ring Leader deployment. One file configures one phone line end to end; no code changes per customer.",
   "type": "object",
   "additionalProperties": false,
   "required": [
