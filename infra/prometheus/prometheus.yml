@@ -1,0 +1,8 @@
+global:
+  scrape_interval: 5s
+
+scrape_configs:
+  # voice-runtime exposes /metrics from Phase 1; until then this target shows as down.
+  - job_name: voice-runtime
+    static_configs:
+      - targets: ["host.docker.internal:8000"]
