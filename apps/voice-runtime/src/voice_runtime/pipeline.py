@@ -12,15 +12,27 @@ from pipecat.frames.frames import TTSSpeakFrame
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.worker import PipelineParams, PipelineWorker
 from pipecat.processors.aggregators.llm_context import LLMContext
-from pipecat.processors.aggregators.llm_response_universal import LLMContextAggregatorPair
+from pipecat.processors.aggregators.llm_response_universal import (
+    LLMContextAggregatorPair,
+    LLMUserAggregatorParams,
+)
 from pipecat.services.anthropic.llm import AnthropicLLMService
 from pipecat.services.deepgram.flux.stt import DeepgramFluxSTTService
 from pipecat.services.deepgram.tts import DeepgramTTSService
 from pipecat.transports.base_transport import BaseTransport
+from pipecat.turns.user_mute import FunctionCallUserMuteStrategy
+from pipecat.turns.user_start import MinWordsUserTurnStartStrategy
+from pipecat.turns.user_stop import ExternalUserTurnStopStrategy
+from pipecat.turns.user_turn_strategies import UserTurnStrategies
 
 from voice_runtime.config import Deployment
 from voice_runtime.hours import describe_hours, describe_now
 from voice_runtime.tools import tools_for
+
+# Turn-taking tuning; reasoning in docs/DECISIONS.md (D13).
+EOT_THRESHOLD = 0.7  # Flux end-of-turn confidence needed to reply
+EOT_TIMEOUT_MS = 3000  # reply after this much silence even if Flux is unsure
+MIN_WORDS_TO_INTERRUPT = 2  # while Ava speaks; "mm-hmm" shouldn't cut her off
 
 
 class UnsupportedProviderError(ValueError):
@@ -93,7 +105,12 @@ def build_services(
 
     stt = DeepgramFluxSTTService(
         api_key=_require(env, "DEEPGRAM_API_KEY"),
-        settings=DeepgramFluxSTTService.Settings(model=p.stt.model, keyterm=p.stt.keywords or []),
+        settings=DeepgramFluxSTTService.Settings(
+            model=p.stt.model,
+            keyterm=p.stt.keywords or [],
+            eot_threshold=EOT_THRESHOLD,
+            eot_timeout_ms=EOT_TIMEOUT_MS,
+        ),
     )
     llm = AnthropicLLMService(
         api_key=_require(env, "ANTHROPIC_API_KEY"),
@@ -110,11 +127,23 @@ def build_services(
     return stt, llm, tts
 
 
+def user_turn_params() -> LLMUserAggregatorParams:
+    return LLMUserAggregatorParams(
+        user_turn_strategies=UserTurnStrategies(
+            # Barge-in needs words, not just sound; Flux still decides when the turn ends.
+            start=[MinWordsUserTurnStartStrategy(min_words=MIN_WORDS_TO_INTERRUPT)],
+            stop=[ExternalUserTurnStopStrategy()],
+        ),
+        # A barge-in mid-tool-call would cancel it; in Phase 2 that's a half-made booking.
+        user_mute_strategies=[FunctionCallUserMuteStrategy()],  # type: ignore[no-untyped-call]
+    )
+
+
 def build_worker(transport: BaseTransport, d: Deployment, env: Mapping[str, str]) -> PipelineWorker:
     stt, llm, tts = build_services(d, env)
     tools = tools_for(d)
     context = LLMContext(tools=ToolsSchema(standard_tools=tools)) if tools else LLMContext()
-    aggregators = LLMContextAggregatorPair(context)
+    aggregators = LLMContextAggregatorPair(context, user_params=user_turn_params())
 
     pipeline = Pipeline(
         [

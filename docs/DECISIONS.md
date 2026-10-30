@@ -129,3 +129,25 @@ Short entries: **decision**, alternatives considered, why. Newest last.
 - **Provider checks:** Limits the provider-neutral schema can't express (Aura speed 0.7-1.5, Flux
   model ids, Aura voice ids, sampling params on Claude models) are checked at load time, so a bad
   config fails before the first call instead of on a caller's first turn.
+
+## D13. Turn-taking: Flux decides when a turn ends, words decide barge-in
+
+Values live at the top of `apps/voice-runtime/src/voice_runtime/pipeline.py`.
+
+| Setting | Value | Default | Why |
+|---|---|---|---|
+| Flux `eot_threshold` | 0.7 | 0.7 | Deepgram's recommended balance. Lower replies sooner but cuts off callers mid-thought ("my date of birth is... March 3rd"). Revisit with step 4 latency data. |
+| Flux `eot_timeout_ms` | 3000 | 5000 | Hard cap on silence before Ava replies when Flux is unsure. 5 s of dead air on a phone sounds like a dropped call; under ~2.5 s risks cutting into a caller spelling a name letter by letter. |
+| Barge-in while Ava speaks | 2+ words | any speech | Backchannels ("mm-hmm", "okay") during a read-back shouldn't stop her. "Wait, that's wrong" does. When Ava is silent, one word ("yes") still starts a turn. |
+| User input during a tool call | muted | not muted | An interruption cancels the in-flight tool call; in Phase 2 that could leave a half-written booking. Calls are sub-second, so callers barely notice. |
+| Eager end-of-turn | off | off | Would start the LLM on Flux's *predicted* end of turn and save roughly 150-300 ms, but costs an LLM call per prediction and could speculatively fire a booking tool on a turn the caller then continues. Revisit once tools are idempotent and we have step 4 numbers. |
+
+- **No local VAD (Silero).** Flux does voice activity and end-of-turn detection server-side,
+  on the same audio it transcribes, using both acoustics and meaning. A local VAD would make
+  barge-in ~200 ms faster but triggers on coughs, line noise and backchannels, which on 8 kHz
+  phone audio is the most common complaint about voice bots. Transcribed words are a sturdier
+  barge-in signal.
+- **Trade-off accepted:** a lone word said *while Ava is talking* ("no") is not a turn on its
+  own. In practice callers say "no, it's..." (2+ words) or wait for "is that right?".
+- Tests drive real frames through the user aggregator: backchannels don't interrupt, a
+  correction does, a one-word answer to a question starts a turn.
