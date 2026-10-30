@@ -62,3 +62,28 @@ create index if not exists appointments_patient_idx on appointments (patient_id)
 -- At most one live booking per slot; cancelled rows don't block rebooking.
 create unique index if not exists appointments_one_booking_per_slot
     on appointments (slot_id) where status = 'booked';
+
+-- Calls and their transcripts. Written once at call end by the voice runtime.
+-- PHI: transcript text holds whatever the caller said until redaction runs (see `redacted`).
+create table if not exists calls (
+    id          uuid primary key,  -- the runtime's call_id, so rows join to log lines
+    customer_id text not null,
+    channel     text not null check (channel in ('webrtc', 'phone')),
+    started_at  timestamptz not null,
+    ended_at    timestamptz not null,
+    check (ended_at >= started_at)
+);
+create index if not exists calls_customer_started_idx on calls (customer_id, started_at desc);
+
+create table if not exists transcript_turns (
+    id          uuid primary key default uuidv7(),
+    customer_id text not null,
+    call_id     uuid not null references calls (id) on delete cascade,
+    seq         integer not null check (seq >= 0),
+    role        text not null check (role in ('caller', 'agent')),
+    text        text not null,
+    interrupted boolean not null default false,  -- agent turn cut off by the caller
+    redacted    boolean not null,  -- false = raw text; lets a backfill find unredacted rows
+    spoken_at   timestamptz not null,
+    unique (call_id, seq)  -- also the index for the call_id foreign key
+);

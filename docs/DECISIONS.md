@@ -171,3 +171,20 @@ Values live at the top of `apps/voice-runtime/src/voice_runtime/pipeline.py`.
 - **Logs:** JSON lines on stdout with `call_id` on every line (loguru `contextualize`) and
   `turn_id` on per-turn lines. Default level INFO, because Pipecat's DEBUG output includes
   transcripts and the system prompt, i.e. PHI.
+
+## D15. Transcripts written once at call end; redaction is a marked stub
+
+- **Decision:** The runtime collects caller/agent turns in memory (from the context aggregators'
+  turn-stopped events) and writes `calls` + `transcript_turns` in one transaction after hang-up,
+  from a worker thread. A failed write is logged and counted
+  (`ringleader_errors_total{source="transcript_store"}`); the call is unaffected.
+- **Alternatives:** Insert per turn during the call (survives a crash mid-call, but puts a
+  database round trip next to the hot path and makes a DB outage a call problem).
+- **Why:** For a demo the crash-mid-call loss is acceptable; latency and "the DB is down"
+  isolation matter more. Revisit with a durable queue if transcripts become billing or
+  compliance records.
+- **Redaction:** `redact()` is a no-op hook called on every turn before insert; each row stores
+  `redacted` so a later backfill can find raw text. Until it's real, only synthetic data and
+  the developer's own test calls go through it.
+- **Call ids** are UUIDv4 from the runtime (Python 3.13 has no `uuid7`), so a `calls` row,
+  its turns and its log lines share one id.

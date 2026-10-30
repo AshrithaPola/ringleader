@@ -1,0 +1,91 @@
+import asyncio
+import os
+import uuid
+from datetime import UTC, datetime
+from pathlib import Path
+
+import psycopg
+import pytest
+from pipecat.processors.aggregators.llm_context import LLMContext
+from pipecat.processors.aggregators.llm_response_universal import (
+    AssistantTurnStoppedMessage,
+    LLMContextAggregatorPair,
+    UserTurnStoppedMessage,
+)
+
+from voice_runtime.config import load_deployment
+from voice_runtime.transcripts import Transcript, Turn, redact, save_transcript
+
+CLINIC = load_deployment(Path(__file__).parents[3] / "deployments/clinic-demo/deployment.yaml")
+TS = "2026-10-30T23:45:00.000+00:00"
+
+
+def test_collects_caller_and_agent_turns_in_order() -> None:
+    pair = LLMContextAggregatorPair(LLMContext())
+    t = Transcript(str(uuid.uuid4()), "clinic-demo", "webrtc")
+    t.attach(pair)
+
+    async def run() -> None:
+        await pair.assistant()._call_event_handler(
+            "on_assistant_turn_stopped",
+            AssistantTurnStoppedMessage(
+                content="Thanks for calling.", interrupted=False, timestamp=TS
+            ),
+        )
+        await pair.user()._call_event_handler(
+            "on_user_turn_stopped",
+            None,
+            UserTurnStoppedMessage(content="What are your hours?", timestamp=TS),
+        )
+        await pair.user()._call_event_handler(
+            "on_user_turn_stopped", None, UserTurnStoppedMessage(content="", timestamp=TS)
+        )
+        await pair.assistant()._call_event_handler(
+            "on_assistant_turn_stopped",
+            AssistantTurnStoppedMessage(content="We're open", interrupted=True, timestamp=TS),
+        )
+
+    asyncio.run(run())
+    assert [(x.role, x.text, x.interrupted) for x in t.turns] == [
+        ("agent", "Thanks for calling.", False),
+        ("caller", "What are your hours?", False),  # the empty turn is skipped
+        ("agent", "We're open", True),
+    ]
+    assert t.turns[0].spoken_at == datetime(2026, 10, 30, 23, 45, tzinfo=UTC)
+
+
+def test_redaction_hook_is_a_marked_noop() -> None:
+    assert redact("My DOB is March 3rd", CLINIC.pii_redaction) == ("My DOB is March 3rd", False)
+
+
+@pytest.mark.db
+def test_save_transcript_round_trip() -> None:
+    dsn = os.environ.get("DATABASE_URL")
+    if not dsn:
+        pytest.fail("DATABASE_URL not set; run via `make test` after `make up && make seed`")
+    call_id = str(uuid.uuid4())
+    now = datetime.now(UTC)
+    t = Transcript(call_id, "clinic-demo", "webrtc", started_at=now)
+    t.turns = [
+        Turn("agent", "Thanks for calling.", now),
+        Turn("caller", "What are your hours?", now),
+        Turn("agent", "We're open", now, interrupted=True),
+    ]
+    save_transcript(dsn, t, CLINIC.pii_redaction)
+    with psycopg.connect(dsn) as conn:
+        try:
+            rows = conn.execute(
+                "select seq, role, text, interrupted, redacted from transcript_turns"
+                " where call_id = %s order by seq",
+                (call_id,),
+            ).fetchall()
+            assert rows == [
+                (0, "agent", "Thanks for calling.", False, False),
+                (1, "caller", "What are your hours?", False, False),
+                (2, "agent", "We're open", True, False),
+            ]
+            channel = conn.execute("select channel from calls where id = %s", (call_id,)).fetchone()
+            assert channel == ("webrtc",)
+        finally:
+            conn.execute("delete from calls where id = %s", (call_id,))  # cascades to turns
+            conn.commit()

@@ -1,0 +1,92 @@
+"""Collect a call's transcript and save it to Postgres when the call ends.
+
+Saving happens once, after the caller hangs up, so the database is never on the latency path
+and a database outage never reaches the caller.
+"""
+
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from typing import Any, Literal
+
+import psycopg
+from pipecat.processors.aggregators.llm_response_universal import (
+    AssistantTurnStoppedMessage,
+    LLMContextAggregatorPair,
+    UserTurnStoppedMessage,
+)
+
+from voice_runtime.config.models import PiiRedaction
+
+
+def redact(text: str, policy: PiiRedaction) -> tuple[str, bool]:
+    """Return (text, was_redacted).
+
+    shortcut: no-op until the redaction service lands; rows are stored with redacted=false so
+    a backfill can find them. Upgrade before any real caller data is stored.
+    """
+    return text, False
+
+
+@dataclass
+class Turn:
+    role: Literal["caller", "agent"]
+    text: str
+    spoken_at: datetime
+    interrupted: bool = False
+
+
+@dataclass
+class Transcript:
+    call_id: str
+    customer_id: str
+    channel: Literal["webrtc", "phone"]
+    started_at: datetime = field(default_factory=lambda: datetime.now(UTC))
+    turns: list[Turn] = field(default_factory=list)
+
+    def attach(self, aggregators: LLMContextAggregatorPair) -> None:
+        async def caller(_agg: Any, _strategy: Any, msg: UserTurnStoppedMessage) -> None:
+            if msg.content:
+                self.turns.append(Turn("caller", msg.content, _when(msg.timestamp)))
+
+        async def agent(_agg: Any, msg: AssistantTurnStoppedMessage) -> None:
+            if msg.content:
+                self.turns.append(Turn("agent", msg.content, _when(msg.timestamp), msg.interrupted))
+
+        aggregators.user().add_event_handler("on_user_turn_stopped", caller)
+        aggregators.assistant().add_event_handler("on_assistant_turn_stopped", agent)
+
+
+def _when(iso: str) -> datetime:
+    return datetime.fromisoformat(iso) if iso else datetime.now(UTC)
+
+
+def save_transcript(dsn: str, t: Transcript, policy: PiiRedaction) -> None:
+    """Blocking; call via asyncio.to_thread. (psycopg async can't run on Windows' Proactor loop.)"""
+    rows = []
+    for seq, turn in enumerate(t.turns):
+        text, redacted = redact(turn.text, policy)
+        rows.append(
+            (
+                t.customer_id,
+                t.call_id,
+                seq,
+                turn.role,
+                text,
+                turn.interrupted,
+                redacted,
+                turn.spoken_at,
+            )
+        )
+    with psycopg.connect(dsn) as conn, conn.transaction():
+        conn.execute(
+            "insert into calls (id, customer_id, channel, started_at, ended_at)"
+            " values (%s, %s, %s, %s, %s)",
+            (t.call_id, t.customer_id, t.channel, t.started_at, datetime.now(UTC)),
+        )
+        with conn.cursor() as cur:
+            cur.executemany(
+                "insert into transcript_turns"
+                " (customer_id, call_id, seq, role, text, interrupted, redacted, spoken_at)"
+                " values (%s, %s, %s, %s, %s, %s, %s, %s)",
+                rows,
+            )

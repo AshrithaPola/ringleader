@@ -29,6 +29,7 @@ from voice_runtime.config import Deployment
 from voice_runtime.hours import describe_hours, describe_now
 from voice_runtime.observability import TurnLatencyObserver
 from voice_runtime.tools import tools_for
+from voice_runtime.transcripts import Transcript
 
 # Turn-taking tuning; reasoning in docs/DECISIONS.md (D13).
 EOT_THRESHOLD = 0.7  # Flux end-of-turn confidence needed to reply
@@ -140,11 +141,18 @@ def user_turn_params() -> LLMUserAggregatorParams:
     )
 
 
-def build_worker(transport: BaseTransport, d: Deployment, env: Mapping[str, str]) -> PipelineWorker:
+def build_worker(
+    transport: BaseTransport,
+    d: Deployment,
+    env: Mapping[str, str],
+    transcript: Transcript | None = None,
+) -> PipelineWorker:
     stt, llm, tts = build_services(d, env)
     tools = tools_for(d)
     context = LLMContext(tools=ToolsSchema(standard_tools=tools)) if tools else LLMContext()
     aggregators = LLMContextAggregatorPair(context, user_params=user_turn_params())
+    if transcript:
+        transcript.attach(aggregators)
 
     pipeline = Pipeline(
         [
