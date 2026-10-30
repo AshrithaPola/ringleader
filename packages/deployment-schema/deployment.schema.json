@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://ringleader.dev/schemas/deployment/v1.json",
+  "$id": "https://github.com/ashrithaumd/ringleader/blob/main/packages/deployment-schema/deployment.schema.json",
   "title": "Deployment",
   "description": "Per-customer Ring Leader deployment. One file configures one phone line end to end; no code changes per customer.",
   "type": "object",
