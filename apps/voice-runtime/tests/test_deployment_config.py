@@ -58,6 +58,32 @@ def test_clinic_values_parse() -> None:
             lambda r: r["latency_budget"].update(time_to_first_audio_p50_ms=2000),
             "p50_ms must be <=",
         ),
+        # Provider/model capabilities the schema can't express.
+        (
+            lambda r: r["providers"]["llm"].update(temperature=0.3),
+            "providers.llm.temperature: not supported by claude-haiku-5-5",
+        ),
+        (
+            lambda r: r["providers"]["llm"].update(top_p=0.9),
+            "providers.llm.top_p: not supported by claude-haiku-5-5",
+        ),
+        (
+            lambda r: r["providers"]["tts"].update(speed=1.8),
+            "providers.tts.speed: Deepgram Aura supports 0.7 to 1.5, got 1.8",
+        ),
+        (
+            lambda r: r["providers"]["tts"].update(voice_id="sonic-english"),
+            "not a Deepgram Aura voice",
+        ),
+        (
+            lambda r: r["providers"]["stt"].update(model="nova-3"),
+            "not a Deepgram Flux model",
+        ),
+        (lambda r: r.pop("confirmation"), "confirmation: Field required"),
+        (
+            lambda r: r["confirmation"].update(spell_fields=["date_of_birth"]),
+            "confirmation.spell_fields.0",
+        ),
     ],
     ids=[
         "missing",
@@ -68,6 +94,13 @@ def test_clinic_values_parse() -> None:
         "hours",
         "tool-subset",
         "p50>p95",
+        "temperature-on-claude",
+        "top_p-on-claude",
+        "aura-speed",
+        "aura-voice",
+        "flux-model",
+        "no-confirmation",
+        "spell-dob",
     ],
 )
 def test_invalid_config_fails_clearly(tmp_path: Path, mutate: Any, expected: str) -> None:

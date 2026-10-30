@@ -5,12 +5,19 @@ Rules JSON Schema cannot express are checked here, after the shape is known to b
 """
 
 from pathlib import Path
+from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import yaml
 from pydantic import ValidationError
+from pydantic_core import ErrorDetails
 
 from voice_runtime.config.models import Deployment
+
+# Limits of the providers/models the runtime wires, which the provider-neutral schema can't know.
+AURA_SPEED_RANGE = (0.7, 1.5)
+# Anthropic 400s on these for current Claude models (and on every model from API 2026-10-21).
+ANTHROPIC_UNSUPPORTED_PARAMS = {"temperature", "top_p", "top_k"}
 
 
 class DeploymentConfigError(Exception):
@@ -31,15 +38,45 @@ def load_deployment(path: Path) -> Deployment:
     try:
         deployment = Deployment.model_validate(raw)
     except ValidationError as e:
-        problems = [
-            f"{'.'.join(str(p) for p in err['loc']) or '<root>'}: {err['msg']}"
-            for err in e.errors()
-        ]
+        problems = [_explain(err, raw) for err in e.errors()]
         raise DeploymentConfigError(path, problems) from e
     problems = _semantic_problems(deployment)
     if problems:
         raise DeploymentConfigError(path, problems)
     return deployment
+
+
+def _explain(err: ErrorDetails, raw: Any) -> str:
+    loc = err["loc"]
+    where = ".".join(str(p) for p in loc) or "<root>"
+    llm = raw.get("providers", {}).get("llm", {}) if isinstance(raw, dict) else {}
+    if (
+        err["type"] == "extra_forbidden"
+        and loc[:2] == ("providers", "llm")
+        and loc[-1] in ANTHROPIC_UNSUPPORTED_PARAMS
+        and isinstance(llm, dict)
+        and llm.get("provider") == "anthropic"
+    ):
+        return f"{where}: not supported by {llm.get('model')} (Anthropic rejects sampling parameters); remove it"
+    return f"{where}: {err['msg']}"
+
+
+def _provider_problems(d: Deployment) -> list[str]:
+    problems = []
+    stt, tts = d.providers.stt, d.providers.tts
+    if stt.provider == "deepgram" and not stt.model.startswith("flux-"):
+        problems.append(f"providers.stt.model: {stt.model!r} is not a Deepgram Flux model (flux-*)")
+    if tts.provider == "deepgram":
+        lo, hi = AURA_SPEED_RANGE
+        if tts.speed is not None and not lo <= tts.speed <= hi:
+            problems.append(
+                f"providers.tts.speed: Deepgram Aura supports {lo} to {hi}, got {tts.speed}"
+            )
+        if not tts.voice_id.startswith("aura-"):
+            problems.append(
+                f"providers.tts.voice_id: {tts.voice_id!r} is not a Deepgram Aura voice"
+            )
+    return problems
 
 
 def _semantic_problems(d: Deployment) -> list[str]:
@@ -67,4 +104,4 @@ def _semantic_problems(d: Deployment) -> list[str]:
         problems.append(
             "latency_budget: time_to_first_audio_p50_ms must be <= time_to_first_audio_p95_ms"
         )
-    return problems
+    return problems + _provider_problems(d)

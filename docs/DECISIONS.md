@@ -111,3 +111,21 @@ Short entries: **decision**, alternatives considered, why. Newest last.
   still sets it fails validation at load time instead of at the first caller's turn. Response
   style is steered through the system prompt; latency/depth through `effort` if we need it.
   A test asserts the outgoing request carries no sampling params.
+
+## D12. Hours and "open now" computed in code; confirmation is config
+
+- **Decision:** The system prompt carries the weekly hours, upcoming holidays, the current time in
+  the clinic's timezone, and a precomputed "open/closed right now, next opens at ..." line. The
+  prompt is built once per call. A `confirmation` section in deployment.yaml lists which fields
+  are spelled (`spell_fields`) and which are read back for a yes before booking
+  (`read_back_fields`); empty lists turn each off.
+- **Alternatives:** Give the LLM raw hours and let it work out open/closed; a `get_hours` tool;
+  hard-code the confirmation steps in the prompt.
+- **Why:** LLMs are unreliable at timezone and weekday arithmetic, and a tool call adds a round trip
+  (~300-500 ms) to a common question. The prompt is built per call so "now" is at most a call's
+  length out of date. Speech-to-text misheard "Ashritha" as "Ashita" in testing, and a wrong name
+  means a failed identity match in Phase 2, so spelling and read-back default on. They're
+  config because a retail or IT deployment may not want a read-back on every request.
+- **Provider checks:** Limits the provider-neutral schema can't express (Aura speed 0.7-1.5, Flux
+  model ids, Aura voice ids, sampling params on Claude models) are checked at load time, so a bad
+  config fails before the first call instead of on a caller's first turn.
