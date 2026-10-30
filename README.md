@@ -51,6 +51,11 @@ in `.env`; use headphones so the agent doesn't hear itself):
 make talk      # then open http://localhost:7860/client and click Connect
 ```
 
+While it runs, per-turn latency is logged as JSON (`"msg": "turn timing"` with `ttfa_ms`) and
+exported at http://localhost:8000/metrics. With `make up` running, Grafana has a
+**Ring Leader: voice runtime** dashboard (TTFA p50/p95 against the budget, stage breakdown,
+active calls, errors). TTFA here starts at the caller's final transcript; see DECISIONS D14.
+
 Validate a deployment config:
 
 ```bash

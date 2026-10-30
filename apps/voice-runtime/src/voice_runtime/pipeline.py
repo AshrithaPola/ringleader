@@ -27,6 +27,7 @@ from pipecat.turns.user_turn_strategies import UserTurnStrategies
 
 from voice_runtime.config import Deployment
 from voice_runtime.hours import describe_hours, describe_now
+from voice_runtime.observability import TurnLatencyObserver
 from voice_runtime.tools import tools_for
 
 # Turn-taking tuning; reasoning in docs/DECISIONS.md (D13).
@@ -156,7 +157,11 @@ def build_worker(transport: BaseTransport, d: Deployment, env: Mapping[str, str]
             aggregators.assistant(),
         ]
     )
-    worker = PipelineWorker(pipeline, params=PipelineParams(enable_metrics=True))
+    worker = PipelineWorker(
+        pipeline,
+        params=PipelineParams(enable_metrics=True),
+        observers=[TurnLatencyObserver(d.customer.id)],
+    )
 
     async def greet(_transport: BaseTransport, _client: object) -> None:
         await worker.queue_frames([TTSSpeakFrame(d.agent.greeting)])

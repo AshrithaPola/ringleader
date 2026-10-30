@@ -151,3 +151,23 @@ Values live at the top of `apps/voice-runtime/src/voice_runtime/pipeline.py`.
   own. In practice callers say "no, it's..." (2+ words) or wait for "is that right?".
 - Tests drive real frames through the user aggregator: backchannels don't interrupt, a
   correction does, a one-word answer to a question starts a turn.
+
+## D14. What "time to first audio" measures
+
+- **Decision:** Per turn, `TurnLatencyObserver` records `stt_final` (last final transcript
+  before the LLM answers) → `llm_first_token` → `tts_first_byte` → `first_audio`
+  (`BotStartedSpeakingFrame`, when audio starts leaving the pipeline). TTFA = first_audio −
+  stt_final. Logged as one JSON line per turn and exported as
+  `ringleader_turn_latency_seconds{stage="llm_ttft|tts_ttfb|ttfa"}`.
+- **Not included:** the time Flux spends deciding the caller has finished (the end-of-turn
+  wait, D13), and network/phone delay to the caller's ear. So the caller's real wait is TTFA
+  plus roughly 200-600 ms. The number is the part this service controls, which is what we
+  tune; it's labelled this way everywhere so it isn't mistaken for the full wait.
+- **Alternatives:** Pipecat's `UserBotLatencyObserver`. It anchors on local VAD frames, which
+  this pipeline doesn't produce (Flux does VAD server-side), so it never reports a turn here.
+- **Edge cases:** an interrupted reply is dropped, not counted; the greeting isn't a turn;
+  `tts_ttfb` includes TTS waiting for the first full sentence; a turn with a tool call counts
+  the tool's time inside `llm_ttft` (first *speakable* token).
+- **Logs:** JSON lines on stdout with `call_id` on every line (loguru `contextualize`) and
+  `turn_id` on per-turn lines. Default level INFO, because Pipecat's DEBUG output includes
+  transcripts and the system prompt, i.e. PHI.
