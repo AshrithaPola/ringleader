@@ -58,7 +58,6 @@ def build_services(
         settings=AnthropicLLMService.Settings(
             model=p.llm.model,
             system_instruction=system_prompt(d),
-            temperature=p.llm.temperature,
             max_tokens=p.llm.max_output_tokens,
         ),
     )

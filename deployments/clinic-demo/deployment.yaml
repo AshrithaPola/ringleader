@@ -48,7 +48,6 @@ providers:
   llm:
     provider: anthropic
     model: claude-haiku-5-5
-    temperature: 0.3
     max_output_tokens: 200
   tts:
     provider: deepgram

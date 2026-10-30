@@ -62,7 +62,6 @@ class LlmProvider(BaseModel):
     )
     provider: Literal["anthropic", "openai", "groq", "google"]
     model: Annotated[str, Field(min_length=1)]
-    temperature: Annotated[float | None, Field(ge=0.0, le=2.0)] = 0.3
     max_output_tokens: Annotated[int | None, Field(ge=16, le=4096)] = 300
     """
     Kept small: spoken replies should be short, and long generations delay end of turn.

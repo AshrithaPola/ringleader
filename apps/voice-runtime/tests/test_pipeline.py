@@ -1,6 +1,9 @@
+import asyncio
 from pathlib import Path
+from typing import Any
 
 import pytest
+from pipecat.processors.aggregators.llm_context import LLMContext
 from pipecat.processors.frame_processor import FrameProcessor
 from pipecat.services.anthropic.llm import AnthropicLLMService
 from pipecat.services.deepgram.flux.stt import DeepgramFluxSTTService
@@ -50,6 +53,25 @@ def test_services_come_from_config(clinic: Deployment) -> None:
     assert llm._settings.system_instruction == system_prompt(clinic)
     assert isinstance(tts, DeepgramTTSService)
     assert tts._settings.voice == "aura-2-thalia-en"
+
+
+def test_llm_request_has_no_sampling_params(clinic: Deployment) -> None:
+    # Claude 5-family models 400 on temperature/top_p/top_k ("`temperature` is deprecated
+    # for this model"). Capture the real request body Pipecat builds, without the network.
+    _, llm, _ = build_services(clinic, KEYS)
+    sent: dict[str, Any] = {}
+
+    async def capture(**kwargs: Any) -> None:
+        sent.update(kwargs)
+        raise RuntimeError("captured")
+
+    llm._client.beta.messages.create = capture  # type: ignore[method-assign]
+    context = LLMContext(messages=[{"role": "user", "content": "Where are you located?"}])
+    asyncio.run(llm._process_context(context))
+
+    assert sent["model"] == "claude-haiku-5-5"
+    body = {**sent, **sent.get("extra_body", {})}
+    assert not {"temperature", "top_p", "top_k"} & body.keys()
 
 
 def test_prompt_includes_persona_and_faqs(clinic: Deployment) -> None:
