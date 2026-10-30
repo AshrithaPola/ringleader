@@ -13,6 +13,7 @@
     "business_hours",
     "tools",
     "verification",
+    "confirmation",
     "escalation",
     "pii_redaction",
     "latency_budget"
@@ -25,6 +26,7 @@
     "business_hours": { "$ref": "#/$defs/BusinessHours" },
     "tools": { "$ref": "#/$defs/Tools" },
     "verification": { "$ref": "#/$defs/Verification" },
+    "confirmation": { "$ref": "#/$defs/Confirmation" },
     "escalation": { "$ref": "#/$defs/Escalation" },
     "pii_redaction": { "$ref": "#/$defs/PiiRedaction" },
     "latency_budget": { "$ref": "#/$defs/LatencyBudget" },
@@ -205,6 +207,26 @@
           "description": "Tools that are refused until the caller is verified. Read-only tools may be left out."
         },
         "max_attempts": { "type": "integer", "minimum": 1, "maximum": 5 }
+      }
+    },
+    "Confirmation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["spell_fields", "read_back_fields"],
+      "description": "How the agent double-checks details before acting, since speech-to-text mishears names and numbers.",
+      "properties": {
+        "spell_fields": {
+          "type": "array",
+          "items": { "enum": ["full_name", "email"] },
+          "uniqueItems": true,
+          "description": "Fields the caller is asked to spell letter by letter. Empty disables spelling."
+        },
+        "read_back_fields": {
+          "type": "array",
+          "items": { "enum": ["full_name", "date_of_birth", "phone_number", "email", "requested_time"] },
+          "uniqueItems": true,
+          "description": "Fields read back for a yes before any booking tool is called. Empty disables read-back."
+        }
       }
     },
     "Escalation": {

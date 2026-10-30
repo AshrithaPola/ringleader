@@ -4,6 +4,8 @@ Everything customer-specific comes from deployment.yaml; this module only maps i
 """
 
 from collections.abc import Mapping
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 from pipecat.adapters.llm.schemas.tools_schema import ToolsSchema
 from pipecat.frames.frames import TTSSpeakFrame
@@ -17,6 +19,7 @@ from pipecat.services.deepgram.tts import DeepgramTTSService
 from pipecat.transports.base_transport import BaseTransport
 
 from voice_runtime.config import Deployment
+from voice_runtime.hours import describe_hours, describe_now
 from voice_runtime.tools import tools_for
 
 
@@ -24,8 +27,45 @@ class UnsupportedProviderError(ValueError):
     pass
 
 
-def system_prompt(d: Deployment) -> str:
+FIELD_NAMES = {
+    "full_name": "full name",
+    "date_of_birth": "date of birth",
+    "phone_number": "phone number",
+    "email": "email address",
+    "requested_time": "requested day and time",
+}
+
+
+def _spoken_list(items: list[str]) -> str:
+    return items[0] if len(items) == 1 else ", ".join(items[:-1]) + " and " + items[-1]
+
+
+def confirmation_rules(d: Deployment) -> str:
+    c = d.confirmation
+    rules = []
+    if c.spell_fields:
+        spell = _spoken_list([FIELD_NAMES[f] for f in c.spell_fields])
+        rules.append(
+            f"- Always ask the caller to spell their {spell} letter by letter, even if you think "
+            "you heard it; speech recognition often gets names wrong. Use the spelling they give."
+        )
+    if c.read_back_fields:
+        fields = _spoken_list([FIELD_NAMES[f] for f in c.read_back_fields])
+        rules.append(
+            f"- Before booking, rescheduling or cancelling, read back the {fields} and ask the "
+            "caller to confirm. Only record the request after they say yes. If they correct "
+            "anything, read the corrected details back again."
+        )
+    return "\n".join(rules)
+
+
+def system_prompt(d: Deployment, now: datetime) -> str:
+    bh = d.business_hours
     prompt = d.agent.system_prompt.strip()
+    prompt += f"\n\nClinic hours:\n{describe_hours(bh, now.date())}\n{describe_now(bh, now)}"
+    rules = confirmation_rules(d)
+    if rules:
+        prompt += f"\n\nGetting details right:\n{rules}"
     faqs = d.knowledge.faqs if d.knowledge else None
     if faqs:
         facts = "\n".join(f"Q: {f.question}\nA: {f.answer}" for f in faqs)
@@ -41,13 +81,15 @@ def _require(env: Mapping[str, str], key: str) -> str:
 
 
 def build_services(
-    d: Deployment, env: Mapping[str, str]
+    d: Deployment, env: Mapping[str, str], now: datetime | None = None
 ) -> tuple[DeepgramFluxSTTService, AnthropicLLMService, DeepgramTTSService]:
     p = d.providers
     # The schema allows other vendors; Phase 1 only wires the ones the demo uses.
     chosen = (p.stt.provider, p.llm.provider, p.tts.provider)
     if chosen != ("deepgram", "anthropic", "deepgram"):
         raise UnsupportedProviderError(f"stt/llm/tts {chosen} not supported yet")
+    # Built per call, so "now" is the call's start time; calls are minutes long.
+    now = now or datetime.now(ZoneInfo(d.business_hours.timezone))
 
     stt = DeepgramFluxSTTService(
         api_key=_require(env, "DEEPGRAM_API_KEY"),
@@ -57,7 +99,7 @@ def build_services(
         api_key=_require(env, "ANTHROPIC_API_KEY"),
         settings=AnthropicLLMService.Settings(
             model=p.llm.model,
-            system_instruction=system_prompt(d),
+            system_instruction=system_prompt(d, now),
             max_tokens=p.llm.max_output_tokens,
         ),
     )

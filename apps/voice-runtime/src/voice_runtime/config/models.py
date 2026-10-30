@@ -165,6 +165,26 @@ class Verification(BaseModel):
     max_attempts: Annotated[int, Field(ge=1, le=5)]
 
 
+class Confirmation(BaseModel):
+    """
+    How the agent double-checks details before acting, since speech-to-text mishears names and numbers.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    spell_fields: list[Literal["full_name", "email"]]
+    """
+    Fields the caller is asked to spell letter by letter. Empty disables spelling.
+    """
+    read_back_fields: list[
+        Literal["full_name", "date_of_birth", "phone_number", "email", "requested_time"]
+    ]
+    """
+    Fields read back for a yes before any booking tool is called. Empty disables read-back.
+    """
+
+
 class Triggers(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -268,6 +288,7 @@ class Deployment(BaseModel):
     business_hours: BusinessHours
     tools: Tools
     verification: Verification
+    confirmation: Confirmation
     escalation: Escalation
     pii_redaction: PiiRedaction
     latency_budget: LatencyBudget

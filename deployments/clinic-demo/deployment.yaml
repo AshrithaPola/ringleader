@@ -83,6 +83,12 @@ verification:
   required_for_tools: [lookup_appointments, book_appointment, reschedule_appointment, cancel_appointment]
   max_attempts: 2
 
+# Speech-to-text mishears names ("Ashritha" -> "Ashita"), so names are spelled and key details
+# are read back for a yes before any appointment is booked, changed or cancelled.
+confirmation:
+  spell_fields: [full_name]
+  read_back_fields: [full_name, date_of_birth, requested_time]
+
 pii_redaction:
   enabled: true
   entities: [person_name, date_of_birth, phone_number, email, address, medical_record_number, insurance_id]

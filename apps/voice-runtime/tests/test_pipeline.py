@@ -1,6 +1,8 @@
 import asyncio
+from datetime import datetime
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import pytest
 from pipecat.processors.aggregators.llm_context import LLMContext
@@ -15,12 +17,15 @@ from voice_runtime.pipeline import (
     UnsupportedProviderError,
     build_services,
     build_worker,
+    confirmation_rules,
     system_prompt,
 )
 from voice_runtime.tools import tools_for
 
 CLINIC = Path(__file__).parents[3] / "deployments" / "clinic-demo" / "deployment.yaml"
 KEYS = {"DEEPGRAM_API_KEY": "dg-test", "ANTHROPIC_API_KEY": "sk-test"}
+# Friday evening, after the clinic closes
+NOW = datetime(2026, 10, 30, 19, 45, tzinfo=ZoneInfo("America/New_York"))
 
 
 class FakeTransport(BaseTransport):
@@ -43,14 +48,14 @@ def clinic() -> Deployment:
 
 
 def test_services_come_from_config(clinic: Deployment) -> None:
-    stt, llm, tts = build_services(clinic, KEYS)
+    stt, llm, tts = build_services(clinic, KEYS, now=NOW)
     assert isinstance(stt, DeepgramFluxSTTService)
     assert stt._settings.model == "flux-general-en"
     assert stt._settings.keyterm == clinic.providers.stt.keywords
     assert isinstance(llm, AnthropicLLMService)
     assert llm._settings.model == "claude-haiku-5-5"
     assert llm._settings.max_tokens == 200
-    assert llm._settings.system_instruction == system_prompt(clinic)
+    assert llm._settings.system_instruction == system_prompt(clinic, NOW)
     assert isinstance(tts, DeepgramTTSService)
     assert tts._settings.voice == "aura-2-thalia-en"
 
@@ -75,9 +80,33 @@ def test_llm_request_has_no_sampling_params(clinic: Deployment) -> None:
 
 
 def test_prompt_includes_persona_and_faqs(clinic: Deployment) -> None:
-    prompt = system_prompt(clinic)
+    prompt = system_prompt(clinic, NOW)
     assert prompt.startswith("You are Ava")
     assert "410 Maple Grove Avenue" in prompt
+
+
+def test_prompt_answers_hours_and_open_now(clinic: Deployment) -> None:
+    prompt = system_prompt(clinic, NOW)
+    assert "Wednesday: 8:00 AM to 7:00 PM" in prompt
+    assert "Sunday: closed" in prompt
+    assert "Friday, October 30th, 2026, 7:45 PM clinic time (America/New_York)" in prompt
+    assert "closed right now" in prompt
+
+
+def test_prompt_confirmation_rules_follow_config(clinic: Deployment) -> None:
+    prompt = system_prompt(clinic, NOW)
+    assert "spell their full name letter by letter" in prompt
+    assert "read back the full name, date of birth and requested day and time" in prompt
+
+    off = clinic.model_copy(
+        update={
+            "confirmation": clinic.confirmation.model_copy(
+                update={"spell_fields": [], "read_back_fields": []}
+            )
+        }
+    )
+    assert confirmation_rules(off) == ""
+    assert "Getting details right" not in system_prompt(off, NOW)
 
 
 def test_booking_stub_registered_only_when_booking_enabled(clinic: Deployment) -> None:
