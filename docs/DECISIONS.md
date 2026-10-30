@@ -98,3 +98,16 @@ Short entries: **decision**, alternatives considered, why. Newest last.
 - **Decision:** Exact `==` pins in `pyproject.toml` plus `uv.lock`; exact image tags
   (`postgres:18.6`, `prom/prometheus:v3.15.1`, `grafana/grafana:13.2.5`); exact action tags.
 - **Why:** Reproducible builds, and upgrades become deliberate, reviewable commits.
+
+## D11. No sampling parameters in deployment config
+
+- **Decision:** `providers.llm` has no `temperature` (or `top_p`/`top_k`). Removed from the schema
+  after every LLM turn failed with `400 invalid_request_error: "temperature" is deprecated for
+  this model` on `claude-haiku-5-5`.
+- **Alternatives:** Keep the field and drop it per model in code; keep it but leave it unset.
+- **Why:** Claude 5-family models reject non-default sampling values, and Anthropic API version
+  2026-10-21 rejects them on every model, so the knob can't do anything. A field that is silently
+  ignored misleads whoever edits the YAML; with `additionalProperties: false`, an old config that
+  still sets it fails validation at load time instead of at the first caller's turn. Response
+  style is steered through the system prompt; latency/depth through `effort` if we need it.
+  A test asserts the outgoing request carries no sampling params.
