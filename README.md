@@ -44,6 +44,13 @@ make test      # unit + DB tests
 make lint      # ruff, mypy, schema→model drift check, validates every deployment
 ```
 
+Talk to the clinic agent from your browser (needs `DEEPGRAM_API_KEY` and `ANTHROPIC_API_KEY`
+in `.env`; use headphones so the agent doesn't hear itself):
+
+```bash
+make talk      # then open http://localhost:7860/client and click Connect
+```
+
 Validate a deployment config:
 
 ```bash

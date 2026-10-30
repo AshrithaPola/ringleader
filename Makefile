@@ -1,4 +1,4 @@
-.PHONY: help up down seed test test-unit lint fmt codegen validate
+.PHONY: help up down seed test test-unit lint fmt codegen validate talk
 
 SCHEMA := packages/deployment-schema/deployment.schema.json
 MODELS := apps/voice-runtime/src/voice_runtime/config/models.py
@@ -48,3 +48,6 @@ codegen: ## Regenerate Pydantic models from the JSON Schema
 
 validate: ## Validate every deployments/*/deployment.yaml
 	uv run python -m voice_runtime.config deployments/*/deployment.yaml
+
+talk: .env ## Talk to the agent from your browser: http://localhost:7860/client
+	uv run --env-file .env python -m voice_runtime.bot -t webrtc
