@@ -52,6 +52,7 @@ def _json_sink(message: Any) -> None:
     if r["exception"]:
         line["exception"] = repr(r["exception"].value)
     sys.stdout.write(json.dumps(line, default=str) + "\n")
+    sys.stdout.flush()  # piped stdout is block-buffered; logs must not lag or die with a crash
 
 
 def configure_logging(level: str = "INFO") -> None:
