@@ -140,17 +140,19 @@ Values live at the top of `apps/voice-runtime/src/voice_runtime/pipeline.py`.
 | Flux `eot_timeout_ms` | 3000 | 5000 | Hard cap on silence before Ava replies when Flux is unsure. 5 s of dead air on a phone sounds like a dropped call; under ~2.5 s risks cutting into a caller spelling a name letter by letter. |
 | Barge-in while Ava speaks | 2+ words | any speech | Backchannels ("mm-hmm", "okay") during a read-back shouldn't stop her. "Wait, that's wrong" does. When Ava is silent, one word ("yes") still starts a turn. |
 | User input during a tool call | muted | not muted | An interruption cancels the in-flight tool call; in Phase 2 that could leave a half-written booking. Calls are sub-second, so callers barely notice. |
-| Eager end-of-turn | off | off | Would start the LLM on Flux's *predicted* end of turn and save roughly 150-300 ms, but costs an LLM call per prediction and could speculatively fire a booking tool on a turn the caller then continues. Revisit once tools are idempotent and we have step 4 numbers. |
+| Interrupt words | `turn_taking.interrupt_words` (clinic: stop, wait, no, goodbye) | none | Added after review: a lone "no" or "goodbye" while Ava talks was lost to the 2-word rule. Listed words interrupt on their own; lookalikes ("know", "nope", "noted") don't. Quote them in YAML: a bare `no` parses as `false`. |
+| Eager end-of-turn | on | off | Turned on by the D17 experiments (~100 ms off p50). Pipecat holds the speculative reply until Flux commits the turn and never runs a tool speculatively (it withdraws the speculation and re-runs after commit), so it adds no cut-offs and no early bookings. Cost: ~1 in 6 speculative LLM calls is withdrawn. |
 
 - **No local VAD (Silero).** Flux does voice activity and end-of-turn detection server-side,
   on the same audio it transcribes, using both acoustics and meaning. A local VAD would make
   barge-in ~200 ms faster but triggers on coughs, line noise and backchannels, which on 8 kHz
   phone audio is the most common complaint about voice bots. Transcribed words are a sturdier
   barge-in signal.
-- **Trade-off accepted:** a lone word said *while Ava is talking* ("no") is not a turn on its
-  own. In practice callers say "no, it's..." (2+ words) or wait for "is that right?".
+- **Trade-off accepted:** a lone word *not* in `interrupt_words` ("yeah", "okay") said while
+  Ava is talking is not a turn. That is the point: those are backchannels.
 - Tests drive real frames through the user aggregator: backchannels don't interrupt, a
-  correction does, a one-word answer to a question starts a turn.
+  correction does, interrupt words do, lookalikes don't, a one-word answer to a question
+  starts a turn.
 
 ## D14. What "time to first audio" measures
 
@@ -188,26 +190,97 @@ Values live at the top of `apps/voice-runtime/src/voice_runtime/pipeline.py`.
   the developer's own test calls go through it.
 - **Call ids** are UUIDv4 from the runtime (Python 3.13 has no `uuid7`), so a `calls` row,
   its turns and its log lines share one id.
+- **Known limitation: a crash mid-call loses that call's transcript.** Turns live only in
+  process memory until hang-up, so if the runtime process dies (OOM, deploy, crash) during a
+  call, nothing from that call reaches Postgres, and there's no record that the call happened
+  beyond its log lines. The fix, when it matters: write a `calls` row at call start and append
+  each turn to a durable queue (or insert per turn off the hot path).
 
-## D16. Provider failure: fail fast, apologize, escalate, end the call
+## D16. Provider failure: recover once if it fits, then apologize and escalate
 
-- **Decision:** The first STT/LLM/TTS error in a call (an `ErrorFrame` from that service, or the
-  LLM's `on_completion_timeout`) makes Ava say "I'm sorry, I'm having trouble on my end." plus
-  `escalation.handoff_message`, then ends the call (`EndFrame` drains the speech first). With
-  `triggers.provider_failure: false` she says "Please call back in a few minutes." instead of
-  promising a transfer. Later errors in the same call are ignored.
-- **Timeouts:** the Anthropic client gets `latency_budget.provider_timeout_ms` (4 s) and
-  `max_retries=0`. The SDK default is a 10-minute timeout with 2 retries; Pipecat's own
-  `retry_timeout_secs` only applies with `retry_on_timeout=True`, and then retries *without* a
-  timeout. A retry on a voice call is dead air the caller can't see the reason for, so one
-  failure goes straight to the apology.
+All in `apps/voice-runtime/src/voice_runtime/failures.py`. Budget = `latency_budget.provider_timeout_ms` (4 s).
+
+| Situation | What Ava does |
+|---|---|
+| LLM slow: no first token after 37.5% of the budget (1.5 s) | Says "One moment." while the same request continues (sent straight to TTS: the LLM holds its queue while generating). Once per reply. |
+| LLM fails in the first half of the budget, service still usable (5xx, overload, dropped connection) | One retry, with the filler. |
+| LLM fails later (a timeout at the full budget), fails again, or is unusable (bad key, unknown model) | Escalates. |
+| STT error, or STT stall: Flux silent past the budget mid-turn, or 3x the budget between turns | "Sorry, I didn't catch that. Could you say that again?" and Flux reconnects. Once, until a transcript arrives again. |
+| STT fails again | Escalates. |
+| TTS error, or TTS stall: text handed to synthesis and no audio within the budget | Plays the pre-rendered apology straight into the output transport, then hangs up. No retry: TTS itself would have to say the filler. |
+
+- **Escalate** = "I'm sorry, I'm having trouble on my end." + `escalation.handoff_message`, then
+  the call ends (`EndFrame` drains the speech first). With `triggers.provider_failure: false`:
+  "Please call back in a few minutes." instead of promising a transfer.
+- **Why each LLM attempt gets the whole budget.** The first version split it (2 s + 2 s).
+  Haiku's first token from here is ~0.6 s p50 but has a tail near 2 s, and when one request is
+  slow its immediate retry usually is too: 2 s attempts escalated about 1 test call in 7, while
+  one 4 s attempt had 0 timeouts in ~70 turns. So a slow reply gets a filler and time; only a
+  fast failure, where a retry still fits in the budget, gets a retry.
+- **Why the STT watchdog has two limits.** Healthy Flux went quiet for up to ~4.1 s between
+  turns with audio flowing (measured), which tripped a flat 4 s watchdog on 3 of 5 calls.
+  Mid-turn Flux updates every ~0.24 s, so the plain budget is right there.
+- **SDK settings:** `max_retries=0` (the default 2 retries with backoff are seconds of
+  unexplained dead air) and thinking always disabled. Pipecat sends `thinking: disabled` only
+  while `effort` is unset; with effort set, Haiku 5.5 thought by default, used all 200 output
+  tokens on it and ended the reply at `max_tokens` with no text: silence with no error. Found in
+  the D17 quality probe; a test checks the outgoing request at every effort.
 - **TTS outage:** TTS can't speak its own apology, so the message is pre-rendered once per
   process (Deepgram REST, ~2 s, at startup and off the call path) and played as raw audio. A
   call that starts before the clip exists only loses the apology if TTS itself then fails.
 - **Not yet:** the transfer itself (Twilio, step 7), so for now the call ends after "please
-  stay on the line"; STT/TTS *stalls* that raise no error (only the LLM has a timeout).
-- **Verified live** with a deployment pointing at a nonexistent model: the 404 became the
-  apology about 0.9 s after the caller's question, the call ended, the transcript was saved.
+  stay on the line".
+- **Verified live:** a nonexistent model (404, unusable) became the apology ~0.9 s after the
+  question; a real Anthropic timeout got "One moment." and a successful retry; real Flux stalls
+  got the repeat request, and a second one escalated; a Deepgram TTS context that returned no
+  audio played the pre-rendered clip.
 - **Dev gotcha found on the way:** Pipecat's dev runner calls `load_dotenv(override=True)` on
   import, so `.env` values silently override real environment variables. Our own server
   (step 7) won't use the runner.
+
+## D17. Latency experiments: clause-first TTS + early end-of-turn; effort left at default
+
+Target from review: caller-side p50 of about 1.0 s. One lever at a time, each with 5+ scripted
+calls (`scripts/test_call.py --calls 5`, 5 questions per call) against the browser runtime on a
+home connection. "Caller-side" is end of the caller's audio to start of Ava's audio as heard by
+the test client (Flux end of turn + network + our pipeline + WebRTC buffering); TTFA is the
+server-side part (D14). Flux lag is how long after the audio reached Flux its end-of-turn
+decision came back (logged per turn since these experiments).
+
+| Configuration | Turns | Caller p50 / p95 | TTFA p50 / p95 | LLM first token p50 | TTS first audio p50 | Flux lag p50 / p95 |
+|---|---|---|---|---|---|---|
+| Baseline: sentence TTS, thinking off | 71 | 1,778 / 4,705 ms | 1,042 / 1,317 ms | 620 ms | 414 ms | 185 / 3,027 ms |
+| (a) effort `low` | 25 | 1,603 / 5,338 ms | 1,036 / 1,310 ms | 616 ms | 358 ms | 162 / 273 ms |
+| (b) clause-first TTS | 25 | 1,647 / 3,235 ms | 974 / 1,170 ms | 627 ms | 355 ms | 150 / 1,668 ms |
+| **(c) + early end-of-turn (kept)** | 50 | **1,494 / 2,350 ms** | **904 / 1,521 ms** | 526 ms | 372 ms | 131 / 766 ms |
+
+- **(a) Effort: no effect once thinking is off.** LLM first token p50 616 ms at `low` against
+  620 ms at `medium`. A 10-prompt quality probe (hours, open now, chest pain to 911, test-result
+  refusal, spelling request, read-back, confirm to tool call, transfer request, telehealth rule,
+  cancellation fee), twice each, gave equivalent answers. The real lever was thinking: an
+  earlier "medium" run had it silently on, which caused empty replies (D16). Effort is left
+  unset; `providers.llm.effort` stays in the schema for other models.
+- **(b) Clause-first TTS: about 50-60 ms.** The first clause of each reply goes to TTS at
+  `,` `;` or a dash followed by a space ("Yes," then the rest), then whole sentences. Small,
+  because Haiku streams a whole first sentence in ~100 ms; most of TTS first audio is Deepgram
+  synthesis plus network. Kept: it costs nothing.
+- **(c) Early end-of-turn: about 100 ms.** Flux's predicted end of turn arrives only ~100 ms
+  before its committed one, so that's what it saves. 62 predictions, 11 withdrawn (about 18%
+  wasted LLM calls; cheap on Haiku). **Cut-offs: none.** All 20 caller lines in the saved
+  transcripts of the first eager run are complete and unsplit, including "goodbye"; by design
+  Pipecat releases a speculative reply only once Flux commits the turn, so it can't answer
+  sooner than without eager.
+- **Result: caller-side p50 1.49 s, not 1.0 s.** Where it goes at p50: Flux's end-of-turn
+  decision after the last word (~150-250 ms of audio) + Flux lag (~130 ms) + LLM first token
+  (~520 ms) + TTS first audio (~370 ms) + WebRTC buffering (~150-250 ms).
+- **What would close the gap (not done here):**
+  1. Run the runtime in a cloud region next to the providers. From this machine a TLS connect
+     takes ~260 ms p50 to Deepgram (1 in 12 over 1 s, max 4.2 s) and ~150 ms to Anthropic; the
+     Deepgram spikes are most of the caller-side p95. Expect roughly 150-300 ms off p50 and most
+     of the tail. The biggest lever, and no trade-off.
+  2. Lower Flux `eot_threshold` (0.7 to about 0.6): faster turn ends, more callers cut off
+     mid-thought. Needs a cut-off measurement with real (not synthesized) speech first.
+  3. A TTS with lower first-byte latency, or one on the same network as the LLM.
+- **Method caveats:** synthesized caller speech (clean, evenly paced) is easier for end-of-turn
+  detection than real callers; one home connection, at night; the network varied between runs,
+  so compare the stage columns (LLM, TTS) more than caller-side between rows.

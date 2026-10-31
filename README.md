@@ -56,6 +56,28 @@ exported at http://localhost:8000/metrics. With `make up` running, Grafana has a
 **Ring Leader: voice runtime** dashboard (TTFA p50/p95 against the budget, stage breakdown,
 active calls, errors). TTFA here starts at the caller's final transcript; see DECISIONS D14.
 
+### Latency
+
+Measured with `scripts/test_call.py` (scripted WebRTC calls with synthesized caller speech),
+10 calls / 50 turns, browser transport, home connection. Phone (Twilio) numbers come with step 7.
+
+| | p50 | p95 | Budget (p50 / p95) |
+|---|---|---|---|
+| **Caller-side wait** (end of caller speech → Ava's first audio) | 1,494 ms | 2,350 ms | — |
+| Time to first audio (final transcript → first audio, server) | 904 ms | 1,521 ms | 800 / 1,500 ms |
+| ↳ LLM first token (`claude-haiku-5-5`) | 526 ms | 1,069 ms | 450 ms |
+| ↳ TTS first audio (Deepgram Aura) | 372 ms | 594 ms | 200 ms |
+| Flux end-of-turn lag (network + Deepgram) | 131 ms | 766 ms | — |
+
+Clause-first TTS and Flux early end-of-turn are on; LLM effort made no difference once
+thinking was off. Over budget on every stage: running next to the providers is the main
+remaining lever. Experiments and reasoning: DECISIONS D17.
+
+```bash
+make talk                                                  # in one terminal
+uv run --env-file .env python scripts/test_call.py --calls 5   # in another
+```
+
 Validate a deployment config:
 
 ```bash
