@@ -23,6 +23,7 @@ from voice_runtime.failures import (
     APOLOGY,
     CALL_BACK,
     FILLER,
+    REPEAT,
     ProviderFailureHandler,
     fallback_message,
 )
@@ -65,6 +66,11 @@ class Stage(FrameProcessor):
         self.llm, self.tts = llm, tts
         self.handler: ProviderFailureHandler | None = None
         self.last_message_at: float | None = None
+        self.reconnects = 0
+
+    async def reconnect(self) -> bool:
+        self.reconnects += 1
+        return True
 
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
         await super().process_frame(frame, direction)
@@ -154,8 +160,17 @@ def test_permanent_llm_failure_escalates_without_retry(clinic: Deployment) -> No
     assert _call(clinic, llm=Stage("llm", fails=1, permanent=True)) == (SORRY, True)
 
 
-def test_stt_failure_escalates(clinic: Deployment) -> None:
-    assert _call(clinic, stt=Stage("stt", fails=1)) == (SORRY, True)
+def test_stt_failure_asks_caller_to_repeat_and_reconnects(clinic: Deployment) -> None:
+    stt = Stage("stt", fails=1)
+    assert _call(clinic, stt=stt, hang_up_after=REPEAT) == (REPEAT, False)
+    assert stt.reconnects == 1
+
+
+def test_stt_failing_again_escalates(clinic: Deployment) -> None:
+    # An error, a repeat request, then Flux never speaks again: the watchdog escalates.
+    stt = Stage("stt", fails=1)
+    stt.last_message_at = 0.0
+    assert _call(clinic, stt=stt) == (f"{REPEAT}{SORRY}", True)
 
 
 def test_tts_failure_plays_prerendered_clip(clinic: Deployment) -> None:
@@ -173,10 +188,11 @@ def test_tts_stall_plays_prerendered_clip(clinic: Deployment) -> None:
     assert _call(clinic, llm=llm, tts=tts, fallback_audio=clip.encode()) == (clip, True)
 
 
-def test_stt_stall_escalates(clinic: Deployment) -> None:
+def test_stt_stall_asks_to_repeat_then_escalates(clinic: Deployment) -> None:
     stt = Stage("stt")
     stt.last_message_at = 0.0  # Flux spoke once, long ago (monotonic clock), then went quiet
-    assert _call(clinic, stt=stt) == (SORRY, True)
+    assert _call(clinic, stt=stt) == (f"{REPEAT}{SORRY}", True)
+    assert stt.reconnects == 1
 
 
 # -- unit level ------------------------------------------------------------------------------

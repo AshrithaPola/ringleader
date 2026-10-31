@@ -134,3 +134,10 @@ def test_unwired_provider_rejected(clinic: Deployment) -> None:
     )
     with pytest.raises(UnsupportedProviderError):
         build_services(other, KEYS)
+
+
+def test_flux_lag_finds_when_audio_was_sent(clinic: Deployment) -> None:
+    stt, _, _ = build_services(clinic, KEYS, now=NOW)
+    stt._sent.extend([(0.02, 100.0), (0.04, 100.02), (0.06, 100.04)])  # (audio s, monotonic)
+    assert stt._sent_at(0.03) == 100.02  # the chunk that carried audio second 0.03
+    assert stt._sent_at(0.07) is None  # Flux can't be ahead of what we sent

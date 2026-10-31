@@ -3,12 +3,16 @@
 Everything customer-specific comes from deployment.yaml; this module only maps it onto Pipecat.
 """
 
+import json
 import time
+from collections import deque
 from collections.abc import AsyncGenerator, Callable, Mapping
 from datetime import datetime
+from typing import Any
 from zoneinfo import ZoneInfo
 
 from anthropic import AsyncAnthropic
+from loguru import logger
 from pipecat.adapters.llm.schemas.tools_schema import ToolsSchema
 from pipecat.frames.frames import Frame, TTSSpeakFrame
 from pipecat.pipeline.pipeline import Pipeline
@@ -100,12 +104,45 @@ def _require(env: Mapping[str, str], key: str) -> str:
 
 
 class WatchedFluxSTT(DeepgramFluxSTTService):
-    """Records when Flux last sent anything; it sends updates every ~0.24 s, even in silence."""
+    """Flux STT that reports liveness (for the stall watchdog) and end-of-turn timing.
+
+    Flux timestamps results on the audio it has received. Recording when each chunk of audio
+    was sent lets us log `flux_lag_ms`: how long after the caller's audio reached Flux its
+    end-of-turn decision came back. That is time the caller waits before our pipeline starts.
+    """
 
     last_message_at: float | None = None
 
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self._sent: deque[tuple[float, float]] = deque(maxlen=6000)  # (audio s sent, monotonic)
+
+    async def run_stt(self, audio: bytes) -> AsyncGenerator[Frame | None, None]:
+        sent = (self._sent[-1][0] if self._sent else 0.0) + len(audio) / (2 * self.sample_rate)
+        self._sent.append((sent, time.monotonic()))
+        async for frame in super().run_stt(audio):
+            yield frame
+
+    async def reconnect(self) -> bool:
+        return await self._try_reconnect(max_retries=1)  # private: pinned pipecat
+
+    def _sent_at(self, audio_s: float) -> float | None:
+        return next((wall for sent, wall in self._sent if sent >= audio_s), None)
+
     async def _process_message(self, message: str | bytes) -> None:  # private: pinned pipecat
-        self.last_message_at = time.monotonic()
+        self.last_message_at = now = time.monotonic()
+        if isinstance(message, str) and '"Connected"' in message:
+            self._sent.clear()  # a new stream restarts Flux's audio clock
+        elif isinstance(message, str) and '"EndOfTurn"' in message:
+            # trigger: "model" (confident the caller finished) or the eot_timeout_ms cap.
+            info = json.loads(message)
+            sent_at = self._sent_at(info.get("audio_window_end", 0.0))
+            logger.info(
+                "stt end of turn",
+                trigger=info.get("trigger"),
+                confidence=info.get("end_of_turn_confidence"),
+                flux_lag_ms=round((now - sent_at) * 1000) if sent_at else None,
+            )
         await super()._process_message(message)
 
 

@@ -2,6 +2,8 @@
 
 - LLM error or timeout that may be transient: Ava says "One moment." and the turn is retried once.
   The client's per-attempt timeout is half the budget, so attempt + retry fit inside it.
+- STT stall or transient error: Ava asks the caller to repeat and Flux reconnects, once.
+  STT counts as recovered when a transcript arrives.
 - Anything else, or the retry failing: apologize, give the escalation message, end the call.
 - STT stall: no message from Flux for the timeout while the caller is mid-turn (Flux updates every
   ~0.24 s while transcribing), or for 3x the timeout between turns (healthy idle gaps reach ~4 s).
@@ -12,7 +14,7 @@
 
 import asyncio
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Coroutine
 from typing import Any, Protocol
 
 import aiohttp
@@ -25,6 +27,7 @@ from pipecat.frames.frames import (
     LLMTextFrame,
     ProposedUserStartedSpeakingFrame,
     ProposedUserStoppedSpeakingFrame,
+    TranscriptionFrame,
     TTSAudioRawFrame,
     TTSSpeakFrame,
     TTSStoppedFrame,
@@ -40,6 +43,7 @@ from voice_runtime.config import Deployment
 APOLOGY = "I'm sorry, I'm having trouble on my end."
 CALL_BACK = "Please call back in a few minutes."
 FILLER = "One moment."
+REPEAT = "Sorry, I didn't catch that. Could you say that again?"
 FALLBACK_SAMPLE_RATE = 24000  # the output transport resamples to whatever the line needs
 _CHUNK = FALLBACK_SAMPLE_RATE * 2 // 50  # 20 ms of 16-bit mono
 WATCH_INTERVAL_S = 0.25
@@ -48,6 +52,8 @@ STT_IDLE_FACTOR = 3  # measured: Flux goes quiet for up to ~4.1 s between turns 
 
 class WatchedSTT(Protocol):
     last_message_at: float | None  # monotonic time of the last message from the provider
+
+    async def reconnect(self) -> bool: ...
 
 
 def fallback_message(d: Deployment) -> str:
@@ -100,9 +106,11 @@ class ProviderFailureHandler(BaseObserver):
         self.fallback_audio: bytes | None = None
         self.escalated = False
         self._llm_retried = False  # this turn
+        self._stt_retried = False  # until STT produces a transcript again
+        self._stt_window_start = 0.0  # a retry restarts the stall window
         self._tts_waiting_since: float | None = None
         self._caller_in_turn = False
-        self._tasks: set[asyncio.Task[None]] = set()
+        self._tasks: set[asyncio.Task[Any]] = set()
 
     # -- signals -----------------------------------------------------------------------------
 
@@ -123,6 +131,8 @@ class ProviderFailureHandler(BaseObserver):
         frame = data.frame
         if isinstance(frame, LLMTextFrame) and data.source is self._llm:
             self._llm_retried = False  # the LLM answered; a later failure gets its own retry
+        elif isinstance(frame, TranscriptionFrame) and data.source is self._stt:
+            self._stt_retried = False
         elif isinstance(frame, TTSAudioRawFrame | TTSStoppedFrame | InterruptionFrame):
             self._tts_waiting_since = None
         if isinstance(frame, UserStartedSpeakingFrame | ProposedUserStartedSpeakingFrame):
@@ -143,10 +153,21 @@ class ProviderFailureHandler(BaseObserver):
                 [TTSSpeakFrame(FILLER, append_to_context=False), LLMRunFrame()]
             )
             return
+        if failed is self._stt and failed.is_usable and not self._stt_retried:
+            self._stt_retried = True
+            self._stt_window_start = self._clock()
+            logger.warning("STT failed; asking caller to repeat and reconnecting", error=error)
+            await self._worker.queue_frames([TTSSpeakFrame(REPEAT, append_to_context=False)])
+            reconnect = getattr(self._stt, "reconnect", None)
+            if callable(reconnect):
+                self._spawn(reconnect())
+            return
         await self.escalate(failed, error)
 
     def stalled(self, now: float) -> FrameProcessor | None:
         last_stt = getattr(self._stt, "last_message_at", None)
+        if last_stt is not None:
+            last_stt = max(last_stt, self._stt_window_start)
         stt_limit = self.timeout_s * (1 if self._caller_in_turn else STT_IDLE_FACTOR)
         if last_stt is not None and now - last_stt > stt_limit:
             return self._stt
@@ -155,7 +176,10 @@ class ProviderFailureHandler(BaseObserver):
         return None
 
     def start(self) -> None:
-        task = asyncio.create_task(self.watch())
+        self._spawn(self.watch())
+
+    def _spawn(self, coro: Coroutine[Any, Any, Any]) -> None:
+        task = asyncio.create_task(coro)
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
 
@@ -168,7 +192,7 @@ class ProviderFailureHandler(BaseObserver):
         while not self.escalated:
             await asyncio.sleep(WATCH_INTERVAL_S)
             if (stalled := self.stalled(self._clock())) is not None:
-                await self.escalate(stalled, "stopped responding")
+                await self.on_failure(stalled, "stopped responding")
 
     async def escalate(self, failed: FrameProcessor, error: str) -> None:
         if self.escalated:
@@ -177,9 +201,7 @@ class ProviderFailureHandler(BaseObserver):
         logger.error("provider failure; escalating", source=failed.name.split("#")[0], error=error)
         # shortcut: phone calls hang up here too; step 7 transfers to escalation.handoff_number.
         if failed is self._tts:
-            task = asyncio.create_task(self._play_clip_and_hang_up())
-            self._tasks.add(task)
-            task.add_done_callback(self._tasks.discard)
+            self._spawn(self._play_clip_and_hang_up())
         else:
             # EndFrame drains the queue first, so the message plays out before the call ends.
             await self._worker.queue_frames(
