@@ -22,7 +22,7 @@ from pipecat.processors.aggregators.llm_response_universal import (
     LLMContextAggregatorPair,
     LLMUserAggregatorParams,
 )
-from pipecat.services.anthropic.llm import AnthropicLLMService
+from pipecat.services.anthropic.llm import AnthropicLLMService, AnthropicThinkingConfig
 from pipecat.services.deepgram.flux.stt import DeepgramFluxSTTService
 from pipecat.services.deepgram.tts import DeepgramTTSService
 from pipecat.transports.base_transport import BaseTransport
@@ -192,6 +192,9 @@ def build_services(
             model=p.llm.model,
             system_instruction=system_prompt(d, now),
             max_tokens=p.llm.max_output_tokens,
+            # Explicit, because Pipecat only disables thinking when effort is unset. Left on,
+            # thinking can use up max_tokens and end the reply with no text: silent dead air.
+            thinking=AnthropicThinkingConfig(type="disabled"),
             effort=p.llm.effort,
         ),
     )

@@ -80,6 +80,27 @@ def test_llm_request_has_no_sampling_params(clinic: Deployment) -> None:
     assert not {"temperature", "top_p", "top_k"} & body.keys()
 
 
+@pytest.mark.parametrize("effort", [None, "low", "medium"])
+def test_llm_request_never_thinks(clinic: Deployment, effort: str | None) -> None:
+    # Thinking can use up max_tokens and end the reply with no text (silent dead air).
+    # Pipecat disables it by default only while effort is unset, so check every effort.
+    llm_cfg = clinic.providers.llm.model_copy(update={"effort": effort})
+    d = clinic.model_copy(
+        update={"providers": clinic.providers.model_copy(update={"llm": llm_cfg})}
+    )
+    _, llm, _ = build_services(d, KEYS)
+    sent: dict[str, Any] = {}
+
+    async def capture(**kwargs: Any) -> None:
+        sent.update(kwargs)
+        raise RuntimeError("captured")
+
+    llm._client.beta.messages.create = capture  # type: ignore[method-assign]
+    asyncio.run(llm._process_context(LLMContext(messages=[{"role": "user", "content": "Hi"}])))
+    assert sent["thinking"] == {"type": "disabled"}
+    assert sent.get("output_config", {}).get("effort") == effort
+
+
 def test_prompt_includes_persona_and_faqs(clinic: Deployment) -> None:
     prompt = system_prompt(clinic, NOW)
     assert prompt.startswith("You are Ava")
