@@ -1,4 +1,5 @@
 import asyncio
+from pathlib import Path
 
 import pytest
 from pipecat.frames.frames import (
@@ -12,11 +13,14 @@ from pipecat.processors.aggregators.llm_context import LLMContext
 from pipecat.processors.aggregators.llm_response_universal import LLMContextAggregatorPair
 from pipecat.tests.utils import run_test
 
+from voice_runtime.config import load_deployment
 from voice_runtime.pipeline import user_turn_params
+
+CLINIC = load_deployment(Path(__file__).parents[3] / "deployments/clinic-demo/deployment.yaml")
 
 
 def _downstream(frames: list[Frame]) -> list[type[Frame]]:
-    user = LLMContextAggregatorPair(LLMContext(), user_params=user_turn_params()).user()
+    user = LLMContextAggregatorPair(LLMContext(), user_params=user_turn_params(CLINIC)).user()
     down, _ = asyncio.run(run_test(user, frames_to_send=frames))
     return [type(f) for f in down]
 
@@ -40,3 +44,15 @@ def test_two_words_interrupt_ava() -> None:
 
 def test_one_word_starts_a_turn_when_ava_is_silent() -> None:
     assert UserStartedSpeakingFrame in _downstream([_heard("yes")])
+
+
+@pytest.mark.parametrize("word", ["Stop.", "Wait", "No.", "goodbye", "No, it's March"])
+def test_interrupt_words_cut_ava_off(word: str) -> None:
+    down = _downstream([BotStartedSpeakingFrame(), _heard(word)])
+    assert InterruptionFrame in down
+
+
+@pytest.mark.parametrize("not_a_command", ["know", "nope", "okay", "noted"])
+def test_lookalike_single_words_do_not(not_a_command: str) -> None:
+    down = _downstream([BotStartedSpeakingFrame(), _heard(not_a_command)])
+    assert InterruptionFrame not in down

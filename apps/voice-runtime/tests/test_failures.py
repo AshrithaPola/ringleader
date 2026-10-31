@@ -3,44 +3,83 @@ from pathlib import Path
 
 import pytest
 from pipecat.frames.frames import (
-    EndFrame,
     ErrorFrame,
     Frame,
+    LLMRunFrame,
     TranscriptionFrame,
     TTSAudioRawFrame,
     TTSSpeakFrame,
+    UserStartedSpeakingFrame,
+    UserStoppedSpeakingFrame,
 )
+from pipecat.observers.base_observer import FramePushed
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.worker import PipelineWorker
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 from pipecat.workers.runner import WorkerRunner
 
 from voice_runtime.config import Deployment, load_deployment
-from voice_runtime.failures import APOLOGY, CALL_BACK, ProviderFailureHandler, fallback_message
+from voice_runtime.failures import (
+    APOLOGY,
+    CALL_BACK,
+    FILLER,
+    ProviderFailureHandler,
+    fallback_message,
+)
 from voice_runtime.pipeline import build_services
 
 CLINIC = Path(__file__).parents[3] / "deployments" / "clinic-demo" / "deployment.yaml"
 HANDOFF = "I'll connect you with our front desk team now. Please stay on the line."
+ANSWER = "We're open 9 to noon on Saturday."
+SORRY = f"{APOLOGY} {HANDOFF}"
 
 
 @pytest.fixture
 def clinic() -> Deployment:
-    return load_deployment(CLINIC)
+    d = load_deployment(CLINIC)
+    budget = d.latency_budget.model_copy(update={"provider_timeout_ms": 500})  # fast stall tests
+    return d.model_copy(update={"latency_budget": budget})
 
 
 class Stage(FrameProcessor):
-    """Stand-in for STT/LLM/TTS: fails on a transcript if told to; a TTS stage speaks text."""
+    """Stand-in for STT/LLM/TTS.
 
-    def __init__(self, name: str, *, fails: bool = False, speaks: bool = False) -> None:
+    fails: push an error for the next `fails` caller transcripts or retries.
+    permanent: the failure leaves the service unusable (bad key, unknown model).
+    llm: answers a retry (LLMRunFrame) with ANSWER.
+    tts: speaks TTSSpeakFrame text as audio, or swallows it if `stalls`.
+    """
+
+    def __init__(
+        self,
+        name: str,
+        *,
+        fails: int = 0,
+        permanent: bool = False,
+        llm: bool = False,
+        tts: bool = False,
+        stalls: bool = False,
+    ) -> None:
         super().__init__(name=name)
-        self.fails, self.speaks = fails, speaks
+        self.fails, self.permanent, self.stalls = fails, permanent, stalls
+        self.llm, self.tts = llm, tts
+        self.handler: ProviderFailureHandler | None = None
+        self.last_message_at: float | None = None
 
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
         await super().process_frame(frame, direction)
-        if self.fails and isinstance(frame, TranscriptionFrame):
+        if isinstance(frame, TranscriptionFrame | LLMRunFrame) and self.fails:
+            self.fails -= 1
+            if self.permanent:
+                await self.set_usable(False)
             await self.push_error(f"{self.name} unavailable")
-        elif self.speaks and isinstance(frame, TTSSpeakFrame):
-            await self.push_frame(TTSAudioRawFrame(frame.text.encode(), 24000, 1))
+        elif self.llm and isinstance(frame, LLMRunFrame):
+            await self.push_frame(TTSSpeakFrame(ANSWER))
+        elif self.tts and isinstance(frame, TTSSpeakFrame):
+            if self.handler:
+                self.handler.tts_text_sent()
+            if not self.stalls:
+                await self.push_frame(TTSAudioRawFrame(frame.text.encode(), 24000, 1))
         else:
             await self.push_frame(frame, direction)
 
@@ -57,70 +96,160 @@ class Sink(FrameProcessor):
         await self.push_frame(frame, direction)
 
 
-def _call(clinic: Deployment, failing: str, fallback_audio: bytes | None = None) -> bytes:
-    """Run one call where `failing` breaks on the caller's first words; return what was played."""
-    stt = Stage("stt", fails=failing == "stt")
-    llm = Stage("llm", fails=failing == "llm")
-    tts = Stage("tts", fails=failing == "tts", speaks=failing != "tts")
+def _call(
+    clinic: Deployment,
+    *,
+    stt: Stage | None = None,
+    llm: Stage | None = None,
+    tts: Stage | None = None,
+    fallback_audio: bytes | None = None,
+    hang_up_after: str | None = None,
+) -> tuple[str, bool]:
+    """One call where the caller asks one question. Returns (audio played, escalated).
+
+    A failing call must end itself (that proves no dead air); a healthy one is hung up by the
+    test once `hang_up_after` has been played.
+    """
+    stt = stt or Stage("stt")
+    llm = llm or Stage("llm", llm=True)
+    tts = tts or Stage("tts", tts=True)
     sink = Sink()
     worker = PipelineWorker(Pipeline([stt, llm, tts, sink]), idle_timeout_secs=None)
-    failures = ProviderFailureHandler(worker, clinic, stt=stt, llm=llm, tts=tts)
-    failures.fallback_audio = fallback_audio
-    worker.add_event_handler("on_pipeline_error", failures.on_pipeline_error)
+    handler = ProviderFailureHandler(worker, clinic, stt=stt, llm=llm, tts=tts, output=sink)
+    handler.fallback_audio = fallback_audio
+    tts.handler = handler
+    worker.add_observer(handler)
+    worker.add_event_handler("on_pipeline_error", handler.on_pipeline_error)
+
+    async def caller_hangs_up() -> None:
+        assert hang_up_after
+        while hang_up_after.encode() not in sink.audio:
+            await asyncio.sleep(0.01)
+        await worker.cancel()
 
     async def run() -> None:
-        await worker.queue_frame(TranscriptionFrame("I need an appointment", "caller", "t"))
-        # Finishing at all proves the handler's EndFrame ended the call.
+        handler.start()
+        await worker.queue_frame(TranscriptionFrame("What are your Saturday hours?", "caller", "t"))
         runner = WorkerRunner(handle_sigint=False)
         await runner.add_workers(worker)
-        await asyncio.wait_for(runner.run(), timeout=10)
+        waits = [runner.run()] + ([caller_hangs_up()] if hang_up_after else [])
+        await asyncio.wait_for(asyncio.gather(*waits), timeout=10)
+        handler.stop()
 
     asyncio.run(run())
-    return sink.audio
+    return sink.audio.decode(errors="replace"), handler.escalated
 
 
-@pytest.mark.parametrize("failing", ["stt", "llm"])
-def test_stt_or_llm_failure_speaks_apology_and_ends_call(clinic: Deployment, failing: str) -> None:
-    assert _call(clinic, failing).decode() == f"{APOLOGY} {HANDOFF}"
+def test_transient_llm_failure_says_filler_and_retries(clinic: Deployment) -> None:
+    played, escalated = _call(clinic, llm=Stage("llm", fails=1, llm=True), hang_up_after=ANSWER)
+    assert played == f"{FILLER}{ANSWER}"
+    assert not escalated
 
 
-def test_tts_failure_plays_prerendered_audio(clinic: Deployment) -> None:
-    clip = bytes(range(256)) * 40  # several 20 ms chunks
-    assert _call(clinic, "tts", fallback_audio=clip) == clip
+def test_llm_failing_twice_escalates_after_filler(clinic: Deployment) -> None:
+    assert _call(clinic, llm=Stage("llm", fails=2, llm=True)) == (f"{FILLER}{SORRY}", True)
 
 
-class FakeWorker:
+def test_permanent_llm_failure_escalates_without_retry(clinic: Deployment) -> None:
+    assert _call(clinic, llm=Stage("llm", fails=1, permanent=True)) == (SORRY, True)
+
+
+def test_stt_failure_escalates(clinic: Deployment) -> None:
+    assert _call(clinic, stt=Stage("stt", fails=1)) == (SORRY, True)
+
+
+def test_tts_failure_plays_prerendered_clip(clinic: Deployment) -> None:
+    clip = "pre-rendered apology " * 50
+    tts = Stage("tts", fails=1, tts=True)
+    assert _call(clinic, tts=tts, fallback_audio=clip.encode()) == (clip, True)
+
+
+def test_tts_stall_plays_prerendered_clip(clinic: Deployment) -> None:
+    # The LLM's first attempt fails, so the filler is the first text the TTS gets; it swallows
+    # it and never answers. The watchdog must notice and play the clip.
+    clip = "pre-rendered apology " * 50
+    llm = Stage("llm", fails=1, llm=True)
+    tts = Stage("tts", tts=True, stalls=True)
+    assert _call(clinic, llm=llm, tts=tts, fallback_audio=clip.encode()) == (clip, True)
+
+
+def test_stt_stall_escalates(clinic: Deployment) -> None:
+    stt = Stage("stt")
+    stt.last_message_at = 0.0  # Flux spoke once, long ago (monotonic clock), then went quiet
+    assert _call(clinic, stt=stt) == (SORRY, True)
+
+
+# -- unit level ------------------------------------------------------------------------------
+
+
+class Clock:
     def __init__(self) -> None:
-        self.queued: list[Frame] = []
+        self.now = 100.0
 
-    async def queue_frames(self, frames: list[Frame]) -> None:
-        self.queued += frames
-
-
-def _handler(clinic: Deployment) -> tuple[ProviderFailureHandler, FakeWorker, list[FrameProcessor]]:
-    worker = FakeWorker()
-    stt, llm, tts = FrameProcessor(), FrameProcessor(), FrameProcessor()
-    handler = ProviderFailureHandler(worker, clinic, stt=stt, llm=llm, tts=tts)  # type: ignore[arg-type]
-    return handler, worker, [stt, llm, tts]
+    def __call__(self) -> float:
+        return self.now
 
 
-def test_only_the_first_failure_escalates(clinic: Deployment) -> None:
-    handler, worker, (_, llm, _) = _handler(clinic)
-    asyncio.run(handler.on_pipeline_error(None, ErrorFrame("500", processor=llm)))
-    asyncio.run(handler.on_llm_timeout(None))
-    assert [type(f) for f in worker.queued] == [TTSSpeakFrame, EndFrame]
+def _handler(clinic: Deployment) -> tuple[ProviderFailureHandler, Stage, Stage, Clock]:
+    clock = Clock()
+    stt, tts = Stage("stt"), Stage("tts", tts=True)
+    handler = ProviderFailureHandler(
+        None,  # type: ignore[arg-type]  # these checks never touch the worker
+        clinic,
+        stt=stt,
+        llm=Stage("llm"),
+        tts=tts,
+        output=FrameProcessor(),
+        clock=clock,
+    )
+    return handler, stt, tts, clock
+
+
+def _frame(handler: ProviderFailureHandler, frame: Frame) -> None:
+    src = FrameProcessor()
+    asyncio.run(handler.on_push_frame(FramePushed(src, src, frame, FrameDirection.DOWNSTREAM, 0)))
+
+
+def test_stt_watchdog_is_strict_mid_turn(clinic: Deployment) -> None:
+    handler, stt, _, clock = _handler(clinic)  # timeout 0.5 s
+    assert handler.stalled(clock.now) is None  # Flux hasn't said anything yet
+    _frame(handler, UserStartedSpeakingFrame())
+    stt.last_message_at = clock.now
+    clock.now += 0.4
+    assert handler.stalled(clock.now) is None
+    clock.now += 0.2
+    assert handler.stalled(clock.now) is stt
+
+
+def test_stt_watchdog_tolerates_quiet_flux_between_turns(clinic: Deployment) -> None:
+    # Healthy Flux goes quiet for seconds between turns, so idle allows 3x the timeout.
+    handler, stt, _, clock = _handler(clinic)
+    _frame(handler, UserStartedSpeakingFrame())
+    _frame(handler, UserStoppedSpeakingFrame())
+    stt.last_message_at = clock.now
+    clock.now += 1.4
+    assert handler.stalled(clock.now) is None
+    clock.now += 0.2
+    assert handler.stalled(clock.now) is stt
+
+
+def test_tts_watchdog_cleared_by_audio(clinic: Deployment) -> None:
+    handler, _, tts, clock = _handler(clinic)
+    handler.tts_text_sent()
+    clock.now += 0.4
+    audio = TTSAudioRawFrame(b"\0\0", 24000, 1)
+    asyncio.run(handler.on_push_frame(FramePushed(tts, tts, audio, FrameDirection.DOWNSTREAM, 0)))
+    clock.now += 0.4
+    assert handler.stalled(clock.now) is None
+    handler.tts_text_sent()
+    clock.now += 0.6
+    assert handler.stalled(clock.now) is tts
 
 
 def test_non_provider_errors_are_ignored(clinic: Deployment) -> None:
-    handler, worker, _ = _handler(clinic)
+    handler, *_ = _handler(clinic)
     asyncio.run(handler.on_pipeline_error(None, ErrorFrame("x", processor=FrameProcessor())))
-    assert worker.queued == []
-
-
-def test_llm_timeout_event_escalates(clinic: Deployment) -> None:
-    handler, worker, _ = _handler(clinic)
-    asyncio.run(handler.on_llm_timeout(None))
-    assert isinstance(worker.queued[0], TTSSpeakFrame)
+    assert not handler.escalated
 
 
 def test_no_transfer_promise_when_provider_failure_trigger_off(clinic: Deployment) -> None:
@@ -131,7 +260,8 @@ def test_no_transfer_promise_when_provider_failure_trigger_off(clinic: Deploymen
     assert fallback_message(off) == f"{APOLOGY} {CALL_BACK}"
 
 
-def test_llm_client_fails_fast(clinic: Deployment) -> None:
-    _, llm, _ = build_services(clinic, {"DEEPGRAM_API_KEY": "x", "ANTHROPIC_API_KEY": "y"})
-    assert llm._client.timeout == clinic.latency_budget.provider_timeout_ms / 1000
+def test_llm_attempt_timeout_leaves_room_for_one_retry() -> None:
+    d = load_deployment(CLINIC)
+    _, llm, _ = build_services(d, {"DEEPGRAM_API_KEY": "x", "ANTHROPIC_API_KEY": "y"})
+    assert 2 * llm._client.timeout <= d.latency_budget.provider_timeout_ms / 1000
     assert llm._client.max_retries == 0

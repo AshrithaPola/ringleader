@@ -1,14 +1,37 @@
-"""No dead air: when a provider fails, apologize, give the escalation message, end the call.
+"""No dead air when a provider fails or stalls.
 
-STT or LLM failure: the message is spoken through TTS as usual.
-TTS failure: TTS can't speak it, so a clip rendered when the call started is played instead.
+- LLM error or timeout that may be transient: Ava says "One moment." and the turn is retried once.
+  The client's per-attempt timeout is half the budget, so attempt + retry fit inside it.
+- Anything else, or the retry failing: apologize, give the escalation message, end the call.
+- STT stall: no message from Flux for the timeout while the caller is mid-turn (Flux updates every
+  ~0.24 s while transcribing), or for 3x the timeout between turns (healthy idle gaps reach ~4 s).
+- TTS stall: text handed to synthesis and no audio back within the timeout.
+- TTS failure or stall: TTS can't speak the apology, so a clip rendered at startup is played
+  straight into the output transport (a stalled TTS can hold up frames queued behind it).
 """
 
-from typing import Any
+import asyncio
+import time
+from collections.abc import Callable
+from typing import Any, Protocol
 
 import aiohttp
 from loguru import logger
-from pipecat.frames.frames import EndFrame, ErrorFrame, Frame, TTSAudioRawFrame, TTSSpeakFrame
+from pipecat.frames.frames import (
+    EndFrame,
+    ErrorFrame,
+    InterruptionFrame,
+    LLMRunFrame,
+    LLMTextFrame,
+    ProposedUserStartedSpeakingFrame,
+    ProposedUserStoppedSpeakingFrame,
+    TTSAudioRawFrame,
+    TTSSpeakFrame,
+    TTSStoppedFrame,
+    UserStartedSpeakingFrame,
+    UserStoppedSpeakingFrame,
+)
+from pipecat.observers.base_observer import BaseObserver, FramePushed
 from pipecat.pipeline.worker import PipelineWorker
 from pipecat.processors.frame_processor import FrameProcessor
 
@@ -16,8 +39,15 @@ from voice_runtime.config import Deployment
 
 APOLOGY = "I'm sorry, I'm having trouble on my end."
 CALL_BACK = "Please call back in a few minutes."
+FILLER = "One moment."
 FALLBACK_SAMPLE_RATE = 24000  # the output transport resamples to whatever the line needs
 _CHUNK = FALLBACK_SAMPLE_RATE * 2 // 50  # 20 ms of 16-bit mono
+WATCH_INTERVAL_S = 0.25
+STT_IDLE_FACTOR = 3  # measured: Flux goes quiet for up to ~4.1 s between turns on healthy calls
+
+
+class WatchedSTT(Protocol):
+    last_message_at: float | None  # monotonic time of the last message from the provider
 
 
 def fallback_message(d: Deployment) -> str:
@@ -50,46 +80,118 @@ async def render_fallback_audio(d: Deployment, api_key: str, timeout_s: float) -
         return None
 
 
-class ProviderFailureHandler:
-    """Reacts to the first STT/LLM/TTS failure in a call; later ones are already handled."""
-
+class ProviderFailureHandler(BaseObserver):
     def __init__(
         self,
         worker: PipelineWorker,
         deployment: Deployment,
+        *,
         stt: FrameProcessor,
         llm: FrameProcessor,
         tts: FrameProcessor,
+        output: FrameProcessor,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
+        super().__init__()
         self._worker, self._deployment = worker, deployment
-        self._stt, self._llm, self._tts = stt, llm, tts
+        self._stt, self._llm, self._tts, self._output = stt, llm, tts, output
+        self._clock = clock
+        self.timeout_s = deployment.latency_budget.provider_timeout_ms / 1000
         self.fallback_audio: bytes | None = None
-        self.triggered = False
+        self.escalated = False
+        self._llm_retried = False  # this turn
+        self._tts_waiting_since: float | None = None
+        self._caller_in_turn = False
+        self._tasks: set[asyncio.Task[None]] = set()
+
+    # -- signals -----------------------------------------------------------------------------
 
     async def on_pipeline_error(self, _worker: Any, frame: ErrorFrame) -> None:
         if frame.processor in (self._stt, self._llm, self._tts):
-            await self.handle(frame.processor, frame.error)
+            await self.on_failure(frame.processor, frame.error)
 
     async def on_llm_timeout(self, _llm: Any) -> None:
-        await self.handle(self._llm, "completion timed out")
+        await self.on_failure(self._llm, "completion timed out")
 
-    async def handle(self, failed: FrameProcessor | None, error: str) -> None:
-        if self.triggered:
+    def tts_text_sent(self) -> None:
+        if self._tts_waiting_since is None:
+            self._tts_waiting_since = self._clock()
+
+    async def on_push_frame(self, data: FramePushed) -> None:
+        if not data.first_push:
             return
-        self.triggered = True
-        source = failed.name.split("#")[0] if failed else "unknown"
-        logger.error("provider failure; escalating", source=source, error=error)
-        frames: list[Frame]
-        if failed is self._tts:
-            audio = self.fallback_audio or b""
-            if not audio:
-                logger.error("TTS failed and no fallback audio; caller hears silence")
-            frames = [
-                TTSAudioRawFrame(audio[i : i + _CHUNK], FALLBACK_SAMPLE_RATE, 1)
-                for i in range(0, len(audio), _CHUNK)
-            ]
-        else:
-            frames = [TTSSpeakFrame(fallback_message(self._deployment))]
-        # EndFrame drains the queue first, so the message plays out before the call ends.
+        frame = data.frame
+        if isinstance(frame, LLMTextFrame) and data.source is self._llm:
+            self._llm_retried = False  # the LLM answered; a later failure gets its own retry
+        elif isinstance(frame, TTSAudioRawFrame | TTSStoppedFrame | InterruptionFrame):
+            self._tts_waiting_since = None
+        if isinstance(frame, UserStartedSpeakingFrame | ProposedUserStartedSpeakingFrame):
+            self._caller_in_turn = True
+        elif isinstance(frame, UserStoppedSpeakingFrame | ProposedUserStoppedSpeakingFrame):
+            self._caller_in_turn = False
+
+    # -- decisions ---------------------------------------------------------------------------
+
+    async def on_failure(self, failed: FrameProcessor, error: str) -> None:
+        if self.escalated:
+            return
+        # Pipecat marks a service unusable for failures a retry can't fix (bad key, unknown model).
+        if failed is self._llm and failed.is_usable and not self._llm_retried:
+            self._llm_retried = True
+            logger.warning("LLM failed; saying filler and retrying once", error=error)
+            await self._worker.queue_frames(
+                [TTSSpeakFrame(FILLER, append_to_context=False), LLMRunFrame()]
+            )
+            return
+        await self.escalate(failed, error)
+
+    def stalled(self, now: float) -> FrameProcessor | None:
+        last_stt = getattr(self._stt, "last_message_at", None)
+        stt_limit = self.timeout_s * (1 if self._caller_in_turn else STT_IDLE_FACTOR)
+        if last_stt is not None and now - last_stt > stt_limit:
+            return self._stt
+        if self._tts_waiting_since is not None and now - self._tts_waiting_since > self.timeout_s:
+            return self._tts
+        return None
+
+    def start(self) -> None:
+        task = asyncio.create_task(self.watch())
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
+    def stop(self) -> None:
+        for task in self._tasks:
+            task.cancel()
+
+    async def watch(self) -> None:
+        """Run for the whole call; escalates the first stall it sees."""
+        while not self.escalated:
+            await asyncio.sleep(WATCH_INTERVAL_S)
+            if (stalled := self.stalled(self._clock())) is not None:
+                await self.escalate(stalled, "stopped responding")
+
+    async def escalate(self, failed: FrameProcessor, error: str) -> None:
+        if self.escalated:
+            return
+        self.escalated = True
+        logger.error("provider failure; escalating", source=failed.name.split("#")[0], error=error)
         # shortcut: phone calls hang up here too; step 7 transfers to escalation.handoff_number.
-        await self._worker.queue_frames([*frames, EndFrame()])
+        if failed is self._tts:
+            task = asyncio.create_task(self._play_clip_and_hang_up())
+            self._tasks.add(task)
+            task.add_done_callback(self._tasks.discard)
+        else:
+            # EndFrame drains the queue first, so the message plays out before the call ends.
+            await self._worker.queue_frames(
+                [TTSSpeakFrame(fallback_message(self._deployment)), EndFrame()]
+            )
+
+    async def _play_clip_and_hang_up(self) -> None:
+        audio = self.fallback_audio or b""
+        if not audio:
+            logger.error("TTS failed and no fallback audio; caller hears silence")
+        for i in range(0, len(audio), _CHUNK):
+            chunk = TTSAudioRawFrame(audio[i : i + _CHUNK], FALLBACK_SAMPLE_RATE, 1)
+            await self._output.queue_frame(chunk)
+        await asyncio.sleep(len(audio) / 2 / FALLBACK_SAMPLE_RATE + 0.5)  # let it play out
+        await self._worker.cancel()  # not EndFrame: it would queue behind the stuck TTS

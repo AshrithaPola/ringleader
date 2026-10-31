@@ -62,6 +62,10 @@ class LlmProvider(BaseModel):
     )
     provider: Literal["anthropic", "openai", "groq", "google"]
     model: Annotated[str, Field(min_length=1)]
+    effort: Literal["low", "medium", "high"] | None = None
+    """
+    How much the model thinks before answering; lower is faster. Omit for the provider default.
+    """
     max_output_tokens: Annotated[int | None, Field(ge=16, le=4096)] = 300
     """
     Kept small: spoken replies should be short, and long generations delay end of turn.
@@ -163,6 +167,23 @@ class Verification(BaseModel):
     Tools that are refused until the caller is verified. Read-only tools may be left out.
     """
     max_attempts: Annotated[int, Field(ge=1, le=5)]
+
+
+type InterruptWord = Annotated[str, Field(pattern="^[a-z']+$")]
+
+
+class TurnTaking(BaseModel):
+    """
+    While the agent speaks, a caller needs two or more words to interrupt, so backchannels like "mm-hmm" don't cut it off.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    interrupt_words: list[InterruptWord]
+    """
+    Single words that interrupt the agent on their own (lowercase).
+    """
 
 
 class Confirmation(BaseModel):
@@ -289,6 +310,7 @@ class Deployment(BaseModel):
     tools: Tools
     verification: Verification
     confirmation: Confirmation
+    turn_taking: TurnTaking
     escalation: Escalation
     pii_redaction: PiiRedaction
     latency_budget: LatencyBudget

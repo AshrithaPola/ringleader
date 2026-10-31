@@ -89,6 +89,10 @@ confirmation:
   spell_fields: [full_name]
   read_back_fields: [full_name, date_of_birth, requested_time]
 
+# While Ava speaks, callers need 2+ words to interrupt (so "mm-hmm" doesn't); these always do.
+turn_taking:
+  interrupt_words: ["stop", "wait", "no", "goodbye"]  # quoted: bare `no` is YAML for false
+
 pii_redaction:
   enabled: true
   entities: [person_name, date_of_birth, phone_number, email, address, medical_record_number, insurance_id]

@@ -4,7 +4,7 @@ Speaks each line (synthesized with Deepgram) once Ava goes quiet, and measures t
 the end of the caller's speech to the start of Ava's reply, as heard on the caller's side:
 end-of-turn detection + STT + LLM + TTS + WebRTC buffering. Only phone-network delay is missing.
 
-    uv run --env-file .env python scripts/test_call.py [--url http://localhost:7860] [LINE ...]
+    uv run --env-file .env python scripts/test_call.py [--url URL] [--calls N] [LINE ...]
 """
 
 import argparse
@@ -176,9 +176,13 @@ async def call(url: str, lines: list[str]) -> list[float]:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--url", default="http://localhost:7860")
+    parser.add_argument("--calls", type=int, default=1, help="calls to make, one after another")
     parser.add_argument("lines", nargs="*", default=DEFAULT_LINES)
     args = parser.parse_args()
-    gaps = asyncio.run(call(args.url, args.lines))
+    gaps: list[float] = []
+    for n in range(args.calls):
+        print(f"call {n + 1}/{args.calls}")
+        gaps += asyncio.run(call(args.url, args.lines))
     if gaps:
         ms = sorted(1000 * g for g in gaps)
         p95 = ms[min(len(ms) - 1, round(0.95 * (len(ms) - 1)))]

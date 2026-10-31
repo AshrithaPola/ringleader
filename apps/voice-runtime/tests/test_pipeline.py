@@ -55,6 +55,7 @@ def test_services_come_from_config(clinic: Deployment) -> None:
     assert isinstance(llm, AnthropicLLMService)
     assert llm._settings.model == "claude-haiku-5-5"
     assert llm._settings.max_tokens == 200
+    assert llm._settings.effort == clinic.providers.llm.effort
     assert llm._settings.system_instruction == system_prompt(clinic, NOW)
     assert isinstance(tts, DeepgramTTSService)
     assert tts._settings.voice == "aura-2-thalia-en"

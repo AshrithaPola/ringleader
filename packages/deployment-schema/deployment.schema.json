@@ -14,6 +14,7 @@
     "tools",
     "verification",
     "confirmation",
+    "turn_taking",
     "escalation",
     "pii_redaction",
     "latency_budget"
@@ -27,6 +28,7 @@
     "tools": { "$ref": "#/$defs/Tools" },
     "verification": { "$ref": "#/$defs/Verification" },
     "confirmation": { "$ref": "#/$defs/Confirmation" },
+    "turn_taking": { "$ref": "#/$defs/TurnTaking" },
     "escalation": { "$ref": "#/$defs/Escalation" },
     "pii_redaction": { "$ref": "#/$defs/PiiRedaction" },
     "latency_budget": { "$ref": "#/$defs/LatencyBudget" },
@@ -108,6 +110,10 @@
       "properties": {
         "provider": { "enum": ["anthropic", "openai", "groq", "google"] },
         "model": { "type": "string", "minLength": 1 },
+        "effort": {
+          "enum": ["low", "medium", "high"],
+          "description": "How much the model thinks before answering; lower is faster. Omit for the provider default."
+        },
         "max_output_tokens": {
           "type": "integer",
           "minimum": 16,
@@ -207,6 +213,20 @@
           "description": "Tools that are refused until the caller is verified. Read-only tools may be left out."
         },
         "max_attempts": { "type": "integer", "minimum": 1, "maximum": 5 }
+      }
+    },
+    "TurnTaking": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["interrupt_words"],
+      "description": "While the agent speaks, a caller needs two or more words to interrupt, so backchannels like \"mm-hmm\" don't cut it off.",
+      "properties": {
+        "interrupt_words": {
+          "type": "array",
+          "items": { "type": "string", "pattern": "^[a-z']+$" },
+          "uniqueItems": true,
+          "description": "Single words that interrupt the agent on their own (lowercase)."
+        }
       }
     },
     "Confirmation": {

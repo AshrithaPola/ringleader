@@ -3,13 +3,14 @@
 Everything customer-specific comes from deployment.yaml; this module only maps it onto Pipecat.
 """
 
-from collections.abc import Mapping
+import time
+from collections.abc import AsyncGenerator, Callable, Mapping
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from anthropic import AsyncAnthropic
 from pipecat.adapters.llm.schemas.tools_schema import ToolsSchema
-from pipecat.frames.frames import TTSSpeakFrame
+from pipecat.frames.frames import Frame, TTSSpeakFrame
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.worker import PipelineParams, PipelineWorker
 from pipecat.processors.aggregators.llm_context import LLMContext
@@ -22,7 +23,6 @@ from pipecat.services.deepgram.flux.stt import DeepgramFluxSTTService
 from pipecat.services.deepgram.tts import DeepgramTTSService
 from pipecat.transports.base_transport import BaseTransport
 from pipecat.turns.user_mute import FunctionCallUserMuteStrategy
-from pipecat.turns.user_start import MinWordsUserTurnStartStrategy
 from pipecat.turns.user_stop import ExternalUserTurnStopStrategy
 from pipecat.turns.user_turn_strategies import UserTurnStrategies
 
@@ -32,11 +32,14 @@ from voice_runtime.hours import describe_hours, describe_now
 from voice_runtime.observability import TurnLatencyObserver
 from voice_runtime.tools import tools_for
 from voice_runtime.transcripts import Transcript
+from voice_runtime.tts_text import ClauseFirstTextAggregator
+from voice_runtime.turn_taking import InterruptWordsUserTurnStartStrategy
 
 # Turn-taking tuning; reasoning in docs/DECISIONS.md (D13).
 EOT_THRESHOLD = 0.7  # Flux end-of-turn confidence needed to reply
 EOT_TIMEOUT_MS = 3000  # reply after this much silence even if Flux is unsure
 MIN_WORDS_TO_INTERRUPT = 2  # while Ava speaks; "mm-hmm" shouldn't cut her off
+TTS_START_AT_CLAUSE = False  # speak the first clause early; see D17
 
 
 class UnsupportedProviderError(ValueError):
@@ -96,9 +99,31 @@ def _require(env: Mapping[str, str], key: str) -> str:
     return value
 
 
+class WatchedFluxSTT(DeepgramFluxSTTService):
+    """Records when Flux last sent anything; it sends updates every ~0.24 s, even in silence."""
+
+    last_message_at: float | None = None
+
+    async def _process_message(self, message: str | bytes) -> None:  # private: pinned pipecat
+        self.last_message_at = time.monotonic()
+        await super()._process_message(message)
+
+
+class WatchedDeepgramTTS(DeepgramTTSService):
+    """Reports each piece of text handed to synthesis, so a stall can be timed from it."""
+
+    on_text_sent: Callable[[], None] | None = None
+
+    async def run_tts(self, text: str, context_id: str) -> AsyncGenerator[Frame | None, None]:
+        if self.on_text_sent:
+            self.on_text_sent()
+        async for frame in super().run_tts(text, context_id):
+            yield frame
+
+
 def build_services(
     d: Deployment, env: Mapping[str, str], now: datetime | None = None
-) -> tuple[DeepgramFluxSTTService, AnthropicLLMService, DeepgramTTSService]:
+) -> tuple[WatchedFluxSTT, AnthropicLLMService, WatchedDeepgramTTS]:
     p = d.providers
     # The schema allows other vendors; Phase 1 only wires the ones the demo uses.
     chosen = (p.stt.provider, p.llm.provider, p.tts.provider)
@@ -107,7 +132,7 @@ def build_services(
     # Built per call, so "now" is the call's start time; calls are minutes long.
     now = now or datetime.now(ZoneInfo(d.business_hours.timezone))
 
-    stt = DeepgramFluxSTTService(
+    stt = WatchedFluxSTT(
         api_key=_require(env, "DEEPGRAM_API_KEY"),
         settings=DeepgramFluxSTTService.Settings(
             model=p.stt.model,
@@ -119,31 +144,40 @@ def build_services(
     anthropic_key = _require(env, "ANTHROPIC_API_KEY")
     llm = AnthropicLLMService(
         api_key=anthropic_key,
-        # The SDK default is a 10-minute timeout with 2 retries: minutes of dead air. Fail fast
-        # into the apology instead (D16). The timeout also bounds stalls between streamed chunks.
+        # SDK default: 10-minute timeout, 2 retries. Half the budget per attempt leaves room for
+        # one retry (with a filler line) inside it (D16). Also bounds stalls between chunks.
         client=AsyncAnthropic(
             api_key=anthropic_key,
-            timeout=d.latency_budget.provider_timeout_ms / 1000,
+            timeout=d.latency_budget.provider_timeout_ms / 1000 / 2,
             max_retries=0,
         ),
         settings=AnthropicLLMService.Settings(
             model=p.llm.model,
             system_instruction=system_prompt(d, now),
             max_tokens=p.llm.max_output_tokens,
+            effort=p.llm.effort,
         ),
     )
-    tts = DeepgramTTSService(
+    tts = WatchedDeepgramTTS(
         api_key=_require(env, "DEEPGRAM_API_KEY"),
         settings=DeepgramTTSService.Settings(voice=p.tts.voice_id, speed=p.tts.speed),
     )
+    if TTS_START_AT_CLAUSE:
+        # private attribute, no public hook in pipecat 1.15; test_pipeline pins it.
+        tts._text_aggregator = ClauseFirstTextAggregator()
     return stt, llm, tts
 
 
-def user_turn_params() -> LLMUserAggregatorParams:
+def user_turn_params(d: Deployment) -> LLMUserAggregatorParams:
     return LLMUserAggregatorParams(
         user_turn_strategies=UserTurnStrategies(
             # Barge-in needs words, not just sound; Flux still decides when the turn ends.
-            start=[MinWordsUserTurnStartStrategy(min_words=MIN_WORDS_TO_INTERRUPT)],
+            start=[
+                InterruptWordsUserTurnStartStrategy(
+                    min_words=MIN_WORDS_TO_INTERRUPT,
+                    interrupt_words=d.turn_taking.interrupt_words,
+                )
+            ],
             stop=[ExternalUserTurnStopStrategy()],
         ),
         # A barge-in mid-tool-call would cancel it; in Phase 2 that's a half-made booking.
@@ -161,7 +195,7 @@ def build_worker(
     stt, llm, tts = build_services(d, env)
     tools = tools_for(d)
     context = LLMContext(tools=ToolsSchema(standard_tools=tools)) if tools else LLMContext()
-    aggregators = LLMContextAggregatorPair(context, user_params=user_turn_params())
+    aggregators = LLMContextAggregatorPair(context, user_params=user_turn_params(d))
     if transcript:
         transcript.attach(aggregators)
 
@@ -182,15 +216,21 @@ def build_worker(
         observers=[TurnLatencyObserver(d.customer.id)],
     )
 
-    failures = ProviderFailureHandler(worker, d, stt=stt, llm=llm, tts=tts)
+    failures = ProviderFailureHandler(
+        worker, d, stt=stt, llm=llm, tts=tts, output=transport.output()
+    )
     failures.fallback_audio = fallback_audio
+    worker.add_observer(failures)
     worker.add_event_handler("on_pipeline_error", failures.on_pipeline_error)
     llm.add_event_handler("on_completion_timeout", failures.on_llm_timeout)
+    tts.on_text_sent = failures.tts_text_sent
 
     async def greet(_transport: BaseTransport, _client: object) -> None:
+        failures.start()
         await worker.queue_frames([TTSSpeakFrame(d.agent.greeting)])
 
     async def hang_up(_transport: BaseTransport, _client: object) -> None:
+        failures.stop()
         await worker.cancel()
 
     transport.add_event_handler("on_client_connected", greet)
