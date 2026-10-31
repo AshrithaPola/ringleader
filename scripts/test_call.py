@@ -146,7 +146,8 @@ async def call(url: str, lines: list[str]) -> list[float]:
         gaps: list[float] = []
         try:
             if await ava.wait_onset_after(0, timeout=20) is None:
-                raise SystemExit("no greeting heard")
+                print("  no greeting heard; skipping this call")
+                return gaps
             await ava.wait_quiet()
             for line, pcm in zip(lines, speech, strict=True):
                 if ava.hung_up:

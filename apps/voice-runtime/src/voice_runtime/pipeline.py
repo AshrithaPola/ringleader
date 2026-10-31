@@ -27,7 +27,7 @@ from pipecat.services.deepgram.flux.stt import DeepgramFluxSTTService
 from pipecat.services.deepgram.tts import DeepgramTTSService
 from pipecat.transports.base_transport import BaseTransport
 from pipecat.turns.user_mute import FunctionCallUserMuteStrategy
-from pipecat.turns.user_stop import ExternalUserTurnStopStrategy
+from pipecat.turns.user_stop import EagerUserTurnStopStrategy, ExternalUserTurnStopStrategy
 from pipecat.turns.user_turn_strategies import UserTurnStrategies
 
 from voice_runtime.config import Deployment
@@ -43,7 +43,8 @@ from voice_runtime.turn_taking import InterruptWordsUserTurnStartStrategy
 EOT_THRESHOLD = 0.7  # Flux end-of-turn confidence needed to reply
 EOT_TIMEOUT_MS = 3000  # reply after this much silence even if Flux is unsure
 MIN_WORDS_TO_INTERRUPT = 2  # while Ava speaks; "mm-hmm" shouldn't cut her off
-TTS_START_AT_CLAUSE = False  # speak the first clause early; see D17
+TTS_START_AT_CLAUSE = True  # speak the first clause early; see D17
+EAGER_END_OF_TURN = True  # start the LLM on Flux's predicted end of turn; see D17
 
 
 class UnsupportedProviderError(ValueError):
@@ -137,6 +138,11 @@ class WatchedFluxSTT(DeepgramFluxSTTService):
         self.last_message_at = now = time.monotonic()
         if isinstance(message, str) and '"Connected"' in message:
             self._sent.clear()  # a new stream restarts Flux's audio clock
+        elif isinstance(message, str) and (
+            '"EagerEndOfTurn"' in message or '"TurnResumed"' in message
+        ):
+            # How often a speculative reply is started and then withdrawn (wasted LLM call).
+            logger.info("stt eager end of turn" if "Eager" in message else "stt turn resumed")
         elif isinstance(message, str) and '"EndOfTurn"' in message:
             # trigger: "model" (confident the caller finished) or the eot_timeout_ms cap.
             info = json.loads(message)
@@ -175,6 +181,7 @@ def build_services(
 
     stt = WatchedFluxSTT(
         api_key=_require(env, "DEEPGRAM_API_KEY"),
+        enable_eager_end_of_turn=EAGER_END_OF_TURN,
         settings=DeepgramFluxSTTService.Settings(
             model=p.stt.model,
             keyterm=p.stt.keywords or [],
@@ -222,7 +229,11 @@ def user_turn_params(d: Deployment) -> LLMUserAggregatorParams:
                     interrupt_words=d.turn_taking.interrupt_words,
                 )
             ],
-            stop=[ExternalUserTurnStopStrategy()],
+            # Eager: Pipecat holds the speculative reply until Flux commits the turn, and never
+            # runs a tool speculatively, so the reply can't come sooner than a committed turn.
+            stop=[
+                EagerUserTurnStopStrategy() if EAGER_END_OF_TURN else ExternalUserTurnStopStrategy()
+            ],
         ),
         # A barge-in mid-tool-call would cancel it; in Phase 2 that's a half-made booking.
         user_mute_strategies=[FunctionCallUserMuteStrategy()],  # type: ignore[no-untyped-call]

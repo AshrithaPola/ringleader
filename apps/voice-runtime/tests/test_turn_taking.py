@@ -56,3 +56,16 @@ def test_interrupt_words_cut_ava_off(word: str) -> None:
 def test_lookalike_single_words_do_not(not_a_command: str) -> None:
     down = _downstream([BotStartedSpeakingFrame(), _heard(not_a_command)])
     assert InterruptionFrame not in down
+
+
+def test_eager_end_of_turn_is_wired_on_both_ends() -> None:
+    # Flux must report predicted ends of turn, and the aggregator must use them.
+    from pipecat.turns.user_stop import EagerUserTurnStopStrategy
+
+    from voice_runtime.pipeline import build_services
+
+    stt, _, _ = build_services(CLINIC, {"DEEPGRAM_API_KEY": "x", "ANTHROPIC_API_KEY": "y"})
+    assert stt.eager_end_of_turn_enabled
+    strategies = user_turn_params(CLINIC).user_turn_strategies
+    assert strategies is not None and strategies.stop is not None
+    assert isinstance(strategies.stop[0], EagerUserTurnStopStrategy)
