@@ -188,3 +188,26 @@ Values live at the top of `apps/voice-runtime/src/voice_runtime/pipeline.py`.
   the developer's own test calls go through it.
 - **Call ids** are UUIDv4 from the runtime (Python 3.13 has no `uuid7`), so a `calls` row,
   its turns and its log lines share one id.
+
+## D16. Provider failure: fail fast, apologize, escalate, end the call
+
+- **Decision:** The first STT/LLM/TTS error in a call (an `ErrorFrame` from that service, or the
+  LLM's `on_completion_timeout`) makes Ava say "I'm sorry, I'm having trouble on my end." plus
+  `escalation.handoff_message`, then ends the call (`EndFrame` drains the speech first). With
+  `triggers.provider_failure: false` she says "Please call back in a few minutes." instead of
+  promising a transfer. Later errors in the same call are ignored.
+- **Timeouts:** the Anthropic client gets `latency_budget.provider_timeout_ms` (4 s) and
+  `max_retries=0`. The SDK default is a 10-minute timeout with 2 retries; Pipecat's own
+  `retry_timeout_secs` only applies with `retry_on_timeout=True`, and then retries *without* a
+  timeout. A retry on a voice call is dead air the caller can't see the reason for, so one
+  failure goes straight to the apology.
+- **TTS outage:** TTS can't speak its own apology, so the message is pre-rendered once per
+  process (Deepgram REST, ~2 s, at startup and off the call path) and played as raw audio. A
+  call that starts before the clip exists only loses the apology if TTS itself then fails.
+- **Not yet:** the transfer itself (Twilio, step 7), so for now the call ends after "please
+  stay on the line"; STT/TTS *stalls* that raise no error (only the LLM has a timeout).
+- **Verified live** with a deployment pointing at a nonexistent model: the 404 became the
+  apology about 0.9 s after the caller's question, the call ended, the transcript was saved.
+- **Dev gotcha found on the way:** Pipecat's dev runner calls `load_dotenv(override=True)` on
+  import, so `.env` values silently override real environment variables. Our own server
+  (step 7) won't use the runner.

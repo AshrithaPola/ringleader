@@ -7,6 +7,7 @@ from collections.abc import Mapping
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
+from anthropic import AsyncAnthropic
 from pipecat.adapters.llm.schemas.tools_schema import ToolsSchema
 from pipecat.frames.frames import TTSSpeakFrame
 from pipecat.pipeline.pipeline import Pipeline
@@ -26,6 +27,7 @@ from pipecat.turns.user_stop import ExternalUserTurnStopStrategy
 from pipecat.turns.user_turn_strategies import UserTurnStrategies
 
 from voice_runtime.config import Deployment
+from voice_runtime.failures import ProviderFailureHandler
 from voice_runtime.hours import describe_hours, describe_now
 from voice_runtime.observability import TurnLatencyObserver
 from voice_runtime.tools import tools_for
@@ -114,8 +116,16 @@ def build_services(
             eot_timeout_ms=EOT_TIMEOUT_MS,
         ),
     )
+    anthropic_key = _require(env, "ANTHROPIC_API_KEY")
     llm = AnthropicLLMService(
-        api_key=_require(env, "ANTHROPIC_API_KEY"),
+        api_key=anthropic_key,
+        # The SDK default is a 10-minute timeout with 2 retries: minutes of dead air. Fail fast
+        # into the apology instead (D16). The timeout also bounds stalls between streamed chunks.
+        client=AsyncAnthropic(
+            api_key=anthropic_key,
+            timeout=d.latency_budget.provider_timeout_ms / 1000,
+            max_retries=0,
+        ),
         settings=AnthropicLLMService.Settings(
             model=p.llm.model,
             system_instruction=system_prompt(d, now),
@@ -146,6 +156,7 @@ def build_worker(
     d: Deployment,
     env: Mapping[str, str],
     transcript: Transcript | None = None,
+    fallback_audio: bytes | None = None,
 ) -> PipelineWorker:
     stt, llm, tts = build_services(d, env)
     tools = tools_for(d)
@@ -170,6 +181,11 @@ def build_worker(
         params=PipelineParams(enable_metrics=True),
         observers=[TurnLatencyObserver(d.customer.id)],
     )
+
+    failures = ProviderFailureHandler(worker, d, stt=stt, llm=llm, tts=tts)
+    failures.fallback_audio = fallback_audio
+    worker.add_event_handler("on_pipeline_error", failures.on_pipeline_error)
+    llm.add_event_handler("on_completion_timeout", failures.on_llm_timeout)
 
     async def greet(_transport: BaseTransport, _client: object) -> None:
         await worker.queue_frames([TTSSpeakFrame(d.agent.greeting)])
