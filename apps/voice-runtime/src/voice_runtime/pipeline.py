@@ -126,6 +126,10 @@ class WatchedFluxSTT(DeepgramFluxSTTService):
     async def reconnect(self) -> bool:
         return await self._try_reconnect(max_retries=1)  # private: pinned pipecat
 
+    @property
+    def audio_sent_s_ago(self) -> float | None:
+        return round(time.monotonic() - self._sent[-1][1], 2) if self._sent else None
+
     def _sent_at(self, audio_s: float) -> float | None:
         return next((wall for sent, wall in self._sent if sent >= audio_s), None)
 
@@ -181,11 +185,11 @@ def build_services(
     anthropic_key = _require(env, "ANTHROPIC_API_KEY")
     llm = AnthropicLLMService(
         api_key=anthropic_key,
-        # SDK default: 10-minute timeout, 2 retries. Half the budget per attempt leaves room for
-        # one retry (with a filler line) inside it (D16). Also bounds stalls between chunks.
+        # SDK default: 10-minute timeout, 2 retries. Each attempt gets the whole budget; a fast
+        # failure is retried by ProviderFailureHandler, with a filler line (D16).
         client=AsyncAnthropic(
             api_key=anthropic_key,
-            timeout=d.latency_budget.provider_timeout_ms / 1000 / 2,
+            timeout=d.latency_budget.provider_timeout_ms / 1000,
             max_retries=0,
         ),
         settings=AnthropicLLMService.Settings(

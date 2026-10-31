@@ -5,7 +5,9 @@ import pytest
 from pipecat.frames.frames import (
     ErrorFrame,
     Frame,
+    LLMFullResponseStartFrame,
     LLMRunFrame,
+    LLMTextFrame,
     TranscriptionFrame,
     TTSAudioRawFrame,
     TTSSpeakFrame,
@@ -47,8 +49,9 @@ class Stage(FrameProcessor):
 
     fails: push an error for the next `fails` caller transcripts or retries.
     permanent: the failure leaves the service unusable (bad key, unknown model).
-    llm: answers a retry (LLMRunFrame) with ANSWER.
-    tts: speaks TTSSpeakFrame text as audio, or swallows it if `stalls`.
+    llm: answers a retry (LLMRunFrame) with ANSWER; with `delay`, also answers (or, while it
+        still `fails`, fails) the caller's transcript after `delay` seconds.
+    tts: speaks TTSSpeakFrame/LLMTextFrame text as audio, or swallows it if `stalls`.
     """
 
     def __init__(
@@ -60,9 +63,10 @@ class Stage(FrameProcessor):
         llm: bool = False,
         tts: bool = False,
         stalls: bool = False,
+        delay: float | None = None,
     ) -> None:
         super().__init__(name=name)
-        self.fails, self.permanent, self.stalls = fails, permanent, stalls
+        self.fails, self.permanent, self.stalls, self.delay = fails, permanent, stalls, delay
         self.llm, self.tts = llm, tts
         self.handler: ProviderFailureHandler | None = None
         self.last_message_at: float | None = None
@@ -74,14 +78,20 @@ class Stage(FrameProcessor):
 
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
         await super().process_frame(frame, direction)
+        answers = isinstance(frame, LLMRunFrame) or (
+            isinstance(frame, TranscriptionFrame) and self.delay is not None
+        )
+        if self.llm and answers:
+            await self.push_frame(LLMFullResponseStartFrame())
+            await asyncio.sleep(self.delay or 0)  # like a real LLM, holds its queue meanwhile
         if isinstance(frame, TranscriptionFrame | LLMRunFrame) and self.fails:
             self.fails -= 1
             if self.permanent:
                 await self.set_usable(False)
             await self.push_error(f"{self.name} unavailable")
-        elif self.llm and isinstance(frame, LLMRunFrame):
-            await self.push_frame(TTSSpeakFrame(ANSWER))
-        elif self.tts and isinstance(frame, TTSSpeakFrame):
+        elif self.llm and answers:
+            await self.push_frame(LLMTextFrame(ANSWER))
+        elif self.tts and isinstance(frame, TTSSpeakFrame | LLMTextFrame):
             if self.handler:
                 self.handler.tts_text_sent()
             if not self.stalls:
@@ -150,6 +160,18 @@ def test_transient_llm_failure_says_filler_and_retries(clinic: Deployment) -> No
     played, escalated = _call(clinic, llm=Stage("llm", fails=1, llm=True), hang_up_after=ANSWER)
     assert played == f"{FILLER}{ANSWER}"
     assert not escalated
+
+
+def test_slow_llm_gets_filler_while_waiting(clinic: Deployment) -> None:
+    # Budget 0.5 s: filler after ~0.19 s, the answer at 0.35 s, within the budget.
+    llm = Stage("llm", llm=True, delay=0.35)
+    assert _call(clinic, llm=llm, hang_up_after=ANSWER) == (f"{FILLER}{ANSWER}", False)
+
+
+def test_late_llm_failure_escalates_without_retry(clinic: Deployment) -> None:
+    # Failing 0.35 s in leaves under half the budget, so no retry: filler, then apology.
+    llm = Stage("llm", llm=True, fails=1, delay=0.35)
+    assert _call(clinic, llm=llm) == (f"{FILLER}{SORRY}", True)
 
 
 def test_llm_failing_twice_escalates_after_filler(clinic: Deployment) -> None:
@@ -276,8 +298,9 @@ def test_no_transfer_promise_when_provider_failure_trigger_off(clinic: Deploymen
     assert fallback_message(off) == f"{APOLOGY} {CALL_BACK}"
 
 
-def test_llm_attempt_timeout_leaves_room_for_one_retry() -> None:
+def test_llm_attempt_gets_the_whole_budget_and_no_sdk_retries() -> None:
+    # Measured: halving the budget per attempt turned slow-but-fine replies into escalations.
     d = load_deployment(CLINIC)
     _, llm, _ = build_services(d, {"DEEPGRAM_API_KEY": "x", "ANTHROPIC_API_KEY": "y"})
-    assert 2 * llm._client.timeout <= d.latency_budget.provider_timeout_ms / 1000
+    assert llm._client.timeout == d.latency_budget.provider_timeout_ms / 1000
     assert llm._client.max_retries == 0

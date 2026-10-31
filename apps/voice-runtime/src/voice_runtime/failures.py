@@ -1,7 +1,9 @@
 """No dead air when a provider fails or stalls.
 
-- LLM error or timeout that may be transient: Ava says "One moment." and the turn is retried once.
-  The client's per-attempt timeout is half the budget, so attempt + retry fit inside it.
+- Slow LLM: no first token after 37.5% of the budget (1.5 s of 4 s): Ava says "One moment." while
+  the same request carries on. Each attempt gets the whole budget (D16 has the measurements).
+- LLM failure in the first half of the budget, while the service is still usable (5xx, overload,
+  dropped connection): one retry, with the filler. A later failure (a timeout) leaves no budget.
 - STT stall or transient error: Ava asks the caller to repeat and Flux reconnects, once.
   STT counts as recovered when a transcript arrives.
 - Anything else, or the retry failing: apologize, give the escalation message, end the call.
@@ -23,6 +25,7 @@ from pipecat.frames.frames import (
     EndFrame,
     ErrorFrame,
     InterruptionFrame,
+    LLMFullResponseStartFrame,
     LLMRunFrame,
     LLMTextFrame,
     ProposedUserStartedSpeakingFrame,
@@ -48,6 +51,7 @@ FALLBACK_SAMPLE_RATE = 24000  # the output transport resamples to whatever the l
 _CHUNK = FALLBACK_SAMPLE_RATE * 2 // 50  # 20 ms of 16-bit mono
 WATCH_INTERVAL_S = 0.25
 STT_IDLE_FACTOR = 3  # measured: Flux goes quiet for up to ~4.1 s between turns on healthy calls
+FILLER_AFTER = 0.375  # of the budget: Haiku's first token is ~0.6 s p50, ~1 s p95 here
 
 
 class WatchedSTT(Protocol):
@@ -106,6 +110,8 @@ class ProviderFailureHandler(BaseObserver):
         self.fallback_audio: bytes | None = None
         self.escalated = False
         self._llm_retried = False  # this turn
+        self._llm_started_at: float | None = None  # first attempt of the current reply
+        self._filler_said = False
         self._stt_retried = False  # until STT produces a transcript again
         self._stt_window_start = 0.0  # a retry restarts the stall window
         self._tts_waiting_since: float | None = None
@@ -129,12 +135,18 @@ class ProviderFailureHandler(BaseObserver):
         if not data.first_push:
             return
         frame = data.frame
-        if isinstance(frame, LLMTextFrame) and data.source is self._llm:
-            self._llm_retried = False  # the LLM answered; a later failure gets its own retry
+        if isinstance(frame, LLMFullResponseStartFrame) and data.source is self._llm:
+            if self._llm_started_at is None:  # a retry or a tool round keeps the first start
+                self._llm_started_at = self._clock()
+        elif isinstance(frame, LLMTextFrame) and data.source is self._llm:
+            # The LLM answered; a later failure gets its own retry and filler.
+            self._llm_retried, self._llm_started_at, self._filler_said = False, None, False
         elif isinstance(frame, TranscriptionFrame) and data.source is self._stt:
             self._stt_retried = False
         elif isinstance(frame, TTSAudioRawFrame | TTSStoppedFrame | InterruptionFrame):
             self._tts_waiting_since = None
+        if isinstance(frame, InterruptionFrame):  # the caller moved on; so does this reply
+            self._llm_retried, self._llm_started_at, self._filler_said = False, None, False
         if isinstance(frame, UserStartedSpeakingFrame | ProposedUserStartedSpeakingFrame):
             self._caller_in_turn = True
         elif isinstance(frame, UserStoppedSpeakingFrame | ProposedUserStoppedSpeakingFrame):
@@ -147,12 +159,13 @@ class ProviderFailureHandler(BaseObserver):
             return
         # Pipecat marks a service unusable for failures a retry can't fix (bad key, unknown model).
         if failed is self._llm and failed.is_usable and not self._llm_retried:
-            self._llm_retried = True
-            logger.warning("LLM failed; saying filler and retrying once", error=error)
-            await self._worker.queue_frames(
-                [TTSSpeakFrame(FILLER, append_to_context=False), LLMRunFrame()]
-            )
-            return
+            started = self._llm_started_at
+            if started is None or self._clock() - started < self.timeout_s / 2:
+                self._llm_retried = True
+                logger.warning("LLM failed; retrying once", error=error)
+                await self._say_filler()
+                await self._worker.queue_frame(LLMRunFrame())
+                return
         if failed is self._stt and failed.is_usable and not self._stt_retried:
             self._stt_retried = True
             self._stt_window_start = self._clock()
@@ -187,11 +200,30 @@ class ProviderFailureHandler(BaseObserver):
         for task in self._tasks:
             task.cancel()
 
+    async def _say_filler(self) -> None:
+        if self._filler_said:
+            return
+        self._filler_said = True
+        # Straight to TTS: the LLM holds its input queue while it generates.
+        await self._tts.queue_frame(TTSSpeakFrame(FILLER, append_to_context=False))
+
     async def watch(self) -> None:
-        """Run for the whole call; escalates the first stall it sees."""
+        """Run for the whole call: filler for a slow LLM, escalation for a stalled STT/TTS."""
         while not self.escalated:
-            await asyncio.sleep(WATCH_INTERVAL_S)
-            if (stalled := self.stalled(self._clock())) is not None:
+            await asyncio.sleep(min(WATCH_INTERVAL_S, self.timeout_s / 10))
+            now = self._clock()
+            started = self._llm_started_at
+            if started is not None and now - started > self.timeout_s * FILLER_AFTER:
+                await self._say_filler()
+            if (stalled := self.stalled(now)) is not None:
+                last = getattr(stalled, "last_message_at", None) or self._tts_waiting_since or now
+                logger.warning(
+                    "provider stalled",
+                    source=stalled.name.split("#")[0],
+                    silent_s=round(now - max(last, self._stt_window_start), 2),
+                    caller_in_turn=self._caller_in_turn,
+                    audio_sent_s_ago=getattr(stalled, "audio_sent_s_ago", None),
+                )
                 await self.on_failure(stalled, "stopped responding")
 
     async def escalate(self, failed: FrameProcessor, error: str) -> None:
