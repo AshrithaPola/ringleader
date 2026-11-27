@@ -210,3 +210,12 @@ plus: always wait for CI on the final commit before merging.
 - Tests: the small model misses "Ashritha here"; the large model catches a lone "Ashritha" in
   four phrasings (skipped in CI, run locally with `make postcall-test-large`: 23/23 pass on
   the large model). Python 381 locally with the large model installed (CI skips its 4 cases).
+
+### Cleanup 2: merged
+- PR #11 merged after CI passed on its final commit (eac7733).
+
+### Cleanup 3: CONTRIBUTING.md
+- Branch `contributing`. New `CONTRIBUTING.md` (there was none): the checks to run, schemas and
+  codegen, no customer-specific code, fakes only, docs to update, and the merge rules, including
+  "wait for CI on the final commit before merging" (with the PR #4 slip as the reason). Linked
+  from the README.
