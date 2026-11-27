@@ -201,19 +201,29 @@ def twilio_router(
     router = APIRouter()
 
     if warm is not None:
-        from voice_runtime.warm import ACCEPT_PATH, STATUS_PATH
+        from voice_runtime.warm import ACCEPT_PATH, CONFERENCE_PATH, STATUS_PATH
 
         @router.post(ACCEPT_PATH)
         async def warm_accept(request: Request) -> Response:
             form = await signed_form(request, settings)
-            twiml = warm.accept(request.query_params.get("room", ""), form.get("Digits", ""))
+            room = request.query_params.get("room", "")
+            twiml = await warm.accept(room, form.get("Digits", ""))
             return Response(twiml, media_type="text/xml")
 
         @router.post(STATUS_PATH)
         async def warm_status(request: Request) -> Response:
             form = await signed_form(request, settings)
-            await warm.staff_call_ended(
-                request.query_params.get("room", ""), form.get("CallStatus", "")
+            room = request.query_params.get("room", "")
+            await warm.staff_call_event(room, form.get("CallStatus", ""))
+            return Response(status_code=204)
+
+        @router.post(CONFERENCE_PATH)
+        async def warm_conference(request: Request) -> Response:
+            form = await signed_form(request, settings)
+            await warm.conference_event(
+                request.query_params.get("room", ""),
+                form.get("StatusCallbackEvent", ""),
+                form.get("CallSid", ""),
             )
             return Response(status_code=204)
 
