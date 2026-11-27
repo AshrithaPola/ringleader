@@ -24,7 +24,7 @@ export function Config({ deployments, selected }: { deployments: DeploymentSumma
           {d.persona} ({d.language}, voice {d.voice})
         </dd>
         <dt>Conversation graph</dt>
-        <dd>{d.flow.kind === "yaml" ? `from deployment.yaml: ${d.flow.nodes.join(" → ")}` : d.flow.kind}</dd>
+        <dd>{`from deployment.yaml: ${d.flow.nodes.join(" → ")}`}</dd>
         <dt>Tools</dt>
         <dd>{d.tools.join(", ")}</dd>
         <dt>Caller verifies with</dt>

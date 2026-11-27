@@ -3,8 +3,9 @@
 
 from __future__ import annotations
 from typing import Annotated, Literal
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from datetime import date
+from typing_extensions import TypeAliasType
 
 
 type ToolName = Annotated[str, Field(pattern="^[a-z][a-z0-9_]{2,63}$")]
@@ -307,6 +308,11 @@ class Knowledge(BaseModel):
 type NodeName = Annotated[str, Field(pattern="^[a-z][a-z0-9_]{1,40}$")]
 
 
+FillAdditionalProperty = TypeAliasType(
+    "FillAdditionalProperty", Annotated[str, Field(pattern="^[a-z][a-z0-9_]{1,63}$")]
+)
+
+
 class FlowChoice(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -316,10 +322,48 @@ class FlowChoice(BaseModel):
     snake_case tool id; must exist in the tool gateway registry (checked at startup, not here).
     """
     description: Annotated[str, Field(min_length=5)]
+    """
+    What the choice means, for the LLM.
+    """
     to: Annotated[str, Field(pattern="^[a-z][a-z0-9_]{1,40}$")]
     label: str | None = None
     """
     What the caller wants, in a few words, for the transfer briefing (e.g. "report a problem").
+    """
+    pick: (
+        dict[Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_]{1,63}$")], NodeName] | None
+    ) = None
+    """
+    Arguments the choice takes, each an id that must come from the named offers list ({argument: offers}); anything else is refused (D31).
+    """
+
+
+class FlowOfferSource(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    tool: Annotated[str, Field(pattern="^[a-z][a-z0-9_]{2,63}$")]
+    """
+    snake_case tool id; must exist in the tool gateway registry (checked at startup, not here).
+    """
+    field: Annotated[str, Field(pattern="^[a-z][a-z0-9_]{1,63}$")]
+    """
+    The list in the tool's result (success or error) that holds the items.
+    """
+    replace: bool | None = False
+    """
+    These items replace what was offered before instead of adding to it (e.g. alternatives after a slot was taken).
+    """
+
+
+class FlowErrorRoute(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    to: Annotated[str, Field(pattern="^[a-z][a-z0-9_]{1,40}$")]
+    note: str | None = None
+    """
+    Put before the target node's task, e.g. "That time was just taken."
     """
 
 
@@ -362,17 +406,51 @@ class FlowNode(BaseModel):
     """
     choices: list[FlowChoice] | None = None
     """
-    Transitions the agent picks from (no arguments).
+    Transitions the agent picks from; a choice takes arguments only through pick.
     """
     end_call: bool | None = False
     """
     Say goodbye and end the call on entry.
     """
+    fill: (
+        dict[
+            ToolName,
+            dict[
+                Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_]{1,63}$")],
+                FillAdditionalProperty,
+            ],
+        ]
+        | None
+    ) = None
+    """
+    Tool request fields the code fills from earlier picks ({tool: {field: pick}}); the LLM never sees or sets them.
+    """
+    on_error: (
+        dict[Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_]{1,63}$")], FlowErrorRoute]
+        | None
+    ) = None
+    """
+    Where to go when one of this node's tools fails with this error code; any other error stays in the node.
+    """
+
+
+class FlowOffer(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    id: Annotated[str, Field(pattern="^[a-z][a-z0-9_]{1,63}$")]
+    """
+    The field that identifies an item (e.g. slot_id).
+    """
+    from_: Annotated[list[FlowOfferSource], Field(alias="from", min_length=1)]
+    """
+    Tool results the items come from.
+    """
 
 
 class Flow(BaseModel):
     """
-    The conversation graph (D26). Optional: without it the runtime uses its built-in appointment-scheduling graph. Escalation to a person is available from every node; tools a node lists must be enabled, and a node that lists a tool needing a verified caller must set requires_verified.
+    The conversation graph (D26, D31). Required: the runtime has no built-in graph. Escalation to a person is available from every node; tools a node lists must be enabled, and a node that lists a tool needing a verified caller must set requires_verified.
     """
 
     model_config = ConfigDict(
@@ -380,6 +458,10 @@ class Flow(BaseModel):
     )
     start: Annotated[str, Field(pattern="^[a-z][a-z0-9_]{1,40}$")]
     nodes: Annotated[dict[NodeName, FlowNode], Field(min_length=1)]
+    offers: dict[NodeName, FlowOffer] | None = None
+    """
+    Lists of items the system offered in this call (e.g. open slots, the caller's appointments), remembered from tool results. A choice's pick can only take an id from one of these (D31).
+    """
 
 
 class Deployment(BaseModel):
@@ -403,4 +485,4 @@ class Deployment(BaseModel):
     pii_redaction: PiiRedaction
     latency_budget: LatencyBudget
     knowledge: Knowledge | None = None
-    flow: Flow | None = None
+    flow: Flow

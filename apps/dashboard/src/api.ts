@@ -16,7 +16,7 @@ export interface DeploymentSummary {
   };
   escalation: { handoff_number: string; keywords: string[] };
   pii_entities: string[];
-  flow: { kind: "yaml"; start: string; nodes: string[] } | { kind: "built-in scheduling graph" };
+  flow: { kind: "yaml"; start: string; nodes: string[] };
 }
 
 export interface CallSummary {

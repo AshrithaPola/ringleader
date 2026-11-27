@@ -244,7 +244,7 @@ def test_real_anthropic_service_drives_the_flow_through_the_gateway() -> None:
         LLMContextAggregatorPair as Pair,
     )
 
-    from voice_runtime.flows import CallFlow
+    from voice_runtime.flows import ConfigFlow
 
     _, llm, _ = build_services(CLINIC, {"DEEPGRAM_API_KEY": "x", "ANTHROPIC_API_KEY": "y"})
     gw = Gateway(ok({"verified": True, "attempts_remaining": 2}))
@@ -276,7 +276,7 @@ def test_real_anthropic_service_drives_the_flow_through_the_gateway() -> None:
         await runner.add_workers(worker)
         task = asyncio.create_task(runner.run())
         await asyncio.sleep(0.05)
-        flow = CallFlow(CLINIC, gw.client())
+        flow = ConfigFlow(CLINIC, gw.client())
         fm = FlowManager(
             worker=worker,
             llm=llm,
@@ -284,7 +284,7 @@ def test_real_anthropic_service_drives_the_flow_through_the_gateway() -> None:
             global_functions=list(flow.global_functions()),
         )
         flow.initial_state(fm)
-        await fm.initialize(flow.verify())
+        await fm.initialize(flow.node("verify", None))
         for _ in range(500):
             if len(sent) >= 2:
                 break

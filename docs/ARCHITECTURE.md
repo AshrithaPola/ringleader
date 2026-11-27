@@ -43,6 +43,7 @@ flowchart LR
 | `apps/tool-gateway` | 2 | Typed, authenticated, audited tools over Postgres; owns the schema (migrations) |
 | `packages/tool-schema` | 2 | JSON Schema for every tool's request/response; source for TS types and Python models |
 | `deployments/it-helpdesk-demo` | 2 | Second customer: ticketing tools, conversation graph in YAML (D26) |
+| `deployments/clinic-demo` `flow:` | 2 | The clinic's graph, moved from code into YAML (D31); no built-in graph remains |
 | evals | 3 | Simulated callers; latency, task success, escalation precision/recall |
 | Snowflake | 4 | Post-call analytics only |
 | `apps/dashboard` | 5 | Operator UI: calls, redacted transcripts, outcomes, config; reads the gateway's read-only admin API (D30) |
@@ -89,25 +90,32 @@ in code: the patient comes from the call's verified session, never from the requ
 `verification.required_for_tools` can only add tools to the gated set. An unverified caller can
 still hear available slots and FAQ answers, which contain no PHI.
 
-## Conversation graph (Phase 2, D24)
+## Conversation graph (Phase 2, D24, D31)
+
+Every graph comes from its deployment's `flow:`; this is the clinic's.
 
 ```mermaid
 flowchart LR
     greet -->|start_verification| verify
     verify -->|verified, by the gateway| request
     verify -->|locked| esc
-    request -->|book / reschedule| offer[offer_slots]
-    request -->|cancel| confirm
-    offer -->|choose_slot: an offered slot| confirm
-    confirm -->|done| wrap[wrap_up] -->|end_call| endn[end]
-    confirm -->|slot taken / closed| offer
+    request -->|book| offer[offer_slots]
+    request -->|reschedule: a listed appointment| offer2[offer_new_time]
+    request -->|cancel: a listed appointment| cc[confirm_cancel]
+    offer -->|choose_slot: an offered slot| cb[confirm_booking]
+    offer2 -->|choose_slot: an offered slot| cr[confirm_reschedule]
+    cb & cr & cc -->|done| wrap[wrap_up] -->|end_call| endn[end]
+    cb -->|slot taken / closed| offer
+    cr -->|slot taken / closed| offer2
     any((any node)) -->|escalate_to_human,<br/>or a keyword in code| esc{open?}
     esc -->|yes| transfer[warm transfer]
     esc -->|no| after[after_hours]
 ```
 
 Nodes after `verify` can't be built until the gateway has verified the caller, and each node
-exposes only its own tools (plus `escalate_to_human`).
+exposes only its own tools (plus `escalate_to_human`). "A listed appointment" and "an offered
+slot" are config (`offers` + `pick`), enforced in code; the confirm nodes' tools take those ids
+from code (`fill`), never from the LLM.
 
 ## Tool call path (Phase 2)
 

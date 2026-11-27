@@ -17,7 +17,7 @@ const DEPLOYMENTS = [
     business_hours: { timezone: "America/New_York", weekly: { mon: [{ open: "08:00", close: "17:00" }], sun: [] }, holidays: ["2026-12-25"] },
     escalation: { handoff_number: "+12025550143", keywords: ["chest pain"] },
     pii_entities: ["person_name"],
-    flow: { kind: "built-in scheduling graph" },
+    flow: { kind: "yaml", start: "greet", nodes: ["greet", "verify", "request", "offer_slots"] },
   },
   {
     customer_id: "it-helpdesk-demo",
@@ -128,7 +128,7 @@ describe("config viewer", () => {
   it("defaults to the first customer and shows closed days", async () => {
     window.location.hash = "#/config";
     render(<App />);
-    expect(await screen.findByText("built-in scheduling graph")).toBeTruthy();
+    expect(await screen.findByText("from deployment.yaml: greet → verify → request → offer_slots")).toBeTruthy();
     expect(screen.getAllByText("closed").length).toBeGreaterThan(0);
   });
 });

@@ -15,12 +15,12 @@ caller:
 agent:
   greet: [{call: start_verification}]
   verify: [{call: verify_caller, args: {full_name: Jordan Testwell, date_of_birth: "1980-01-02"}}]
-  request: [{call: choose_request, args: {action: book}}]
+  request: [{call: book}]
   offer_slots:
     - {call: search_open_slots, args: {date_from: "2030-03-05"}}
-    - {call: choose_slot, args: {slot_id: $offered.0}}
-    - {call: choose_slot, args: {slot_id: $offered.2}}
-  confirm:
+    - {call: choose_slot, args: {slot_id: $slots.0}}
+    - {call: choose_slot, args: {slot_id: $slots.2}}
+  confirm_booking:
     - {say: "That's Tuesday at 10 AM with Dr. Okafor, is that-"}
     - {call: pick_other_time}
     - {say: "Tuesday at 2 PM with Dr. Okafor, is that right?"}
