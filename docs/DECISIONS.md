@@ -786,7 +786,8 @@ output table `redacted_transcripts` (migration 6); `make postcall` runs the batc
 - **Limits** (each pinned by a test where possible):
   - The small model misses names it doesn't know, especially a single uncommon first name
     ("Ashritha here"). `en_core_web_lg` or a transformer model would do better; the small model
-    was chosen so CI installs it quickly. Swap the model and re-run.
+    was chosen so CI installs it quickly. Swap the model and re-run. (D32: production now uses
+    `en_core_web_lg`; the small model stays in CI.)
   - The medical list is a starting list (about two dozen terms), not a vocabulary. A clinical
     NER model (e.g. scispaCy) is the real fix.
   - Bare-digit dates without birth words nearby are left alone (to keep phone numbers and
@@ -920,3 +921,34 @@ this caller, and never take an id from the LLM. Those are now config, enforced i
   fills, since a deployment may legitimately let the caller name an id (a ticket number).
 - **Live check pending:** whether a real model handles three choices with a picked id as well as
   the old single choice (part of the live eval run, `docs/LIVE_VERIFICATION.md`).
+
+## D32. Presidio's spaCy model: large in production, small in CI
+
+D28 ran the post-call pass on `en_core_web_sm`, which misses a single uncommon first name
+("Ashritha here"). Production now uses `en_core_web_lg` 3.8.0; CI keeps the small one.
+
+- **Setting:** `PRESIDIO_SPACY_MODEL` (`en_core_web_lg` | `en_core_web_sm`), default
+  `en_core_web_lg`. `.env.example` sets the large one; the CI job sets the small one. Any other
+  value fails at start-up. Each redacted turn's `redactor` now records the model actually used
+  (`presidio-2.2.366+en_core_web_lg-3.8.0`), so calls redacted on the small model can be found
+  and re-run.
+- **Install:** the large model (~380 MB) is an optional extra of `apps/postcall`
+  (`large-model`), pinned by URL like the small one and locked in `uv.lock`. A plain
+  `uv sync` (and CI's `uv sync --locked`) leaves it out; `make postcall` runs with
+  `--package postcall --extra large-model`, so uv downloads it once from GitHub. No paid service.
+  If the configured model isn't installed, the pass fails with the install command, rather
+  than quietly falling back to the small one.
+- **Tests:** the post-call tests always run on the small model (their conftest overrides
+  whatever `.env` says), so `make test` and CI never need the large one.
+  `make postcall-test-large` runs the same tests on the large model (POSTCALL_TEST_MODEL).
+  Two tests pin the difference: the small model leaves "Ashritha here, quick question." alone,
+  and the large model replaces "Ashritha" with `[NAME]` in four phrasings (on its own before
+  "here", after "Hi,", "This is ...", "... calling about my appointment"). The large-model test
+  is skipped when the model isn't installed, which includes CI.
+- **Checked locally:** all 23 post-call tests pass on the large model, including the
+  no-false-positive cases (staff names, appointment times, "call me back").
+- **Cost:** the large model loads in about 3 s instead of about 1 s, once per batch run. It
+  never touches the live call path.
+- **Not done:** a transformer model (`en_core_web_trf`) would likely do better still, but needs
+  PyTorch; worth trying only after the live check on real transcripts
+  (`docs/LIVE_VERIFICATION.md`).
