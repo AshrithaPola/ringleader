@@ -1,199 +1,261 @@
-# Live verification checklist
+# Live verification: one session, in order
 
-Everything below has been tested only with mocks, fakes or synthetic data. Run it once real
-provider keys, a Twilio number and ngrok are set up, tick each box, and note the date and
-anything that behaved differently. **Update this file in every phase**: new code that touches a
-real provider or a real phone adds rows here until it has been checked live.
+Everything here has so far been tested only with mocks, fakes or synthetic data. Once the keys
+are in, work through the seven steps **in order**, in one sitting. Each step builds on the one
+before: the browser calls create the traces you check in step 2, the phone calls give the
+transcripts step 5 redacts, and so on. Tick each box, and write the date and anything that
+behaved differently under **Notes** at the end of each step.
 
-Setup steps are in the README ("Phone calls"). Use only fake caller details (the seeded
-`DEMO-` patients) on test calls.
+Use only fake caller details on test calls: the seeded `DEMO-` patients and employees.
 
-## Phase 1: browser path (our server instead of Pipecat's dev runner)
+**Keep this file current.** New code that touches a real provider or a real phone adds a box to
+the step where it would be checked, until it has been checked live (CONTRIBUTING.md).
 
-Added in PR #1. The browser flow worked live on Pipecat's dev runner before; our server
-replaced it and has only been tested with a loopback WebRTC call and fake speech services.
+| Step | What | Needs | Time |
+|---|---|---|---|
+| 0 | Setup | Deepgram + Anthropic keys | 10 min |
+| 1 | Browser test, both customers | step 0 | 30 min |
+| 2 | Traces and logs check | step 1's calls | 15 min |
+| 3 | Live evals | step 0; the live runner (code, see step 3) | 45 min+ |
+| 4 | Phone and warm transfer | Twilio number + auth token, ngrok, a second phone | 60 min |
+| 5 | Redaction on real transcripts | steps 1 and 4's calls | 20 min |
+| 6 | Re-measure latency | steps 1 and 4 working | 30 min |
+| 7 | Record a 2-minute demo video | everything above | 30 min |
 
-- [ ] `make talk`, open http://localhost:8000/client, Connect: Ava's greeting plays.
-- [ ] A two-way conversation works (ask hours, "are you open now?").
+---
+
+## Step 0: setup
+
+- [ ] In `.env`: `DEEPGRAM_API_KEY`, `ANTHROPIC_API_KEY`. Replace the placeholder tokens
+      (`TOOL_GATEWAY_TOKEN`, `TOOL_GATEWAY_TOKEN_IT_HELPDESK_DEMO`, `ADMIN_TOKEN`) with your own
+      (`openssl rand -hex 32`); they must all differ.
+- [ ] Keep `OTEL_EXPORTER_OTLP_ENDPOINT` and `LOKI_URL` set (step 2 needs them), and
+      `PRESIDIO_SPACY_MODEL=en_core_web_lg` (step 5).
+- [ ] `make up && make seed`; `curl localhost:8100/healthz` answers (the gateway built and
+      started).
+- [ ] A real environment variable beats `.env`: `ANTHROPIC_API_KEY=bad make talk` fails on the
+      first reply (D16).
+
+**Notes:**
+
+---
+
+## Step 1: browser test, both customers
+
+`make talk`, then open http://localhost:8000/client and press Connect. Our own server replaced
+Pipecat's dev runner (PR #1) and has only been tested with a loopback WebRTC call and fake
+speech services.
+
+**Basics (clinic)**
+- [ ] Ava's greeting plays; a two-way conversation works ("what are your hours?", "are you open
+      now?"). FAQ answers come from the YAML.
 - [ ] Barge-in: two words interrupt Ava; "mm-hmm" doesn't; "stop" does.
 - [ ] `turn timing` JSON lines appear; http://localhost:8000/metrics shows
-      `ringleader_turn_latency_seconds`; the Grafana dashboard fills in.
-- [ ] Re-run `scripts/test_call.py --calls 10` and compare with the README latency table
-      (measured on the old runner).
-- [ ] A real environment variable beats `.env` (e.g. `ANTHROPIC_API_KEY=bad make talk` fails).
+      `ringleader_turn_latency_seconds`.
 
-## Phase 1: phone path (Twilio)
+**Clinic graph with a real model** (the graph is in `deployment.yaml` since D31)
+- [ ] Ava asks for the name spelled out and the date of birth, reads them back, and calls
+      `verify_caller` before anything that touches appointments (`tool call` log lines).
+- [ ] A spoken date ("March fifth nineteen ninety") becomes `1990-03-05`.
+- [ ] Book a seeded patient: Ava offers two or three times, reads the choice back, and waits for a
+      yes before `book_appointment`. The row appears in `appointments` with
+      `booked_via = 'phone_agent'`.
+- [ ] Reschedule and cancel by voice. The model uses the `book` / `reschedule` / `cancel`
+      choices and passes a listed appointment id (D31); Ava never reads out ids.
+- [ ] Change your mind mid-flow ("actually, reschedule instead"): `change_request` works, and
+      "a different time" (`pick_other_time`) goes back to offering times.
+- [ ] Slot taken between offer and confirm (book it from a second call first): Ava apologizes
+      and offers only the alternatives.
+- [ ] A holiday or after-hours time: Ava explains the clinic is closed then.
+- [ ] A wrong date of birth twice: verification locks and Ava offers a person.
+- [ ] Stop the gateway mid-call (`docker compose -f infra/docker-compose.yml stop tool-gateway`):
+      Ava apologizes, doesn't claim anything changed, and offers a person. Start it again.
+- [ ] "I have chest pain" in any node escalates even if the model doesn't call
+      `escalate_to_human` (keyword path).
+- [ ] The model moves through the graph with the right tool at each step (`tool call` and
+      Flows `Setting node` log lines) and never tries to book from greet or verify.
+- [ ] FAQ questions ("where do I park?") are answered from any node without breaking the flow.
+- [ ] The nodes sound natural; note any node whose `task` needs tuning.
+- [ ] `tool_audit_log` rows for these calls hold placeholders, never names or dates of birth.
 
-Added in PR #1, tested with a mocked Twilio client and fake speech services.
+**IT helpdesk** (`DEPLOYMENT=deployments/it-helpdesk-demo/deployment.yaml
+TOOL_GATEWAY_TOKEN=$TOOL_GATEWAY_TOKEN_IT_HELPDESK_DEMO make talk`)
+- [ ] Max greets with the helpdesk greeting, in the Orion voice; FAQ answers (VPN, password
+      policy, Wi-Fi) come from the YAML.
+- [ ] Verification with employee ID and last four digits, read back first. Get a seeded
+      employee with `select employee_number, right(phone_e164,4) from employees limit 1`.
+- [ ] New ticket: Max gathers what, since when and what's been tried, reads it back, creates the
+      ticket, and reads the ticket number digit by digit.
+- [ ] Ticket status with a number and without one. Password reset: Max says the link comes by
+      text and never mentions a password.
+- [ ] "I clicked a phishing link" (keyword) escalates.
 
-- [ ] `make serve` with all settings starts; with one missing, it exits naming it.
+**Notes:**
+
+---
+
+## Step 2: traces and logs check
+
+Open Grafana at http://localhost:3000 and go to the **Ring Leader: calls, traces and tools**
+dashboard. The plumbing has been checked locally with a synthetic span (D27), but never with a
+real call.
+
+- [ ] Step 1's calls are in the calls table. A call's trace has the call, Pipecat's
+      conversation, turn, llm and tts spans, the `stt` spans, every graph node, and every tool
+      call, with the gateway's tool spans in the same trace.
+- [ ] TTS spans appear for the real Deepgram service (Pipecat's `@traced_tts`; untested here).
+- [ ] From a log line, the trace link opens the right trace; from a span, "logs for this span"
+      finds the lines.
+- [ ] **No transcript text, names or dates of birth** in any span attribute or Loki line at
+      `LOG_LEVEL=INFO`. Open a real call's llm, tts and stt spans in Tempo: `DropContent` should
+      have removed input, output, text and transcript. Re-check after every Pipecat upgrade.
+- [ ] No transcript text in the server's own log output either.
+
+**Notes:**
+
+---
+
+## Step 3: live evals
+
+Only the fake-LLM run exists (D29); it proves the plumbing, not the model. `uv run python -m
+evals.run --mode live` currently prints "pending". **Building the live runner is code work.** Do it first (or ask
+Claude to), then come back here:
+
+- [ ] Live runner built: the real LLM in place of `ScriptedAgent`, synthesized caller speech
+      through Flux (as `scripts/test_call.py` does), latency gated on each deployment's
+      `latency_budget`.
+- [ ] All 14 scenarios, several runs each. Fill in the README's "Live (real LLM)" row.
+- [ ] Look at every `readback_done` and `correct_escalation` failure by hand: is the scorer
+      wrong, or the model?
+- [ ] Note whether the clinic's three-choice `request` node (D31) is picked correctly.
+- [ ] Add scenarios from steps 1 and 4's real (redacted) transcripts.
+
+**Notes:**
+
+---
+
+## Step 4: phone and warm transfer
+
+Set-up steps are in the README ("Phone calls (Twilio)"): Twilio number, `TWILIO_ACCOUNT_SID`,
+`TWILIO_AUTH_TOKEN`, `TWILIO_PHONE_NUMBER`, ngrok, and `PUBLIC_BASE_URL`. Set
+`escalation.handoff_number` to a second phone you can answer; on a trial account, verify it as
+a caller ID. All of this is tested only with a mocked Twilio client and fake speech services.
+
+**The call itself**
+- [ ] `make serve` starts with every setting; with one missing, it exits naming it.
 - [ ] `/healthz` answers through the ngrok URL.
-- [ ] Twilio's real signature passes on `/twilio/voice` (no 403 in the server log).
-- [ ] A request with a bad signature gets 403 (e.g. `curl -X POST <ngrok>/twilio/voice`).
+- [ ] Twilio's real signature passes on `/twilio/voice` (no 403 in the log); a bad signature
+      gets 403 (`curl -X POST <ngrok>/twilio/voice`).
 - [ ] The media stream opens and passes the token check (no 1008 close).
-- [ ] Greeting plays on the phone; audio quality at 8 kHz is acceptable both ways.
-- [ ] Barge-in and end-of-turn behave on a phone line as they did in the browser.
+- [ ] The greeting plays; 8 kHz audio is acceptable both ways. On a trial account, the trial
+      notice plays first and nothing else breaks.
+- [ ] Barge-in and end-of-turn behave as they did in the browser.
 - [ ] Hanging up ends the pipeline, `call ended` is logged, and a `calls` row with
       `channel = 'phone'` appears.
-- [ ] Measure phone latency (caller-side and TTFA) and add it to the README.
-- [ ] Trial account: the trial notice plays first; nothing else breaks.
 
-## Phase 1: transfer to a person
+**Warm transfer** (D20, D24, D25)
+- [ ] Ask for a person: `escalate_to_human` runs, you hear "please hold" and hold music, Ava's
+      stream ends, and she doesn't talk over the handoff.
+- [ ] The front desk phone rings from your Twilio number. The briefing is understandable and
+      contains no name, date of birth or phone number. Pressing 1 connects you to the caller.
+- [ ] Don't answer: after about 25 s the caller hears "sorry for the wait" and the front desk is
+      dialled directly (cold fallback). With no answer there either, the apology plays.
+- [ ] Answer but don't press 1 (or press 2): the same fallback happens. Voicemail can't press 1,
+      so it falls back too.
+- [ ] The caller hangs up while the front desk is ringing: the ringing stops.
+- [ ] The caller hangs up during the briefing: staff hear "the caller has disconnected", and
+      pressing 1 doesn't join an empty conference.
+- [ ] Connected, then the caller hangs up: staff hear "the caller has disconnected".
+- [ ] The real conference callback fields (`StatusCallbackEvent=participant-leave`, the leaving
+      participant's `CallSid`, `conference-end`) match what `warm.py` expects.
+- [ ] Restart `make serve` while a caller is on hold: pressing 1 still connects, and not
+      answering still falls back exactly once (the state is in Postgres, D25).
+- [ ] `/twilio/warm/accept` and `/twilio/warm/status` show no 403s.
+- [ ] After hours, asking for a person doesn't ring the front desk; Ava explains instead. An
+      after-hours emergency gets "call 911" (clinic) or the security hotline (helpdesk).
+- [ ] The phone call's trace includes the transfer span, and the transfers panel counts it.
 
-Added in PR #1, tested with a mocked Twilio client.
-
-- [ ] `escalation.handoff_number` set to a real phone you can answer (verified caller ID on a
-      trial account).
+**Cold transfer and failure paths** (PR #1)
 - [ ] Force a provider failure (`ANTHROPIC_API_KEY=bad make serve`, then ask something): the
-      caller hears the handoff line, then the front desk phone rings and connects.
-- [ ] Our media stream closes once the transfer starts; Ava doesn't talk over the call.
-- [ ] Don't answer the front desk phone: after ~25 s the caller hears the "no one could take
-      your call" apology and the call ends (`/twilio/dial-result`).
-- [ ] With the transfer failing (e.g. a wrong `TWILIO_AUTH_TOKEN` for the REST call only),
+      caller hears the handoff line, then the front desk rings and connects. Our media stream
+      closes once the transfer starts; Ava doesn't talk over the call.
+- [ ] Don't answer the front desk on a cold transfer: after about 25 s the caller hears "no one
+      could take your call" and the call ends (`/twilio/dial-result`).
+- [ ] With the transfer itself failing (a wrong `TWILIO_AUTH_TOKEN` for the REST call only),
       Ava gives the call-back apology and hangs up.
-- [ ] TTS failure path: with Deepgram TTS broken mid-call, the transfer still works (Twilio
-      speaks the line).
+- [ ] With Deepgram TTS broken mid-call, the transfer still works (Twilio speaks the line).
 
-## Phase 1: transcript redaction on real speech-to-text output
+**Notes:**
 
-Added in PR #1, tested on hand-written transcripts.
+---
 
-- [ ] After a test call that gives a name, spells it, gives a DOB and a phone number, the
-      `transcript_turns` rows show `[NAME]`, `[DOB]`, `[PHONE]` and `redacted = true`.
-- [ ] Ava's read-back of the name is redacted too.
+## Step 5: redaction on real transcripts
+
+Use the calls from steps 1 and 4. Say a name, spell it, and give a date of birth and a phone
+number in at least one of them. The redaction has only been tested on hand-written transcripts.
+
+**Rule pass, at call end (D18)**
+- [ ] The `transcript_turns` rows show `[NAME]`, `[DOB]`, `[PHONE]` and `redacted = true`.
+      Ava's read-back of the name is redacted too.
 - [ ] Check how Flux actually writes dates, numbers and spellings (capitalized? digits or
-      words?) and add any form the rules miss to `test_redaction.py`.
-- [ ] No transcript text appears in the server logs at the default `LOG_LEVEL=INFO`.
+      words?). Add any form the rules miss to `test_redaction.py`.
+- [ ] Helpdesk transcripts show `[EMPLOYEE_ID]`.
 
-## Phase 2: tool gateway with a real LLM
+**Presidio pass, after the call** (D28, D32)
+- [ ] `make postcall` processes the calls, on the large spaCy model (the first run downloads
+      about 380 MB). The `redacted_transcripts.redactor` column says `en_core_web_lg`.
+- [ ] Names the rule pass missed are now `[NAME]`. Note what `en_core_web_lg` still misses on
+      real speech-to-text output (lowercase? unusual names?), and whether a transformer model is
+      worth trying.
+- [ ] No false positives on agent turns: FAQ answers, staff names and appointment times survive.
 
-Added in PR #2. The gateway itself is tested against real Postgres (integration tests and a
-contract test with the real Python client), so these rows are about the parts only a live
-model and live call exercise.
+**Dashboard** (D30; `make dashboard`, then open http://127.0.0.1:5173)
+- [ ] The test calls are listed with the right outcome.
+- [ ] A call's detail page shows only redacted text; turns the post-call pass hasn't reached
+      show "rule pass".
+- [ ] "Open in Grafana" opens that call's trace, and the configuration page matches each
+      `deployment.yaml`.
 
-- [ ] `make up` builds and starts the gateway; `curl localhost:8100/healthz` answers.
-- [ ] In `make talk`, Claude asks for name and DOB and calls `verify_caller` before anything
-      that touches appointments (check the `tool call` log lines).
-- [ ] Claude converts a spoken DOB ("March fifth nineteen ninety") to `1990-03-05`.
-- [ ] Book a seeded patient into an open slot: Claude reads back and waits for a yes before
-      `book_appointment`; the booking appears in `appointments` with `booked_via = 'phone_agent'`.
-- [ ] Ask for a time that's just been taken (book it from another call first): Claude offers
-      the alternatives instead of claiming success.
-- [ ] Ask for a holiday or after-hours time: Claude explains the clinic is closed then.
-- [ ] Give a wrong DOB twice: verification locks and Claude offers a transfer.
-- [ ] Reschedule and cancel by voice; Claude never reads out ids.
-- [ ] Stop the gateway mid-call (`docker compose stop tool-gateway`): Claude apologizes, doesn't
-      claim anything changed, and offers a transfer.
-- [ ] On a phone call, "I want to talk to a person" triggers `escalate_to_human` and the
-      transfer; Claude doesn't talk over the handoff line.
-- [ ] `tool_audit_log` rows for the test calls hold placeholders, never names or DOBs.
-- [ ] Tool latency: note how long a tool turn takes end to end (filler should cover gaps
-      over ~1.5 s).
+**Notes:**
 
-## Phase 2: conversation graph (Pipecat Flows) and warm transfer
+---
 
-Added in PR #3, tested with a scripted fake LLM, a fake gateway and a mocked Twilio client.
-These rows need a real model, real speech and a real phone.
+## Step 6: re-measure latency
 
-**Graph with a real LLM**
-- [ ] Each node's behaviour sounds natural: greeting, asks for name and spelling and DOB, reads
-      back, offers two or three times, reads back before booking, wraps up and says goodbye.
-- [ ] Claude moves through the graph with the right tool at each step (`tool call` and Flows
-      `Setting node` log lines) and never tries to book from greet or verify.
-- [ ] FAQ questions ("where do I park?") are answered from any node without breaking the flow.
-- [ ] Caller changes their mind mid-flow ("actually, reschedule instead"): change_request works.
-- [ ] Slot taken between offer and confirm: Claude apologizes and offers the alternatives.
-- [ ] Gateway stopped mid-call: Claude doesn't claim success and offers a transfer.
-- [ ] Saying "I have chest pain" in any node triggers the transfer even if Claude doesn't call
-      escalate (keyword path); after hours, Claude tells the caller to call 911.
-- [ ] Turn latency with Flows (context and tool updates per node) is not noticeably worse than
-      the Phase 1 numbers.
+The README's latency table was measured on Pipecat's old dev runner, before our server, Flows,
+tools and tracing existed (D17).
 
-**Warm transfer on a real phone** (needs `TWILIO_PHONE_NUMBER`, a front desk phone you can
-answer; on a trial account, verify it as a caller ID)
-- [ ] Ask for a person: you hear "please hold" and Twilio's hold music; Ava's stream ends.
-- [ ] The front desk phone rings from your Twilio number; the briefing is understandable and
-      contains no name, DOB or phone number; "press 1" works and connects you to the caller.
-- [ ] Don't answer: after ~25 s the caller hears the "sorry for the wait" line and the front
-      desk is dialled directly (cold fallback); with no answer there either, the apology plays.
-- [ ] Answer but don't press 1 (or press 2): same fallback.
-- [ ] Let voicemail answer: it can't press 1, so the fallback happens.
-- [ ] The caller hangs up while the front desk phone is still ringing: it stops ringing.
-- [ ] The caller hangs up while staff hear the briefing: staff hear "the caller has
-      disconnected" and the call ends; pressing 1 doesn't join an empty conference.
-- [ ] Staff and caller connected, then the caller hangs up: staff hear "the caller has
-      disconnected".
-- [ ] Check the real conference callback fields (`StatusCallbackEvent=participant-leave`, the
-      leaving participant's `CallSid`, `conference-end`) match what `warm.py` expects.
-- [ ] Restart `make serve` while a caller is on hold: pressing 1 still connects; not answering
-      still falls back once (state is in Postgres, D25).
-- [ ] Signed webhooks: `/twilio/warm/accept` and `/twilio/warm/status` show no 403s in the log.
-- [ ] After hours, asking for a person doesn't ring the front desk; Ava explains instead.
+- [ ] Browser: `make talk`, then `uv run --env-file .env python scripts/test_call.py --calls 10`.
+      Replace the README table and note what changed.
+- [ ] Phone: caller-side wait and time to first audio over 10 or more turns, added to the README
+      as a separate row.
+- [ ] Tool turns: how long a turn with a tool call takes end to end. Gaps over about 1.5 s
+      should be covered by filler.
+- [ ] Flows overhead (context and tool updates per node): no worse than the old numbers beyond
+      noise.
+- [ ] Tracing overhead: turn latency with `OTEL_EXPORTER_OTLP_ENDPOINT` set vs empty.
+- [ ] Post-call pass: model load once, then time per call on real transcript lengths.
 
-## Second customer: IT helpdesk (D26)
+**Notes:**
 
-Added in PR #4, tested with a scripted fake LLM, the real gateway (contract tests) and Postgres.
+---
 
-- [ ] `DEPLOYMENT=deployments/it-helpdesk-demo/deployment.yaml TOOL_GATEWAY_TOKEN=<helpdesk
-      token> make talk`: Max greets with the helpdesk greeting, in the Orion voice.
-- [ ] FAQ answers (VPN, password policy, Wi-Fi) come from the YAML facts.
-- [ ] Claude asks for employee ID and last four, reads them back, verifies (a seeded employee:
-      `select employee_number, right(phone_e164,4) from employees limit 1`).
-- [ ] New ticket: Claude gathers what/since when/tried, reads it back, creates it and reads the
-      ticket number digit by digit.
-- [ ] Ticket status by number and without one; password reset says the link comes by text and
-      never mentions a password.
-- [ ] "I clicked a phishing link" (keyword) transfers; after hours it gives the security
-      hotline, not 911.
-- [ ] The YAML graph's node transitions feel natural; note any node whose `task` needs tuning.
-- [ ] Transcripts redact employee IDs (`[EMPLOYEE_ID]`).
+## Step 7: record a 2-minute demo video
 
-## Observability (D27)
+Record a screen capture with the call audio. Use only seeded `DEMO-` details, and show
+dashboards and traces only for calls made with fake details.
 
-Added in PR #5. The plumbing was checked locally (a span through the real gateway landed in
-Tempo as one trace; logs reached Loki; Grafana loaded everything), but not with a real call.
+- [ ] **0:00–0:15.** The two `deployment.yaml` files side by side: "one platform, two customers,
+      no customer code."
+- [ ] **0:15–1:00.** A phone call to the clinic: verify, book an offered slot, read-back, yes,
+      booked.
+- [ ] **1:00–1:30.** Ask for a person: hold music, the front desk hears the briefing, presses 1,
+      connected.
+- [ ] **1:30–1:45.** The same minute in Grafana: the call's trace across both services, with no
+      transcript text in it.
+- [ ] **1:45–2:00.** The dashboard: the call with its outcome and redacted transcript; the
+      helpdesk's config page.
+- [ ] Watch it back: no real names, numbers or keys on screen (`.env`, terminal history).
+- [ ] Link it from the README.
 
-- [ ] A browser call (`make talk`) shows up in the dashboard's calls table; its trace has the
-      call, Pipecat's conversation/turn/llm/tts spans, `stt` spans, every graph node and every
-      tool call, with the gateway's tool spans in the same trace.
-- [ ] TTS spans appear for the real Deepgram service (Pipecat's `@traced_tts`; untested here).
-- [ ] A phone call's trace includes the warm transfer span; the transfers panel counts it.
-- [ ] From a log line in Grafana, the trace link opens the right trace; from a span, "logs for
-      this span" finds the lines.
-- [ ] No transcript text, names or DOBs in any span attribute or Loki line at `LOG_LEVEL=INFO`
-      (inspect a real call's llm, tts and stt spans in Tempo: `DropContent` should have removed
-      input/output/text/transcript). Re-check after every Pipecat upgrade.
-- [ ] Overhead: turn latency with tracing on vs off is within noise.
-
-## Post-call Presidio pass (D28)
-
-Added in PR #6, tested on hand-written transcripts (no real calls exist yet).
-
-- [ ] After a few real test calls, `make postcall` processes them; `redacted_transcripts` rows
-      show names the rule pass missed replaced by `[NAME]`.
-- [ ] Check what production's `en_core_web_lg` (D32) misses on real STT output (lowercase
-      transcripts? unusual names?), and whether a transformer model is worth its cost.
-- [ ] Spot-check false positives on real agent turns (FAQ answers, staff names, appointment
-      times must survive).
-- [ ] Time per call (model load once, then per turn) on real transcript lengths.
-
-## Phase 3 evals with a real model (D29)
-
-Added in PR #7. Only the fake-LLM run exists; it proves the plumbing, not the model.
-
-- [ ] Build the live runner: the real LLM in place of `ScriptedAgent`, synthesized caller speech
-      through Flux (as `scripts/test_call.py` does), latency gated on `latency_budget`.
-- [ ] Run all 14 scenarios several times each; fill in the README's "Live (real LLM)" row.
-- [ ] Look at every `readback_done` and `correct_escalation` failure by hand: is the scorer or
-      the model wrong?
-- [ ] Add scenarios from real call transcripts once there are some (redacted).
-
-## Phase 5 dashboard (D30)
-
-Added in PR #8, tested with component tests and against the real gateway with seeded demo calls.
-
-- [ ] After real test calls, they appear in the calls list with the right outcome.
-- [ ] A real call's detail page shows its redacted transcript; turns the post-call pass hasn't
-      reached show "rule pass"; nothing unredacted is visible.
-- [ ] "Open in Grafana" opens that call's trace (needs a call made with tracing on).
-- [ ] The configuration page matches each deployment.yaml.
+**Notes:**

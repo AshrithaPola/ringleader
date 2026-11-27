@@ -219,3 +219,16 @@ plus: always wait for CI on the final commit before merging.
   codegen, no customer-specific code, fakes only, docs to update, and the merge rules, including
   "wait for CI on the final commit before merging" (with the PR #4 slip as the reason). Linked
   from the README.
+
+### Cleanup 3: merged
+- PR #12 merged after CI passed on its final commit (1f43941). `gh pr merge` hung on the local
+  branch cleanup; I fast-forwarded main and deleted the branch by hand.
+
+### Cleanup 4: LIVE_VERIFICATION as one ordered checklist
+- Branch `live-verification-checklist`. `docs/LIVE_VERIFICATION.md` rewritten as one session in
+  seven ordered steps (after a step 0 setup): browser test → traces → live evals → phone + warm
+  transfer → redaction on real transcripts → re-measure latency → 2-minute demo video. Each step
+  has what it needs, a time estimate and a Notes slot. Every item from the old per-phase lists
+  was kept (checked one by one) or merged into a step; new items cover D31 (choices with picked
+  ids), D32 (the large model) and token replacement. Step 3 says plainly that the live eval
+  runner is code still to write.
