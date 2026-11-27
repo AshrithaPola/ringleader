@@ -44,7 +44,7 @@ export interface Deployment {
   pii_redaction: PiiRedaction;
   latency_budget: LatencyBudget;
   knowledge?: Knowledge;
-  flow?: Flow;
+  flow: Flow;
 }
 /**
  * This interface was referenced by `Deployment`'s JSON-Schema
@@ -285,7 +285,7 @@ export interface Faq {
   answer: string;
 }
 /**
- * The conversation graph (D26). Optional: without it the runtime uses its built-in appointment-scheduling graph. Escalation to a person is available from every node; tools a node lists must be enabled, and a node that lists a tool needing a verified caller must set requires_verified.
+ * The conversation graph (D26, D31). Required: the runtime has no built-in graph. Escalation to a person is available from every node; tools a node lists must be enabled, and a node that lists a tool needing a verified caller must set requires_verified.
  *
  * This interface was referenced by `Deployment`'s JSON-Schema
  * via the `definition` "Flow".
@@ -294,6 +294,12 @@ export interface Flow {
   start: NodeName;
   nodes: {
     [k: string]: FlowNode | undefined;
+  };
+  /**
+   * Lists of items the system offered in this call (e.g. open slots, the caller's appointments), remembered from tool results. A choice's pick can only take an id from one of these (D31).
+   */
+  offers?: {
+    [k: string]: FlowOffer | undefined;
   };
 }
 /**
@@ -328,13 +334,29 @@ export interface FlowNode {
    */
   on_verified?: string;
   /**
-   * Transitions the agent picks from (no arguments).
+   * Transitions the agent picks from; a choice takes arguments only through pick.
    */
   choices?: FlowChoice[];
   /**
    * Say goodbye and end the call on entry.
    */
   end_call?: boolean;
+  /**
+   * Tool request fields the code fills from earlier picks ({tool: {field: pick}}); the LLM never sees or sets them.
+   */
+  fill?: {
+    [k: string]:
+      | {
+          [k: string]: string | undefined;
+        }
+      | undefined;
+  };
+  /**
+   * Where to go when one of this node's tools fails with this error code; any other error stays in the node.
+   */
+  on_error?: {
+    [k: string]: FlowErrorRoute | undefined;
+  };
 }
 /**
  * This interface was referenced by `Deployment`'s JSON-Schema
@@ -342,10 +364,61 @@ export interface FlowNode {
  */
 export interface FlowChoice {
   name: ToolName;
+  /**
+   * What the choice means, for the LLM.
+   */
   description: string;
   to: NodeName;
   /**
    * What the caller wants, in a few words, for the transfer briefing (e.g. "report a problem").
    */
   label?: string;
+  /**
+   * Arguments the choice takes, each an id that must come from the named offers list ({argument: offers}); anything else is refused (D31).
+   */
+  pick?: {
+    [k: string]: NodeName | undefined;
+  };
+}
+/**
+ * This interface was referenced by `Deployment`'s JSON-Schema
+ * via the `definition` "FlowErrorRoute".
+ */
+export interface FlowErrorRoute {
+  to: NodeName;
+  /**
+   * Put before the target node's task, e.g. "That time was just taken."
+   */
+  note?: string;
+}
+/**
+ * This interface was referenced by `Deployment`'s JSON-Schema
+ * via the `definition` "FlowOffer".
+ */
+export interface FlowOffer {
+  /**
+   * The field that identifies an item (e.g. slot_id).
+   */
+  id: string;
+  /**
+   * Tool results the items come from.
+   *
+   * @minItems 1
+   */
+  from: [FlowOfferSource, ...FlowOfferSource[]];
+}
+/**
+ * This interface was referenced by `Deployment`'s JSON-Schema
+ * via the `definition` "FlowOfferSource".
+ */
+export interface FlowOfferSource {
+  tool: ToolName;
+  /**
+   * The list in the tool's result (success or error) that holds the items.
+   */
+  field: string;
+  /**
+   * These items replace what was offered before instead of adding to it (e.g. alternatives after a slot was taken).
+   */
+  replace?: boolean;
 }

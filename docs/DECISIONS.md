@@ -658,10 +658,8 @@ more configurable instead. Each change:
    The loader rejects graphs that are open (dangling nodes, unknown tools, `next` for a tool the
    node doesn't have, name clashes), start behind verification, or expose a tool that needs a
    verified caller in a node without `requires_verified`.
-   - *The clinic keeps its built-in graph* (`CallFlow`), used when a deployment has no `flow:`.
-     Its extra gates (book only offered slots, act only on listed appointments, no LLM-supplied
-     ids) aren't expressible in YAML yet. Porting it needs an "id provenance" rule (a parameter
-     must come from an earlier tool result in this call). Next step, not done.
+   - *The clinic kept its built-in graph* (`CallFlow`) at first, because its extra gates
+     weren't expressible in YAML. Superseded by D31: the clinic's graph is now YAML too.
 2. **Tools say what they work on.** The tool catalog (`x-tools`) gained `subject`
    (patient | employee) and `verifies`. A call verifies as a patient or an employee
    (`call_sessions.verified_employee_id`, migration 5), and the gateway's gate checks the kind the
@@ -882,3 +880,43 @@ API in the gateway (`src/admin/`).
 - **Not done:** live updates (calls in progress; needs a push channel), search and pagination
   beyond the latest 200, sign-in, and editing configuration (it's read-only on purpose:
   deployments change through reviewed YAML).
+
+## D31. The clinic's graph moves into config; no built-in graph remains
+
+D26 left the clinic on a built-in graph (`CallFlow`) because its gates couldn't be written in
+YAML: book only a slot the gateway offered, act only on an appointment the gateway listed for
+this caller, and never take an id from the LLM. Those are now config, enforced in code by
+`ConfigFlow`, and `CallFlow` is gone. `flow:` is required in the schema.
+
+- **`flow.offers`:** named lists of items the system offered in this call, remembered from tool
+  results (`{tool, field}`; the item id field is `id`). A source can `replace` the list instead
+  of adding to it: after "slot taken", only the gateway's alternatives can be chosen.
+- **`choices[].pick`:** `{argument: offers list}`. The choice takes that argument, and the code
+  refuses any value not in the list (the LLM is told to choose again). This is the "id
+  provenance" rule D26 asked for, scoped to lists the deployment names.
+- **`nodes.<n>.fill`:** `{tool: {request field: pick}}`. Those fields are removed from the tool's
+  schema the LLM sees and filled from picks, so `book_appointment` exposes only `reason`, and
+  `reschedule_appointment` and `cancel_appointment` take no arguments at all.
+- **Re-choosing forgets:** entering a node clears the picks (and the briefing label) its own
+  choices would set, so "pick another time" can't book the earlier slot by accident.
+- **`nodes.<n>.on_error`:** `{error code: {to, note}}` routes a tool error to another node with
+  a note before its task ("That time was just taken..."); other errors stay in the node.
+- **The load check** rejects picks from unknown lists, fills for tools the node doesn't have,
+  fields the tool doesn't take, picks no choice sets, error routes to unknown nodes, and offer
+  sources from tools that aren't enabled.
+- **The graph changed shape slightly.** `choose_request(action, appointment_id)` became three
+  choices (`book`, `reschedule`, `cancel`), and `confirm` became `confirm_booking`,
+  `confirm_reschedule` and `confirm_cancel` (with `offer_new_time` for reschedules). Simpler
+  tools for the LLM, same rules. The prompts are the old ones. The tests, eval scenarios
+  (`$slots.N` replaces `$offered.N`) and the dashboard's config view were updated.
+- **Guard test** (`test_no_customer_code.py`): fails if any runtime module (generated models
+  aside) names a customer tool other than `escalate_to_human`, if `flows.py` names a node from
+  any deployment's graph (other than the platform's own `end`, `transfer`, `after_hours` and
+  `no_transfer`), if a runtime module names a customer, or if any graph class other than
+  `ConfigFlow` exists. Checked against the old `flows.py`: it flags six tools and five nodes.
+- **Still the gateway's job:** the gateway checks ownership and slot validity on its own (D23);
+  the config rules stop the LLM from trying, they don't replace the server's checks. A tool that
+  changes records without a `fill` still takes ids from the LLM; the load check doesn't require
+  fills, since a deployment may legitimately let the caller name an id (a ticket number).
+- **Live check pending:** whether a real model handles three choices with a picked id as well as
+  the old single choice (part of the live eval run, `docs/LIVE_VERIFICATION.md`).

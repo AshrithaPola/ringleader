@@ -58,6 +58,12 @@ def llm_parameters(tool: str) -> tuple[str, dict[str, Any], list[str]]:
     )
 
 
+def name_fields(tool: str) -> list[str]:
+    """Request fields that hold a person's name (x-phi [NAME]), so redaction can learn them."""
+    request = contract()["$defs"][catalog()[tool]["request"]]
+    return [k for k, v in request.get("properties", {}).items() if v.get("x-phi") == "[NAME]"]
+
+
 def idempotency_key(client: GatewayClient, tool: str) -> str:
     """A fresh key per decision. Our own HTTP retry reuses it (same body); if the LLM decides the
     same change again, the gateway recognises it by what it did in this call (D23)."""

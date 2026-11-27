@@ -181,3 +181,21 @@ review, next steps that need API keys).
   returned, tenant scoping), Python 339.
 - Found and fixed: .env.example had lost the observability settings in PR #5 (a blocked command's
   edit that I didn't re-apply); restored here.
+
+## Keyless cleanup (2026-11-27, after the review)
+
+Queue: 1. port the clinic's graph to config, 2. Presidio large model in production, 3. CONTRIBUTING
+rule "wait for CI on the final commit", 4. LIVE_VERIFICATION as one ordered checklist. Same rules,
+plus: always wait for CI on the final commit before merging.
+
+### Cleanup 1: the clinic's graph in config
+- Branch `clinic-flow-config`.
+- The flow schema gained `offers` (ids remembered from tool results), `choices[].pick` (a choice
+  argument must be an offered id), `fill` (tool id fields filled from picks, hidden from the
+  LLM) and `on_error` (route an error code to a node with a note). `flow:` is required;
+  `CallFlow` is gone. The clinic's graph is in `deployments/clinic-demo/deployment.yaml`.
+  Decision D31.
+- Guard test `test_no_customer_code.py`; checked that it flags the old `flows.py` (6 tools, 5 nodes).
+- Tests: Python 375 (new: reschedule fills both ids, record-changing tools take no LLM ids,
+  re-choosing forgets the earlier pick, 7 load-check cases, the guard), gateway 92, dashboard 9,
+  evals 14/14 (fake LLM).

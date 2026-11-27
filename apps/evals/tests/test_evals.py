@@ -69,7 +69,7 @@ def test_verification_scorer_fails_when_a_gated_tool_runs_first() -> None:
 
 def test_readback_scorer_fails_without_a_question_before_the_change() -> None:
     s = copy.deepcopy(SCENARIOS["clinic/happy_booking"])
-    s.agent["confirm"] = [{"call": "book_appointment"}]  # books without reading back
+    s.agent["confirm_booking"] = [{"call": "book_appointment"}]  # books without reading back
     record = asyncio.run(run_scenario(s))
     result = readback_done(s, record)
     assert result.passed is False and "book_appointment" in result.detail

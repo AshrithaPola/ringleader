@@ -92,7 +92,7 @@ describe("views", () => {
     expect(res.body[0]).toMatchObject({
       customer_id: f.customerId,
       persona: "Ava",
-      flow: { kind: "built-in scheduling graph" },
+      flow: { kind: "yaml", start: "greet" },
     });
     expect(res.body[0].tools).toContain("book_appointment");
     const full = await get(`/admin/deployments/${f.customerId}`);

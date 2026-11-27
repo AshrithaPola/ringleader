@@ -38,7 +38,7 @@ from pipecat.workers.runner import WorkerRunner
 
 from voice_runtime import flows as flows_module
 from voice_runtime.config import Deployment, load_deployment
-from voice_runtime.flows import CallFlow, FlowGateError, flow_for
+from voice_runtime.flows import ConfigFlow, FlowGateError, flow_for
 from voice_runtime.gateway import GatewayClient, GatewaySettings
 from voice_runtime.pipeline import build_worker
 
@@ -276,15 +276,15 @@ class Call:
 
 
 def first_offered(fm: FlowManager) -> tuple[Any, ...]:
-    return ("call", "choose_slot", {"slot_id": next(iter(fm.state["offered"]))})
+    return ("call", "choose_slot", {"slot_id": next(iter(fm.state["offers"]["slots"]))})
 
 
 HAPPY_BOOKING: dict[str, list[Action]] = {
     "greet": [("call", "start_verification", {})],
     "verify": [("call", "verify_caller", JORDAN)],
-    "request": [("call", "choose_request", {"action": "book"})],
+    "request": [("call", "book", {})],
     "offer_slots": [("call", "search_open_slots", {"date_from": "2030-03-05"}), first_offered],
-    "confirm": [
+    "confirm_booking": [
         ("say", "Tuesday at 10 AM with Dr. Okafor, right?"),
         ("call", "book_appointment", {}),
     ],
@@ -297,7 +297,9 @@ HAPPY_BOOKING: dict[str, list[Action]] = {
 
 def test_booking_walks_the_graph_in_order() -> None:
     call = Call(HAPPY_BOOKING).run("I'd like to book a check-up.", "Yes, that's right.")
-    assert call.nodes() == ["greet", "verify", "request", "offer_slots", "confirm", "wrap_up"]
+    assert call.nodes() == [
+        "greet", "verify", "request", "offer_slots", "confirm_booking", "wrap_up"
+    ]  # fmt: skip
     assert call.gateway.tools_called() == ["verify_caller", "search_open_slots", "book_appointment"]
     # The booking used the slot the gateway offered and the code chose, not an LLM-made id.
     assert call.gateway.calls[-1][1]["slot_id"] == SLOTS[0]["slot_id"]
@@ -310,9 +312,13 @@ def test_each_node_exposes_only_its_tools() -> None:
     g = {"escalate_to_human"}  # global: reachable from any node
     assert call.tools_at("greet") == g | {"start_verification"}
     assert call.tools_at("verify") == g | {"verify_caller"}
-    assert call.tools_at("request") == g | {"find_patient_appointments", "choose_request"}
+    assert call.tools_at("request") == g | {
+        "find_patient_appointments", "book", "reschedule", "cancel"
+    }  # fmt: skip
     assert call.tools_at("offer_slots") == g | {"search_open_slots", "choose_slot"}
-    assert call.tools_at("confirm") == g | {"book_appointment", "pick_other_time", "change_request"}
+    assert call.tools_at("confirm_booking") == g | {
+        "book_appointment", "pick_other_time", "change_request"
+    }  # fmt: skip
     assert call.tools_at("wrap_up") == g | {"another_request", "end_call"}
 
 
@@ -321,22 +327,69 @@ def test_cancel_goes_from_request_straight_to_confirm() -> None:
         **HAPPY_BOOKING,
         "request": [
             ("call", "find_patient_appointments", {}),
-            (
-                "call",
-                "choose_request",
-                {"action": "cancel", "appointment_id": APPT["appointment_id"]},
-            ),
+            ("call", "cancel", {"appointment_id": APPT["appointment_id"]}),
         ],
-        "confirm": [("call", "cancel_appointment", {})],
+        "confirm_cancel": [("call", "cancel_appointment", {})],
     }
     call = Call(script).run("Cancel my appointment.")
-    assert call.nodes() == ["greet", "verify", "request", "confirm", "wrap_up"]
-    assert call.tools_at("confirm") >= {"cancel_appointment"}
-    assert not call.tools_at("confirm") & {"book_appointment", "reschedule_appointment"}
+    assert call.nodes() == ["greet", "verify", "request", "confirm_cancel", "wrap_up"]
+    assert call.tools_at("confirm_cancel") >= {"cancel_appointment"}
+    assert not call.tools_at("confirm_cancel") & {"book_appointment", "reschedule_appointment"}
     assert call.gateway.calls[-1] == ("cancel_appointment", {
         "appointment_id": APPT["appointment_id"],
         "idempotency_key": call.gateway.calls[-1][1]["idempotency_key"],
     })  # fmt: skip
+
+
+def test_reschedule_fills_both_ids_from_what_the_caller_chose() -> None:
+    script: dict[str, list[Action]] = {
+        **HAPPY_BOOKING,
+        "request": [
+            ("call", "find_patient_appointments", {}),
+            ("call", "reschedule", {"appointment_id": APPT["appointment_id"]}),
+        ],
+        "offer_new_time": [("call", "search_open_slots", {"date_from": "2030-03-05"}), first_offered],
+        "confirm_reschedule": [("call", "reschedule_appointment", {})],
+    }  # fmt: skip
+    call = Call(script).run("Move my appointment.", "Yes.")
+    assert call.nodes() == [
+        "greet", "verify", "request", "offer_new_time", "confirm_reschedule", "wrap_up"
+    ]  # fmt: skip
+    tool, body = call.gateway.calls[-1]
+    assert tool == "reschedule_appointment"
+    assert body["appointment_id"] == APPT["appointment_id"]
+    assert body["new_slot_id"] == SLOTS[0]["slot_id"]
+
+
+def test_record_changing_tools_take_no_ids_from_the_llm() -> None:
+    """`fill` hides the id fields from the LLM's tool schema; the code supplies them."""
+    flow = ConfigFlow(CLINIC, GatewayClient(GatewaySettings("http://x", "t" * 32), "c"))
+    fm = SimpleNamespace(state={"verified": True, "picked": {}, "request_label": None})
+    params = {
+        f.name: set(f.properties)
+        for node in ("confirm_booking", "confirm_reschedule", "confirm_cancel")
+        for f in flow.node(node, fm)["functions"]  # type: ignore[arg-type, union-attr]
+    }
+    assert params["book_appointment"] == {"reason"}
+    assert params["reschedule_appointment"] == set()
+    assert params["cancel_appointment"] == set()
+
+
+def test_choosing_again_forgets_the_earlier_pick() -> None:
+    """Back in offer_slots (pick_other_time), the earlier slot can't be booked by accident."""
+    script: dict[str, list[Action]] = {
+        **HAPPY_BOOKING,
+        "offer_slots": [
+            ("call", "search_open_slots", {"date_from": "2030-03-05"}),
+            first_offered,
+            ("say", "Which other time works?"),
+        ],
+        "confirm_booking": [("call", "pick_other_time", {})],
+    }
+    call = Call(script).run("Book.", "Another time.", "Hmm.")
+    assert call.nodes()[-1] == "offer_slots"
+    assert call.fm is not None and "slot_id" not in call.fm.state["picked"]
+    assert "book_appointment" not in call.gateway.tools_called()
 
 
 # -- the verification gate ---------------------------------------------------------------------
@@ -379,20 +432,22 @@ def test_locked_verification_escalates_to_a_warm_transfer() -> None:
 
 
 def test_booking_nodes_cannot_even_be_built_unverified() -> None:
-    flow = CallFlow(CLINIC, GatewayClient(GatewaySettings("http://x", "t" * 32), "c"))
+    flow = ConfigFlow(CLINIC, GatewayClient(GatewaySettings("http://x", "t" * 32), "c"))
 
-    unverified = SimpleNamespace(state={"verified": False, "request": "book"})
-    for build in (flow.request, flow.offer_slots, flow.confirm, flow.wrap_up):
+    unverified = SimpleNamespace(state={"verified": False, "picked": {}})
+    gated = [name for name, node in CLINIC.flow.nodes.items() if node.requires_verified]
+    assert {"request", "offer_slots", "confirm_booking", "confirm_cancel", "wrap_up"} <= set(gated)
+    for name in gated:
         with pytest.raises(FlowGateError):
-            build(unverified)  # type: ignore[arg-type]
+            flow.node(name, unverified)  # type: ignore[arg-type]
 
 
 def test_llm_cannot_book_a_slot_it_was_not_offered_or_touch_unlisted_appointments() -> None:
     script: dict[str, list[Action]] = {
         **HAPPY_BOOKING,
         "request": [
-            ("call", "choose_request", {"action": "cancel", "appointment_id": str(uuid.uuid4())}),
-            ("call", "choose_request", {"action": "book"}),
+            ("call", "cancel", {"appointment_id": str(uuid.uuid4())}),  # never listed
+            ("call", "book", {}),
         ],
         "offer_slots": [
             ("call", "choose_slot", {"slot_id": str(uuid.uuid4())}),  # invented
@@ -423,7 +478,7 @@ def test_slot_taken_goes_back_to_offering_the_alternatives() -> None:
             first_offered,
             first_offered,
         ],
-        "confirm": [("call", "book_appointment", {}), ("call", "book_appointment", {})],
+        "confirm_booking": [("call", "book_appointment", {}), ("call", "book_appointment", {})],
     }
     call = Call(script, gw).run("Book.", "OK.", "Yes.")
     assert call.nodes() == [
@@ -431,9 +486,9 @@ def test_slot_taken_goes_back_to_offering_the_alternatives() -> None:
         "verify",
         "request",
         "offer_slots",
-        "confirm",
+        "confirm_booking",
         "offer_slots",
-        "confirm",
+        "confirm_booking",
         "wrap_up",
     ]
     booked = [b for t, b in call.gateway.calls if t == "book_appointment"]
@@ -444,7 +499,7 @@ def test_gateway_down_stays_put_and_a_retry_books_once() -> None:
     gw = FakeGateway(book_appointment=[httpx.ConnectError("down"), httpx.ConnectError("down")])
     script = {
         **HAPPY_BOOKING,
-        "confirm": [("call", "book_appointment", {}), ("call", "book_appointment", {})],
+        "confirm_booking": [("call", "book_appointment", {}), ("call", "book_appointment", {})],
     }
     call = Call(script, gw).run("Book.", "Yes.", "Please try again.")
     booked = [b for t, b in call.gateway.calls if t == "book_appointment"]
@@ -453,13 +508,13 @@ def test_gateway_down_stays_put_and_a_retry_books_once() -> None:
     assert (
         booked[0]["idempotency_key"] == booked[1]["idempotency_key"] != booked[2]["idempotency_key"]
     )
-    assert call.nodes()[-2:] == ["confirm", "wrap_up"]
+    assert call.nodes()[-2:] == ["confirm_booking", "wrap_up"]
 
 
 # -- escalation from anywhere ------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("node", ["greet", "verify", "request", "offer_slots", "confirm"])
+@pytest.mark.parametrize("node", ["greet", "verify", "request", "offer_slots", "confirm_booking"])
 def test_llm_can_escalate_an_emergency_from_any_node(node: str) -> None:
     script = {k: list(v) for k, v in HAPPY_BOOKING.items()}
     script[node] = [
@@ -537,7 +592,7 @@ def test_escalating_twice_transfers_once() -> None:
 
 
 def test_briefing_is_built_from_state_and_redacted() -> None:
-    flow = CallFlow(CLINIC, GatewayClient(GatewaySettings("http://x", "t" * 32), "c"))
+    flow = ConfigFlow(CLINIC, GatewayClient(GatewaySettings("http://x", "t" * 32), "c"))
     fm = SimpleNamespace(
         state={"verified": True, "request_label": "reschedule an appointment", "escalated": True}
     )
@@ -572,7 +627,7 @@ def test_briefing_learns_the_name_from_verification_even_without_a_cue() -> None
 
 def test_briefing_limit_an_unintroduced_name_can_get_through() -> None:
     # Documented limit (D18, D24): never said with a cue, never verified.
-    flow = CallFlow(CLINIC, GatewayClient(GatewaySettings("http://x", "t" * 32), "c"))
+    flow = ConfigFlow(CLINIC, GatewayClient(GatewaySettings("http://x", "t" * 32), "c"))
     fm = SimpleNamespace(state={"verified": False})
     text = flow.briefing(fm, "emergency", "Jordan Testwell has chest pain")  # type: ignore[arg-type]
     assert "Jordan Testwell" in text
@@ -592,7 +647,7 @@ def test_keyword_hook_never_waits_on_the_pipeline() -> None:
     async def warm(b: str) -> None:
         briefings.append(b)
 
-    flow = CallFlow(CLINIC, client, warm_transfer=warm, now=lambda: OPEN)
+    flow = ConfigFlow(CLINIC, client, warm_transfer=warm, now=lambda: OPEN)
     stuck = asyncio.Event()
 
     async def never_finishes(_node: Any) -> None:

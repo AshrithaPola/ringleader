@@ -149,7 +149,8 @@ class SimGateway:
 class ScriptedAgent(LLMService):
     """The fake LLM: per node, a queue of {say: text} or {call: tool, args: {...}}.
 
-    `$offered.N` / `$appointments.N` in args resolve to ids the gateway returned this call.
+    `$<offers list>.N` in args (`$slots.0`, `$appointments.0`) resolves to the Nth id of that
+    list in the deployment's `flow.offers`, as the gateway returned them this call.
     """
 
     def __init__(self, script: dict[str, list[dict[str, Any]]], record: Record) -> None:
@@ -159,11 +160,9 @@ class ScriptedAgent(LLMService):
         self.fm: FlowManager | None = None
 
     def _resolve(self, value: Any) -> Any:
-        if isinstance(value, str) and (
-            m := re.fullmatch(r"\$(offered|appointments)\.(\d+)", value)
-        ):
+        if isinstance(value, str) and (m := re.fullmatch(r"\$([a-z_]+)\.(\d+)", value)):
             assert self.fm is not None
-            ids = list(self.fm.state.get(m.group(1), {}))
+            ids = list(self.fm.state.get("offers", {}).get(m.group(1), {}))
             return ids[int(m.group(2))] if int(m.group(2)) < len(ids) else value
         return value
 
