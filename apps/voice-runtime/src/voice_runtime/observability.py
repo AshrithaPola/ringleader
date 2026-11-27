@@ -9,8 +9,13 @@ It excludes the time Flux spends deciding the turn is over and any phone/network
 is the part of the wait this service controls, not everything the caller hears.
 """
 
+import contextlib
 import json
+import queue
 import sys
+import threading
+import time
+import urllib.request
 from dataclasses import dataclass
 from typing import Any
 
@@ -27,6 +32,8 @@ from pipecat.frames.frames import (
 from pipecat.observers.base_observer import BaseObserver, FramePushed
 from prometheus_client import Counter, Gauge, Histogram
 
+from voice_runtime.tracing import current_ids
+
 TURN_LATENCY = Histogram(
     "ringleader_turn_latency_seconds",
     "Per-turn latency by stage; stage=ttfa is final transcript to first audio.",
@@ -36,9 +43,19 @@ TURN_LATENCY = Histogram(
 ACTIVE_CALLS = Gauge("ringleader_active_calls", "Calls in progress.", ["deployment"])
 CALLS = Counter("ringleader_calls_total", "Calls started.", ["deployment"])
 ERRORS = Counter("ringleader_errors_total", "Pipeline errors by source.", ["deployment", "source"])
+TOOL_CALLS = Counter(
+    "ringleader_tool_calls_total",
+    "Gateway tool calls by outcome (ok, or the error code).",
+    ["deployment", "tool", "outcome"],
+)
+TRANSFERS = Counter(
+    "ringleader_transfers_total",
+    "Calls handed to a person: kind warm|cold, outcome started|connected|fallback|caller_gone|failed.",
+    ["deployment", "kind", "outcome"],
+)
 
 
-def _json_sink(message: Any) -> None:
+def log_line(message: Any) -> dict[str, Any]:
     r = message.record
     line = {
         "ts": r["time"].isoformat(),
@@ -46,17 +63,58 @@ def _json_sink(message: Any) -> None:
         "logger": r["name"],
         "msg": r["message"],
         **r["extra"],  # call_id from logger.contextualize; turn_id etc. from bind/kwargs
+        **current_ids(),  # trace_id/span_id, so a log line links to its trace (D27)
     }
     if r["exception"]:
         line["exception"] = repr(r["exception"].value)
-    sys.stdout.write(json.dumps(line, default=str) + "\n")
+    return line
+
+
+def _json_sink(message: Any) -> None:
+    sys.stdout.write(json.dumps(log_line(message), default=str) + "\n")
     sys.stdout.flush()  # piped stdout is block-buffered; logs must not lag or die with a crash
 
 
-def configure_logging(level: str = "INFO") -> None:
+class LokiSink:
+    """Pushes log lines to Loki in small batches from a background thread (D27).
+
+    Best effort: a slow or down Loki drops lines (stdout still has them), never blocks a call.
+    """
+
+    def __init__(self, url: str, service: str = "voice-runtime", max_queue: int = 10_000) -> None:
+        self._url = url.rstrip("/") + "/loki/api/v1/push"
+        self._service = service
+        self._queue: queue.Queue[tuple[str, str]] = queue.Queue(max_queue)
+        threading.Thread(target=self._run, name="loki-sink", daemon=True).start()
+
+    def __call__(self, message: Any) -> None:
+        line = json.dumps(log_line(message), default=str)
+        with contextlib.suppress(queue.Full):
+            self._queue.put_nowait((str(time.time_ns()), line))
+
+    def _run(self) -> None:
+        while True:
+            batch = [self._queue.get()]
+            time.sleep(1)
+            while not self._queue.empty() and len(batch) < 1000:
+                batch.append(self._queue.get_nowait())
+            self.push(batch)
+
+    def push(self, batch: list[tuple[str, str]]) -> None:
+        body = {"streams": [{"stream": {"service": self._service}, "values": batch}]}
+        request = urllib.request.Request(
+            self._url, json.dumps(body).encode(), {"Content-Type": "application/json"}
+        )
+        with contextlib.suppress(OSError):
+            urllib.request.urlopen(request, timeout=3).close()
+
+
+def configure_logging(level: str = "INFO", loki_url: str | None = None) -> None:
     # DEBUG in Pipecat logs transcripts and prompts (PHI), so keep production at INFO.
     logger.remove()
     logger.add(_json_sink, level=level)
+    if loki_url:
+        logger.add(LokiSink(loki_url), level=level)
 
 
 @dataclass

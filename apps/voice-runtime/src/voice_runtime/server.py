@@ -37,6 +37,7 @@ from voice_runtime.phone import (
 )
 from voice_runtime.pipeline import ServicesFactory, build_services
 from voice_runtime.session import FallbackClip, run_call
+from voice_runtime.tracing import setup_tracing
 from voice_runtime.warm import PostgresWarmStore, WarmTransfers
 
 DEFAULT_DEPLOYMENT = "deployments/clinic-demo/deployment.yaml"
@@ -162,7 +163,8 @@ def main(argv: list[str] | None = None) -> None:
         gateway = GatewaySettings.from_env(env) if deployment.tools.enabled else None
     except SettingsError as e:
         sys.exit(f"voice-runtime: {e}. Set them in the environment or .env (see README).")
-    configure_logging(env.get("LOG_LEVEL", "INFO"))
+    configure_logging(env.get("LOG_LEVEL", "INFO"), env.get("LOKI_URL", "").strip() or None)
+    setup_tracing(env)  # OTLP to OTEL_EXPORTER_OTLP_ENDPOINT if set (D27)
     app = create_app(deployment, env, twilio=twilio, browser=args.browser, gateway=gateway)
     # The browser routes have no authentication, so they never listen beyond this machine.
     host = "127.0.0.1" if args.browser else env.get("HOST", "127.0.0.1")

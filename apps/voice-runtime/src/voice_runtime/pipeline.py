@@ -13,6 +13,7 @@ from zoneinfo import ZoneInfo
 
 from anthropic import AsyncAnthropic
 from loguru import logger
+from opentelemetry.trace import Span
 from pipecat.flows import FlowManager
 from pipecat.frames.frames import Frame, TTSSpeakFrame
 from pipecat.pipeline.pipeline import Pipeline
@@ -35,6 +36,7 @@ from voice_runtime.config import Deployment
 from voice_runtime.failures import ProviderFailureHandler, Transfer
 from voice_runtime.hours import describe_hours, describe_now
 from voice_runtime.observability import TurnLatencyObserver
+from voice_runtime.tracing import tracer
 from voice_runtime.transcripts import Transcript
 from voice_runtime.tts_text import ClauseFirstTextAggregator
 from voice_runtime.turn_taking import InterruptWordsUserTurnStartStrategy
@@ -128,6 +130,9 @@ class WatchedFluxSTT(DeepgramFluxSTTService):
     def __init__(self, **kwargs: Any) -> None:
         super().__init__(**kwargs)
         self._sent: deque[tuple[float, float]] = deque(maxlen=6000)  # (audio s sent, monotonic)
+        self._turn_span: Span | None = None
+        settings = kwargs.get("settings")
+        self._model_name = str(getattr(settings, "model", "flux"))
 
     async def run_stt(self, audio: bytes) -> AsyncGenerator[Frame | None, None]:
         sent = (self._sent[-1][0] if self._sent else 0.0) + len(audio) / (2 * self.sample_rate)
@@ -145,7 +150,24 @@ class WatchedFluxSTT(DeepgramFluxSTTService):
     def _sent_at(self, audio_s: float) -> float | None:
         return next((wall for sent, wall in self._sent if sent >= audio_s), None)
 
+    def trace_flux_event(self, message: str) -> None:
+        """An `stt` span per caller turn: Flux's StartOfTurn to its EndOfTurn (D27)."""
+        if '"StartOfTurn"' in message:
+            if self._turn_span is not None:
+                self._turn_span.end()
+            self._turn_span = tracer().start_span("stt", attributes={"stt.model": self._model_name})
+        elif '"EndOfTurn"' in message and self._turn_span is not None:
+            info = json.loads(message)
+            self._turn_span.set_attribute("stt.trigger", str(info.get("trigger")))
+            confidence = info.get("end_of_turn_confidence")
+            if isinstance(confidence, int | float):
+                self._turn_span.set_attribute("stt.end_of_turn_confidence", float(confidence))
+            self._turn_span.end()
+            self._turn_span = None
+
     async def _process_message(self, message: str | bytes) -> None:  # private: pinned pipecat
+        if isinstance(message, str):
+            self.trace_flux_event(message)
         self.last_message_at = now = time.monotonic()
         if isinstance(message, str) and '"Connected"' in message:
             self._sent.clear()  # a new stream restarts Flux's audio clock
@@ -230,6 +252,22 @@ def build_services(
     return stt, llm, tts
 
 
+class ObservedFlowManager(FlowManager):
+    """A FlowManager that reports each node it enters (for node spans, D27).
+
+    This Flows version has no node-entered event; `_set_node` is the one path every
+    transition takes (initialize, a function's next node, set_node_from_config).
+    """
+
+    def __init__(self, *, on_node: Callable[[str], None], **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self._on_node = on_node
+
+    async def _set_node(self, node_id: str, node_config: Any) -> None:  # private: pinned pipecat
+        self._on_node(node_id)
+        await super()._set_node(node_id, node_config)
+
+
 ServicesFactory = Callable[
     [Deployment, Mapping[str, str]], tuple[FrameProcessor, FrameProcessor, FrameProcessor]
 ]
@@ -267,6 +305,7 @@ def build_worker(
     sample_rate: int | None = None,
     services: ServicesFactory = build_services,
     flow: "BaseFlow | None" = None,
+    call_id: str | None = None,
 ) -> PipelineWorker:
     """sample_rate: set for a phone line (8 kHz). services: replaced by fakes in tests.
     flow: the conversation graph (flows.py), which brings the tools; without it Ava can
@@ -290,6 +329,10 @@ def build_worker(
     )
     worker = PipelineWorker(
         pipeline,
+        # Pipecat's own conversation/turn/llm/tts spans, under the current (call) span (D27).
+        enable_tracing=True,
+        conversation_id=call_id,
+        additional_span_attributes={"customer.id": d.customer.id},
         params=PipelineParams(enable_metrics=True)
         if sample_rate is None
         else PipelineParams(
@@ -311,9 +354,10 @@ def build_worker(
         tts.on_text_sent = failures.tts_text_sent
 
     flow_manager = (
-        FlowManager(
+        ObservedFlowManager(
+            on_node=flow.on_node_entered,
             worker=worker,
-            llm=llm,  # type: ignore[arg-type]  # a real LLMService outside tests' fakes
+            llm=llm,
             context_aggregator=aggregators,
             transport=transport,
             global_functions=list(flow.global_functions()),
