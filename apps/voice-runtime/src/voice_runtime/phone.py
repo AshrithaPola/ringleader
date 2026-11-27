@@ -12,6 +12,7 @@ Call flow:
 import asyncio
 import hmac
 import json
+import re
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -47,21 +48,29 @@ class TwilioSettings:
     account_sid: str
     auth_token: str = field(repr=False)
     public_url: str  # https://host, as Twilio reaches us; signatures are computed over it
+    phone_number: str  # our Twilio number: the caller ID when we call the front desk
 
     @classmethod
     def from_env(cls, env: Mapping[str, str]) -> "TwilioSettings":
-        names = ("TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN", "PUBLIC_BASE_URL")
+        names = (
+            "TWILIO_ACCOUNT_SID",
+            "TWILIO_AUTH_TOKEN",
+            "PUBLIC_BASE_URL",
+            "TWILIO_PHONE_NUMBER",
+        )
         missing = [n for n in names if not env.get(n, "").strip()]
         if missing:
             raise SettingsError(f"missing settings: {', '.join(missing)}")
-        sid, token, url = (env[n].strip() for n in names)
+        sid, token, url, number = (env[n].strip() for n in names)
+        if not re.fullmatch(r"\+[1-9][0-9]{6,14}", number):
+            raise SettingsError("TWILIO_PHONE_NUMBER must be E.164, e.g. +12025550100")
         parts = urlsplit(url)
         if parts.scheme != "https" or not parts.netloc or parts.path.strip("/") or parts.query:
             raise SettingsError(
                 "PUBLIC_BASE_URL must be https://<host> with no path, e.g. "
                 "https://example.ngrok-free.app"
             )
-        return cls(sid, token, f"https://{parts.netloc}")
+        return cls(sid, token, f"https://{parts.netloc}", number)
 
     @property
     def stream_url(self) -> str:
@@ -187,8 +196,26 @@ def twilio_router(
     deployment: Deployment,
     settings: TwilioSettings,
     on_stream: Any,  # async (transport, call_sid) -> None
+    warm: Any = None,  # warm.WarmTransfers
 ) -> APIRouter:
     router = APIRouter()
+
+    if warm is not None:
+        from voice_runtime.warm import ACCEPT_PATH, STATUS_PATH
+
+        @router.post(ACCEPT_PATH)
+        async def warm_accept(request: Request) -> Response:
+            form = await signed_form(request, settings)
+            twiml = warm.accept(request.query_params.get("room", ""), form.get("Digits", ""))
+            return Response(twiml, media_type="text/xml")
+
+        @router.post(STATUS_PATH)
+        async def warm_status(request: Request) -> Response:
+            form = await signed_form(request, settings)
+            await warm.staff_call_ended(
+                request.query_params.get("room", ""), form.get("CallStatus", "")
+            )
+            return Response(status_code=204)
 
     @router.post(VOICE_PATH)
     async def voice(request: Request) -> Response:
