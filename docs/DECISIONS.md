@@ -716,8 +716,17 @@ infra: Tempo and Loki in docker compose, Grafana dashboard "Ring Leader: calls, 
   - The gateway continues the trace from the W3C `traceparent` header the Python client sends,
     with a span created in the controller (no auto-instrumentation: ESM instrumentation hooks
     are fragile, and one span per tool call with outcome attributes is what we need).
-  - **No PHI in spans:** attributes are ids, names and outcomes (`tool.outcome`, `stt.trigger`,
-    `flow.node`), never arguments, transcripts or prompts. Tests assert it.
+  - **No PHI in spans.** Our attributes are ids, names and outcomes (`tool.outcome`,
+    `stt.trigger`, `flow.node`). **Pipecat's own spans are not:** found in self-review, its LLM
+    span records the full input messages, the output and the system prompt, its TTS span the
+    text, its STT span the transcript, and it has no switch to turn that off. So every exported
+    span goes through `DropContent`, a span processor that strips content-bearing attributes
+    (`input`, `output`, `text`, `transcript`, `*instruction*`, `messages`, `prompt`,
+    `completion`, `content`, `arguments`, `result`), keeps only the type of recorded exceptions,
+    and drops status descriptions. Model names, token counts, timings and outcomes stay. Tests
+    run a real Anthropic service and check the prompt, reply and system prompt never reach the
+    exporter. A new Pipecat attribute name outside that pattern would get through, so the
+    pattern is a denylist to re-check on every Pipecat upgrade (noted in LIVE_VERIFICATION).
 - **Logs carry trace_id.** Every JSON log line (runtime and gateway) includes the active trace
   id; Loki's derived field turns it into a link to Tempo, and Tempo links back to the lines of a
   trace. Both services push to Loki over HTTP when `LOKI_URL` is set (a background thread in

@@ -11,6 +11,7 @@ from fakes import FakeSTT, FakeTTS
 from loguru import logger
 from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from opentelemetry.trace import Status, StatusCode
 from pipecat.frames.frames import LLMContextFrame, LLMMessagesAppendFrame
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.worker import PipelineWorker
@@ -186,6 +187,12 @@ def test_llm_spans_come_from_pipecat_under_the_call(spans: InMemorySpanExporter)
     llm_spans = [s for n, ss in named.items() if n.startswith("llm") for s in ss]
     assert llm_spans, sorted(named)
     assert all(s.context.trace_id == call.context.trace_id for s in llm_spans)
+    # Pipecat records the prompt and the reply on its LLM span; none of it is exported.
+    for s in spans.get_finished_spans():
+        exported = json.dumps({k: str(v) for k, v in (s.attributes or {}).items()})
+        assert "Hours?" not in exported and "open until five" not in exported, s.name
+        assert "You are Ava" not in exported, s.name  # the system prompt
+    assert llm_spans[0].attributes.get("gen_ai.request.model") == "claude-haiku-5-5"
 
 
 def test_stt_span_per_caller_turn(spans: InMemorySpanExporter) -> None:
@@ -215,3 +222,23 @@ def test_log_lines_carry_the_trace_id(spans: InMemorySpanExporter) -> None:
     outside, inside = lines
     assert "trace_id" not in outside
     assert inside["trace_id"] == format(span.get_span_context().trace_id, "032x")
+
+
+def test_content_attributes_are_dropped_before_export(spans: InMemorySpanExporter) -> None:
+    with tracer().start_as_current_span("tts") as span:
+        span.set_attribute("text", "Your appointment is Tuesday, Jordan")
+        span.set_attribute("transcript", "my DOB is March 5th 1990")
+        span.set_attribute("input", '[{"role": "user", "content": "hi"}]')
+        span.set_attribute("gen_ai.system_instructions", "You are Ava")
+        span.set_attribute("settings.system_instruction", "You are Ava")
+        span.set_attribute("metrics.character_count", 35)
+        span.set_attribute("gen_ai.output.type", "speech")
+        span.set_attribute("tool.outcome", "ok")
+        span.record_exception(ValueError("caller said Jordan Testwell"))
+        span.set_status(Status(StatusCode.ERROR, "failed on 'Jordan Testwell'"))
+    [exported] = spans.get_finished_spans()
+    assert dict(exported.attributes or {}) == {
+        "metrics.character_count": 35, "gen_ai.output.type": "speech", "tool.outcome": "ok",
+    }  # fmt: skip
+    assert [dict(e.attributes or {}) for e in exported.events] == [{"exception.type": "ValueError"}]
+    assert exported.status.description is None
