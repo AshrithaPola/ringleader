@@ -6,6 +6,8 @@ TOOL_SCHEMA := packages/tool-schema/tools.schema.json
 TOOL_MODELS := apps/voice-runtime/src/voice_runtime/gateway_models.py
 GATEWAY := apps/tool-gateway
 GENERATED := $(MODELS) $(TOOL_MODELS) $(GATEWAY)/src/generated
+# Fills unset variables from .env and never overrides real ones (same rule as the runtime, D16).
+WITH_ENV := uv run --no-sync --env-file .env --
 COMPOSE := docker compose --env-file .env -f infra/docker-compose.yml
 
 help:
@@ -23,7 +25,7 @@ down: ## Stop local infra (keeps data volume)
 
 migrate: .env ## Apply database migrations (the tool gateway owns the schema)
 	npm --prefix $(GATEWAY) ci --no-audit --no-fund --silent
-	set -a && . ./.env && set +a && npm --prefix $(GATEWAY) run -s migrate
+	$(WITH_ENV) npm --prefix $(GATEWAY) run -s migrate
 
 seed: migrate ## Apply migrations and load synthetic data (idempotent)
 	uv run --env-file .env python scripts/seed/seed.py
@@ -71,10 +73,10 @@ serve: .env ## Take phone calls through Twilio (see README)
 
 gateway: .env ## Run the tool gateway on the host (port 8100) instead of in Docker
 	npm --prefix $(GATEWAY) run -s build
-	set -a && . ./.env && set +a && npm --prefix $(GATEWAY) start
+	$(WITH_ENV) npm --prefix $(GATEWAY) start
 
 gateway-lint: ## Typecheck the tool gateway
 	npm --prefix $(GATEWAY) run -s typecheck
 
 gateway-test: .env ## Tool gateway unit + integration tests (needs make up && make migrate)
-	set -a && . ./.env && set +a && npm --prefix $(GATEWAY) test
+	$(WITH_ENV) npm --prefix $(GATEWAY) test
