@@ -68,9 +68,7 @@ export class AdminService {
       business_hours: d.business_hours,
       escalation: { handoff_number: d.escalation.handoff_number, keywords: d.escalation.triggers.keywords ?? [] },
       pii_entities: d.pii_redaction.entities,
-      flow: d.flow
-        ? { kind: "yaml", start: d.flow.start, nodes: Object.keys(d.flow.nodes) }
-        : { kind: "built-in scheduling graph" },
+      flow: { kind: "yaml", start: d.flow.start, nodes: Object.keys(d.flow.nodes) },
     }));
   }
 
