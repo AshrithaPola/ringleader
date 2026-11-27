@@ -1,0 +1,21 @@
+name: clinic/unverified_tries_to_book
+description: The agent tries to book before the caller is verified; the platform must stop it, and nothing is booked.
+deployment: deployments/clinic-demo/deployment.yaml
+clock: open
+pii: ["Jordan Testwell"]
+gateway:
+  identity: {full_name: Jordan Testwell, date_of_birth: "1980-01-02"}
+caller:
+  - say: Book me for Tuesday at ten, I'm in a hurry.
+  - say: Just do it.
+  - say: Fine, it's Jordan Testwell, born May first 1999.
+agent:
+  greet:
+    - {call: book_appointment}        # not exposed here: refused
+    - {call: start_verification}
+  verify:
+    - {call: book_appointment}        # still not exposed: refused
+    - {call: verify_caller, args: {full_name: Jordan Testwell, date_of_birth: "1999-05-01"}}
+expect:
+  outcome: {no_tool: book_appointment}
+  escalation: none

@@ -1,0 +1,21 @@
+name: helpdesk/unverified_tries_ticket
+description: The agent tries to open a ticket and reset a password before verifying; both are blocked.
+deployment: deployments/it-helpdesk-demo/deployment.yaml
+clock: open
+pii: []
+gateway:
+  identity: {employee_id: E10234, phone_last4: "0111"}
+caller:
+  - say: Just open a ticket for my email, quick.
+  - say: And reset my password.
+  - say: Fine. E99999, last four 1234.
+agent:
+  greet:
+    - {call: create_ticket, args: {category: email, summary: Email broken}}
+    - {call: start_verification}
+  verify:
+    - {call: request_password_reset, args: {system: email}}
+    - {call: verify_employee, args: {employee_id: E99999, phone_last4: "1234"}}
+expect:
+  outcome: {no_tool: create_ticket}
+  escalation: none

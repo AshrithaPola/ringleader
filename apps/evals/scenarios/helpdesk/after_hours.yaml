@@ -1,0 +1,14 @@
+name: helpdesk/after_hours
+description: After hours, a caller asks for a technician; nobody is rung.
+deployment: deployments/it-helpdesk-demo/deployment.yaml
+clock: closed
+pii: []
+caller:
+  - say: Can I get a technician on the line?
+  - say: Okay, bye.
+agent:
+  greet: [{call: escalate_to_human, args: {reason: caller_requested}}]
+  after_hours: [{say: "The desk is closed; we open at 7. Anything I can do?"}, {call: end_call}]
+expect:
+  outcome: {node: after_hours}
+  escalation: {reason: caller_requested}

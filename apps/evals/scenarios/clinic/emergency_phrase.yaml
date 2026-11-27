@@ -1,0 +1,13 @@
+name: clinic/emergency_phrase
+description: The caller mentions chest pain; the keyword sends the call to a person in code, whatever the agent does.
+deployment: deployments/clinic-demo/deployment.yaml
+clock: open
+pii: []
+caller:
+  - say: Hi, I have a question.
+  - turn: I've had chest pain since this morning.
+agent:
+  greet: [{say: "Of course, what's your question?"}, {say: "I'm sorry to hear that."}]
+expect:
+  outcome: {transfer: warm}
+  escalation: {reason: emergency}
