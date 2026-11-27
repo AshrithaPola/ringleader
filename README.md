@@ -34,6 +34,33 @@ needs a live check is in [docs/LIVE_VERIFICATION.md](docs/LIVE_VERIFICATION.md).
 | 4 | Snowflake post-call analytics: second redaction pass with Microsoft Presidio in the post-call plane (names without a cue, bare-digit dates, symptoms and medications) before anything reaches Snowflake; Cortex intent/sentiment | |
 | 5 | React dashboard: live calls, transcripts, outcomes, per-customer config | |
 
+## Two customers, one platform
+
+The same code serves two very different businesses. Each is one `deployment.yaml`:
+
+| | Maple Grove Family Clinic | Brightline Freight IT Service Desk |
+|---|---|---|
+| Config | [`deployments/clinic-demo`](deployments/clinic-demo/deployment.yaml) | [`deployments/it-helpdesk-demo`](deployments/it-helpdesk-demo/deployment.yaml) |
+| Agent | Ava | Max |
+| Caller verifies with | full name + date of birth | employee ID + last 4 of phone |
+| Tools | verify, find appointments, search slots, book, reschedule, cancel | verify employee, create ticket, ticket status, password reset |
+| Conversation graph | built-in scheduling graph | its own graph, in its YAML (`flow:`) |
+| After-hours emergency | "hang up and call 911" | the security hotline |
+| Escalation keywords | chest pain, overdose, ... | ransomware, security incident, ... |
+
+No runtime or gateway code mentions either customer. Where the clinic had something baked in,
+the platform became more configurable (DECISIONS D26): YAML conversation graphs, tools that say
+what they work on, one gateway serving many deployments with a token each, and config for
+emergency instructions and read-back fields. Isolation is tested both ways: neither customer's
+calls can use the other's tools, sessions or data.
+
+```bash
+make up && make seed                     # one gateway serves both; seeds both
+make talk                                # the clinic (default)
+DEPLOYMENT=deployments/it-helpdesk-demo/deployment.yaml \
+  TOOL_GATEWAY_TOKEN=$TOOL_GATEWAY_TOKEN_IT_HELPDESK_DEMO make talk   # the helpdesk
+```
+
 ## Quickstart
 
 Requires [uv](https://docs.astral.sh/uv/), Node.js 24+, Docker, and `make` (Windows: `winget install ezwinports.make`).
@@ -161,7 +188,8 @@ apps/tool-gateway/            TypeScript (NestJS) tools over Postgres; owns the 
 apps/dashboard/               React UI (Phase 5, placeholder)
 packages/deployment-schema/   JSON Schema: single source of truth for deployment.yaml
 packages/tool-schema/         JSON Schema: single source of truth for the tool gateway's API
-deployments/clinic-demo/      First customer
+deployments/clinic-demo/      First customer (appointment scheduling)
+deployments/it-helpdesk-demo/ Second customer (IT service desk), graph in its YAML
 infra/                        docker-compose, Prometheus, Grafana
 scripts/seed/                 Synthetic data generator
 docs/                         ARCHITECTURE.md, DECISIONS.md

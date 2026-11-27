@@ -87,3 +87,83 @@ def test_wrong_token_is_refused(settings: GatewaySettings) -> None:
             await client.aclose()
 
     asyncio.run(go())
+
+
+# -- the second customer, through the same gateway (D26) ---------------------------------------
+
+HELPDESK_LOCAL_DEFAULT = "local-dev-only-helpdesk-token-0123456789abcdef"  # docker-compose.yml
+
+
+@pytest.fixture
+def helpdesk(settings: GatewaySettings) -> GatewaySettings:
+    token = os.environ.get("TOOL_GATEWAY_TOKEN_IT_HELPDESK_DEMO", HELPDESK_LOCAL_DEFAULT)
+    return GatewaySettings(settings.url, token)
+
+
+def _seeded_employee() -> tuple[str, str]:
+    with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
+        row = conn.execute(
+            "select employee_number, right(phone_e164, 4) from employees e"
+            " where customer_id = 'it-helpdesk-demo' and not exists (select 1 from employees o"
+            "  where o.customer_id = e.customer_id and o.employee_number = e.employee_number"
+            "  and o.id <> e.id) order by employee_number limit 1"
+        ).fetchone()
+    assert row, "no seeded employees; run make seed"
+    return row[0], row[1]
+
+
+def test_helpdesk_round_trip(helpdesk: GatewaySettings) -> None:
+    number, last4 = _seeded_employee()
+
+    async def go() -> None:
+        client = GatewayClient(helpdesk, str(uuid.uuid4()))
+        try:
+            verified = await client.call(
+                "verify_employee", {"employee_id": number, "phone_last4": last4}
+            )
+            assert verified["verified"]
+            created = await client.call(
+                "create_ticket",
+                {"category": "vpn", "summary": "Contract test: VPN drops hourly",
+                 "idempotency_key": f"contract-{uuid.uuid4()}"},
+            )  # fmt: skip
+            number_ = created["ticket"]["ticket_number"]
+            found = await client.call("get_ticket_status", {"ticket_number": number_})
+            assert [t["ticket_number"] for t in found["tickets"]] == [number_]
+            reset = await client.call(
+                "request_password_reset",
+                {"system": "sso", "idempotency_key": f"contract-{uuid.uuid4()}"},
+            )
+            assert reset["status"] == "pending"
+        finally:
+            await client.aclose()
+            with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
+                conn.execute(
+                    "delete from tickets where summary = 'Contract test: VPN drops hourly'"
+                )
+
+    asyncio.run(go())
+
+
+def test_customers_cannot_cross(settings: GatewaySettings, helpdesk: GatewaySettings) -> None:
+    number, last4 = _seeded_employee()
+
+    async def go() -> None:
+        call_id = str(uuid.uuid4())
+        as_helpdesk = GatewayClient(helpdesk, call_id)
+        as_clinic = GatewayClient(settings, call_id)  # the clinic's token, same call id
+        try:
+            with pytest.raises(ToolError) as not_enabled:
+                await as_clinic.call(
+                    "verify_employee", {"employee_id": number, "phone_last4": last4}
+                )
+            assert not_enabled.value.code == "tool_not_enabled"
+            await as_helpdesk.call("verify_employee", {"employee_id": number, "phone_last4": last4})
+            with pytest.raises(ToolError) as crossed:
+                await as_clinic.call("find_patient_appointments", {})
+            assert crossed.value.code == "wrong_deployment"
+        finally:
+            await as_helpdesk.aclose()
+            await as_clinic.aclose()
+
+    asyncio.run(go())
