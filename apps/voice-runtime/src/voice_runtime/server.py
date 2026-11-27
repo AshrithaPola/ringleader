@@ -37,11 +37,12 @@ from voice_runtime.phone import (
 )
 from voice_runtime.pipeline import ServicesFactory, build_services
 from voice_runtime.session import FallbackClip, run_call
+from voice_runtime.warm import WarmTransfers
 
 DEFAULT_DEPLOYMENT = "deployments/clinic-demo/deployment.yaml"
 DEFAULT_PORT = 8000  # infra/prometheus/prometheus.yml scrapes this port
 PROVIDER_KEYS = ("DEEPGRAM_API_KEY", "ANTHROPIC_API_KEY")
-TWILIO_KEYS = ("TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN", "PUBLIC_BASE_URL")
+TWILIO_KEYS = ("TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN", "PUBLIC_BASE_URL", "TWILIO_PHONE_NUMBER")
 GATEWAY_KEYS = ("TOOL_GATEWAY_URL", "TOOL_GATEWAY_TOKEN")
 
 
@@ -76,6 +77,7 @@ def create_app(
     clip = clip or FallbackClip(deployment, env)
     client = twilio_client
     webrtc = None
+    warm = WarmTransfers(client, twilio, deployment) if twilio else None
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
@@ -84,6 +86,8 @@ def create_app(
         if twilio and client is None:
             http = AsyncTwilioHttpClient(timeout=5)  # needs a running event loop
             client = Client(twilio.account_sid, twilio.auth_token, http_client=http)
+        if warm:
+            warm.client = client
         clip.get()  # start rendering, so the first caller has the clip too
         yield
         if webrtc:
@@ -92,6 +96,7 @@ def create_app(
             await http.close()
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+    app.state.warm_transfers = warm  # transfers in flight (tests and future admin endpoints)
 
     @app.get("/healthz")
     async def healthz() -> dict[str, str]:
@@ -113,12 +118,13 @@ def create_app(
                 channel="phone",
                 fallback_audio=clip.get(),
                 transfer=transfer_for(client, settings, deployment, call_sid),
+                warm_transfer=warm.for_call(call_sid) if warm else None,
                 sample_rate=SAMPLE_RATE,
                 services=services,
                 gateway=gateway,
             )
 
-        app.include_router(twilio_router(deployment, settings, on_stream))
+        app.include_router(twilio_router(deployment, settings, on_stream, warm))
 
     if browser:
 
