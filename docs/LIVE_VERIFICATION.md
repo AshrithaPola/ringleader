@@ -118,6 +118,14 @@ answer; on a trial account, verify it as a caller ID)
       desk is dialled directly (cold fallback); with no answer there either, the apology plays.
 - [ ] Answer but don't press 1 (or press 2): same fallback.
 - [ ] Let voicemail answer: it can't press 1, so the fallback happens.
-- [ ] The caller hangs up while on hold: note what staff hear if they then press 1 (known gap).
+- [ ] The caller hangs up while the front desk phone is still ringing: it stops ringing.
+- [ ] The caller hangs up while staff hear the briefing: staff hear "the caller has
+      disconnected" and the call ends; pressing 1 doesn't join an empty conference.
+- [ ] Staff and caller connected, then the caller hangs up: staff hear "the caller has
+      disconnected".
+- [ ] Check the real conference callback fields (`StatusCallbackEvent=participant-leave`, the
+      leaving participant's `CallSid`, `conference-end`) match what `warm.py` expects.
+- [ ] Restart `make serve` while a caller is on hold: pressing 1 still connects; not answering
+      still falls back once (state is in Postgres, D25).
 - [ ] Signed webhooks: `/twilio/warm/accept` and `/twilio/warm/status` show no 403s in the log.
 - [ ] After hours, asking for a person doesn't ring the front desk; Ava explains instead.

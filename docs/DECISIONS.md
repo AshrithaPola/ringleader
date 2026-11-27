@@ -592,11 +592,51 @@ any caller turn naming an escalation keyword -> transfer, in code
   number". The tool asks the LLM not to include names or numbers. Limit: a name never said with
   a cue, never verified, and still put in the summary gets through (test documents it). Staff
   confirm identity with the caller themselves.
-- **State is in memory** (`WarmTransfers.rooms`, one server process). A restart mid-transfer
-  leaves the caller on hold with no fallback; the conference still connects if staff press 1.
-  Postgres-backed state is the fix when the runtime runs more than one replica.
+- **State is in Postgres** since D25 (it was in memory, lost on restart).
 - **Provider failures keep the cold transfer** (D16/D19): with STT or the LLM down there's no
   reliable summary, and the cold path needs one REST call instead of two.
-- **Not handled:** the caller hanging up while on hold before staff answer (staff then join an
-  empty conference and hear silence until they hang up), a second escalation during hold, and
-  call recording of the briefing.
+- **Not handled:** a second escalation during hold, and call recording of the briefing. (The
+  caller hanging up while on hold is handled since D25.)
+
+## D25. Warm transfer: caller hang-ups on hold, and state in Postgres
+
+Fixes from the PR #3 review. Code in `voice_runtime/warm.py`; migration
+`1000000000004_warm_transfers.sql`; tests in `test_warm.py`.
+
+- **Caller hangs up on hold.** The caller's `<Conference>` now has a status callback
+  (`/twilio/warm/conference`, events `leave end`, signature-checked like every webhook). When
+  the caller's own CallSid leaves (or the room ends before staff accepted):
+  - front desk still **ringing**: the staff call is cancelled (`Status=canceled`);
+  - staff **answered, hearing the briefing**: their call is redirected to "The caller has
+    disconnected. Goodbye." and hung up; pressing 1 afterwards gets the same line, never an
+    empty conference;
+  - staff **already joined**: nothing to do from our side; the staff TwiML has
+    `<Say>The caller has disconnected</Say><Hangup/>` after its `<Dial>`, which runs when the
+    conference ends (the caller's leg has `endConferenceOnExit`).
+  - In every case the staff call's later "completed" callback finds `caller_gone` and doesn't
+    start a cold transfer for nobody.
+  - **Race:** the caller can leave while Twilio is still creating the staff call, before we know
+    its id. `start()` re-reads the row after storing the id and cancels then. Tested.
+  - The staff call's status callback now also reports `answered` (as `CallStatus=in-progress`)
+    so we know whether to cancel or to speak.
+  - The caller leaving because *we* moved them into the cold fallback is not a hang-up: the
+    room is already settled, so nothing is cancelled.
+- **State in Postgres.** `warm_transfers` (room, call id, caller and staff SIDs, and the flags
+  staff_answered / accepted / settled / caller_gone), with a foreign key to `call_sessions`.
+  - The gateway owns the migration (D22); the voice runtime reads and writes the rows, as it
+    does transcripts (D15), through `PostgresWarmStore`. Without `DATABASE_URL` it falls back to
+    memory (tests, local experiments).
+  - Every transition is one conditional `update ... where not settled and not caller_gone
+    returning ...`, so across a restart, two replicas, or Twilio's duplicate callbacks, a
+    transfer connects at most once and falls back at most once. Tested with real Postgres: a
+    second and third process (fresh `WarmTransfers`, same database) pick up a transfer started
+    by the first.
+  - **Tied to call_sessions:** the gateway now inserts the session row on every tool call (not
+    only on verify), so the escalate_to_human call that precedes a transfer creates it. If the
+    gateway was down, the runtime inserts the session row itself in the same transaction, so a
+    transfer never fails for lack of it.
+- **Not verified live:** Twilio's exact conference callback fields for this flow
+  (`StatusCallbackEvent=participant-leave`, `CallSid` of the leaving participant,
+  `conference-end`) come from Twilio's docs, not a real call. Listed in LIVE_VERIFICATION.
+- **Not done:** cleaning up old `warm_transfers` rows (they're small; a retention job with the
+  audit log purge, D23).
