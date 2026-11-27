@@ -1,0 +1,23 @@
+[project]
+name = "postcall"
+version = "0.1.0"
+description = "Ring Leader post-call plane: a second, model-based redaction pass over transcripts (D28)"
+requires-python = ">=3.12"
+dependencies = [
+    "voice-runtime",
+    "presidio-analyzer==2.2.366",
+    "spacy==3.8.18",
+    "en-core-web-sm",
+    "psycopg[binary]==3.3.6",
+]
+
+[tool.uv.sources]
+voice-runtime = { workspace = true }
+en-core-web-sm = { url = "https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl" }
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/postcall"]
