@@ -36,11 +36,11 @@ needs a live check is in [docs/LIVE_VERIFICATION.md](docs/LIVE_VERIFICATION.md).
 
 ## Quickstart
 
-Requires [uv](https://docs.astral.sh/uv/), Docker, and `make` (Windows: `winget install ezwinports.make`).
+Requires [uv](https://docs.astral.sh/uv/), Node.js 24+, Docker, and `make` (Windows: `winget install ezwinports.make`).
 
 ```bash
 make up        # copies .env.example → .env, installs deps, starts Postgres/Prometheus/Grafana
-make seed      # applies schema, loads synthetic clinic data
+make seed      # applies migrations (apps/tool-gateway/migrations), loads synthetic clinic data
 make test      # unit + DB tests
 make lint      # ruff, mypy, schema→model drift check, validates every deployment
 ```
@@ -152,7 +152,7 @@ apps/tool-gateway/            TypeScript tools (Phase 2, placeholder)
 apps/dashboard/               React UI (Phase 5, placeholder)
 packages/deployment-schema/   JSON Schema: single source of truth for deployment.yaml
 deployments/clinic-demo/      First customer
-infra/                        docker-compose, DB schema, Prometheus, Grafana
+infra/                        docker-compose, Prometheus, Grafana
 scripts/seed/                 Synthetic data generator
 docs/                         ARCHITECTURE.md, DECISIONS.md
 ```
