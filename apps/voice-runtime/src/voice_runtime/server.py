@@ -37,7 +37,7 @@ from voice_runtime.phone import (
 )
 from voice_runtime.pipeline import ServicesFactory, build_services
 from voice_runtime.session import FallbackClip, run_call
-from voice_runtime.warm import WarmTransfers
+from voice_runtime.warm import PostgresWarmStore, WarmTransfers
 
 DEFAULT_DEPLOYMENT = "deployments/clinic-demo/deployment.yaml"
 DEFAULT_PORT = 8000  # infra/prometheus/prometheus.yml scrapes this port
@@ -77,7 +77,9 @@ def create_app(
     clip = clip or FallbackClip(deployment, env)
     client = twilio_client
     webrtc = None
-    warm = WarmTransfers(client, twilio, deployment) if twilio else None
+    dsn = env.get("DATABASE_URL", "").strip()
+    store = PostgresWarmStore(dsn) if dsn else None  # memory otherwise (lost on restart)
+    warm = WarmTransfers(client, twilio, deployment, store) if twilio else None
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
@@ -110,15 +112,16 @@ def create_app(
         settings = twilio
 
         async def on_stream(transport: BaseTransport, call_sid: str) -> None:
+            call_id = str(uuid.uuid4())
             await run_call(
                 transport,
                 deployment,
                 env,
-                call_id=str(uuid.uuid4()),
+                call_id=call_id,
                 channel="phone",
                 fallback_audio=clip.get(),
                 transfer=transfer_for(client, settings, deployment, call_sid),
-                warm_transfer=warm.for_call(call_sid) if warm else None,
+                warm_transfer=warm.for_call(call_sid, call_id) if warm else None,
                 sample_rate=SAMPLE_RATE,
                 services=services,
                 gateway=gateway,
