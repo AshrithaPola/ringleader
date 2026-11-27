@@ -304,7 +304,7 @@ All in `apps/voice-runtime/src/voice_runtime/redaction.py`; tests in `test_redac
   "March fifth nineteen ninety", "two oh two five five five...", "A-S-H-R-I-T-H-A". A cloud API
   sends the PHI to one more processor, which is the opposite of the point. Rules are
   deterministic, auditable, run in about a millisecond per call, and every failure becomes a
-  test case. Presidio is worth revisiting as an extra pass for names, which rules handle worst.
+  test case. Presidio is planned as a second, post-call pass in Phase 4 (D21).
 - **Whole call at once:** names are learned from cues ("my name is", "it's under", Mr./Mrs./
   Dr.) and from spellings, then removed from every turn. This catches the agent's read-back
   ("I have Ashritha Pola, is that right?") and the STT's misspelling of the same name.
@@ -358,9 +358,8 @@ All in `apps/voice-runtime/src/voice_runtime/{server,phone,session,browser}.py`.
   with a `/twilio/dial-result` action that apologizes if nobody answers. Replacing the TwiML
   ends our stream, so the AI drops out once the front desk is ringing.
   - This is a **cold transfer with a spoken handoff**, not a warm one in the strict sense
-    (agent briefs the human, then drops off). A real warm transfer needs a `<Conference>`
-    and a whisper or summary to the staff member; it's left for when the gateway can hand
-    over context.
+    (agent briefs the human, then drops off). The real warm transfer is planned for Phase 2
+    (D20).
   - Pipecat's `auto_hang_up` is off: it would hang up the call through the REST API as the
     pipeline ends, cutting off the transfer. With nothing after `<Connect>`, closing our
     stream ends an untransferred call instead.
@@ -374,3 +373,35 @@ All in `apps/voice-runtime/src/voice_runtime/{server,phone,session,browser}.py`.
 - **Verified only by tests so far.** Not yet tried against real Twilio: signature validation
   against Twilio's real signing, the stream start format, audio quality at 8 kHz, barge-in
   timing on a phone line, the transfer itself, and trial-account behaviour.
+
+## D20. Planned (Phase 2): true warm transfer through a Twilio conference
+
+- **Decision:** Replace D19's cold transfer with a warm one, built alongside Pipecat Flows:
+  the caller is moved into a Twilio `<Conference>` (hearing hold audio), Ava dials the front
+  desk into it and briefs them ("Jordan, verified, wants to move Thursday's 2 PM; booking failed
+  twice"), then the caller is joined and Ava leaves.
+- **Alternatives:** keep the cold transfer with a spoken handoff (D19); Twilio `<Dial>` with a
+  `url` whisper played to the callee before bridging (a canned recording, so no per-call
+  context); an SMS or dashboard note to staff.
+- **Why:** staff shouldn't have to re-ask what the caller already told Ava, and a caller in a
+  conference can be pulled back if nobody answers instead of being dropped. It needs Flows'
+  explicit states (a transfer is a state: dialing, briefing, connected, no answer) and the
+  gateway's verified session for the summary, so it lands in Phase 2 after the gateway.
+- **Constraint:** the briefing contains PHI, so it is spoken only to the staff leg, never logged
+  as text, and the summary is built from tool results (verified identity, appointment ids), not
+  free-form transcript.
+
+## D21. Planned (Phase 4): second redaction pass with Microsoft Presidio, post-call
+
+- **Decision:** Before any transcript leaves Postgres for Snowflake, a batch job in the post-call
+  plane runs Microsoft Presidio (spaCy NER plus custom recognizers) over text that D18's rules
+  already redacted.
+- **Targets:** what D18 knowingly misses: names said with no cue, dates read as bare digits
+  ("oh three oh five ninety"), and symptoms and medications (Presidio custom recognizers plus a
+  medical term list), which are PHI though not identifiers.
+- **Why post-call, not inline:** NER costs tens to hundreds of ms per turn and a model load at
+  startup, which doesn't belong next to a voice turn or in the transcript write after hang-up.
+  Post-call, it can be slow and can be re-run when the models improve. The rule pass stays
+  inline so Postgres never holds the easy cases in the clear.
+- **Gate:** the Snowflake export only reads rows the Presidio pass has marked done; a row it
+  fails on stays out of the warehouse.

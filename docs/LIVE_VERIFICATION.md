@@ -1,0 +1,66 @@
+# Live verification checklist
+
+Everything below has been tested only with mocks, fakes or synthetic data. Run it once real
+provider keys, a Twilio number and ngrok are set up, tick each box, and note the date and
+anything that behaved differently. **Update this file in every phase**: new code that touches a
+real provider or a real phone adds rows here until it has been checked live.
+
+Setup steps are in the README ("Phone calls"). Use only fake caller details (the seeded
+`DEMO-` patients) on test calls.
+
+## Phase 1: browser path (our server instead of Pipecat's dev runner)
+
+Added in PR #1. The browser flow worked live on Pipecat's dev runner before; our server
+replaced it and has only been tested with a loopback WebRTC call and fake speech services.
+
+- [ ] `make talk`, open http://localhost:8000/client, Connect: Ava's greeting plays.
+- [ ] A two-way conversation works (ask hours, "are you open now?").
+- [ ] Barge-in: two words interrupt Ava; "mm-hmm" doesn't; "stop" does.
+- [ ] `turn timing` JSON lines appear; http://localhost:8000/metrics shows
+      `ringleader_turn_latency_seconds`; the Grafana dashboard fills in.
+- [ ] Re-run `scripts/test_call.py --calls 10` and compare with the README latency table
+      (measured on the old runner).
+- [ ] A real environment variable beats `.env` (e.g. `ANTHROPIC_API_KEY=bad make talk` fails).
+
+## Phase 1: phone path (Twilio)
+
+Added in PR #1, tested with a mocked Twilio client and fake speech services.
+
+- [ ] `make serve` with all settings starts; with one missing, it exits naming it.
+- [ ] `/healthz` answers through the ngrok URL.
+- [ ] Twilio's real signature passes on `/twilio/voice` (no 403 in the server log).
+- [ ] A request with a bad signature gets 403 (e.g. `curl -X POST <ngrok>/twilio/voice`).
+- [ ] The media stream opens and passes the token check (no 1008 close).
+- [ ] Greeting plays on the phone; audio quality at 8 kHz is acceptable both ways.
+- [ ] Barge-in and end-of-turn behave on a phone line as they did in the browser.
+- [ ] Hanging up ends the pipeline, `call ended` is logged, and a `calls` row with
+      `channel = 'phone'` appears.
+- [ ] Measure phone latency (caller-side and TTFA) and add it to the README.
+- [ ] Trial account: the trial notice plays first; nothing else breaks.
+
+## Phase 1: transfer to a person
+
+Added in PR #1, tested with a mocked Twilio client.
+
+- [ ] `escalation.handoff_number` set to a real phone you can answer (verified caller ID on a
+      trial account).
+- [ ] Force a provider failure (`ANTHROPIC_API_KEY=bad make serve`, then ask something): the
+      caller hears the handoff line, then the front desk phone rings and connects.
+- [ ] Our media stream closes once the transfer starts; Ava doesn't talk over the call.
+- [ ] Don't answer the front desk phone: after ~25 s the caller hears the "no one could take
+      your call" apology and the call ends (`/twilio/dial-result`).
+- [ ] With the transfer failing (e.g. a wrong `TWILIO_AUTH_TOKEN` for the REST call only),
+      Ava gives the call-back apology and hangs up.
+- [ ] TTS failure path: with Deepgram TTS broken mid-call, the transfer still works (Twilio
+      speaks the line).
+
+## Phase 1: transcript redaction on real speech-to-text output
+
+Added in PR #1, tested on hand-written transcripts.
+
+- [ ] After a test call that gives a name, spells it, gives a DOB and a phone number, the
+      `transcript_turns` rows show `[NAME]`, `[DOB]`, `[PHONE]` and `redacted = true`.
+- [ ] Ava's read-back of the name is redacted too.
+- [ ] Check how Flux actually writes dates, numbers and spellings (capitalized? digits or
+      words?) and add any form the rules miss to `test_redaction.py`.
+- [ ] No transcript text appears in the server logs at the default `LOG_LEVEL=INFO`.
