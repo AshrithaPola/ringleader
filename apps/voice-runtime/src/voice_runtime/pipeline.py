@@ -40,7 +40,7 @@ from voice_runtime.tts_text import ClauseFirstTextAggregator
 from voice_runtime.turn_taking import InterruptWordsUserTurnStartStrategy
 
 if TYPE_CHECKING:
-    from voice_runtime.flows import CallFlow
+    from voice_runtime.flows import BaseFlow
 
 # Turn-taking tuning; reasoning in docs/DECISIONS.md (D13).
 EOT_THRESHOLD = 0.7  # Flux end-of-turn confidence needed to reply
@@ -60,6 +60,8 @@ FIELD_NAMES = {
     "phone_number": "phone number",
     "email": "email address",
     "requested_time": "requested day and time",
+    "employee_id": "employee ID",
+    "ticket_details": "problem description",
 }
 
 
@@ -79,8 +81,8 @@ def confirmation_rules(d: Deployment) -> str:
     if c.read_back_fields:
         fields = _spoken_list([FIELD_NAMES[f] for f in c.read_back_fields])
         rules.append(
-            f"- Before booking, rescheduling or cancelling, read back the {fields} and ask the "
-            "caller to confirm. Only book, reschedule or cancel after they say yes. If they "
+            f"- Before any tool that changes something for the caller, read back the {fields} "
+            "and ask the caller to confirm. Only make the change after they say yes. If they "
             "correct anything, read the corrected details back again."
         )
     return "\n".join(rules)
@@ -89,20 +91,20 @@ def confirmation_rules(d: Deployment) -> str:
 def system_prompt(d: Deployment, now: datetime) -> str:
     bh = d.business_hours
     prompt = d.agent.system_prompt.strip()
-    prompt += f"\n\nClinic hours:\n{describe_hours(bh, now.date())}\n{describe_now(bh, now)}"
+    prompt += f"\n\nOpening hours:\n{describe_hours(bh, now.date())}\n{describe_now(bh, now)}"
     rules = confirmation_rules(d)
     if rules:
         prompt += f"\n\nGetting details right:\n{rules}"
     if d.tools.enabled:
         prompt += (
-            "\n\nUsing tools:\n- Only say an appointment is booked, moved or cancelled after "
-            "the tool confirms it. If a tool returns an error, explain it simply and offer "
+            "\n\nUsing tools:\n- Only say something is done (booked, moved, cancelled, "
+            "created, requested) after the tool confirms it. If a tool returns an error, explain it simply and offer "
             "what you can (other times, or a transfer). Never read out ids."
         )
     faqs = d.knowledge.faqs if d.knowledge else None
     if faqs:
         facts = "\n".join(f"Q: {f.question}\nA: {f.answer}" for f in faqs)
-        prompt += f"\n\nClinic FAQ facts (answer only from these):\n{facts}"
+        prompt += f"\n\nFAQ facts (answer only from these):\n{facts}"
     return prompt
 
 
@@ -264,7 +266,7 @@ def build_worker(
     transfer: Transfer | None = None,
     sample_rate: int | None = None,
     services: ServicesFactory = build_services,
-    flow: "CallFlow | None" = None,
+    flow: "BaseFlow | None" = None,
 ) -> PipelineWorker:
     """sample_rate: set for a phone line (8 kHz). services: replaced by fakes in tests.
     flow: the conversation graph (flows.py), which brings the tools; without it Ava can
