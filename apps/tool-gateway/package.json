@@ -4,7 +4,9 @@
   "private": true,
   "description": "Ring Leader tool gateway: typed, authenticated, audited tools over Postgres",
   "type": "module",
-  "engines": { "node": ">=24.0.0" },
+  "engines": {
+    "node": ">=24.0.0"
+  },
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "start": "node dist/src/main.js",
@@ -29,6 +31,7 @@
   },
   "devDependencies": {
     "@nestjs/testing": "12.6.3",
+    "@types/express": "5.0.6",
     "@types/node": "24.19.4",
     "@types/pg": "8.23.1",
     "@types/supertest": "7.2.1",
