@@ -1,7 +1,7 @@
 """Collect a call's transcript and save it to Postgres when the call ends.
 
 Saving happens once, after the caller hangs up, so the database is never on the latency path
-and a database outage never reaches the caller.
+and a database outage never reaches the caller. Every turn is redacted before it is written.
 """
 
 from dataclasses import dataclass, field
@@ -15,16 +15,7 @@ from pipecat.processors.aggregators.llm_response_universal import (
     UserTurnStoppedMessage,
 )
 
-from voice_runtime.config.models import PiiRedaction
-
-
-def redact(text: str, policy: PiiRedaction) -> tuple[str, bool]:
-    """Return (text, was_redacted).
-
-    shortcut: no-op until the redaction service lands; rows are stored with redacted=false so
-    a backfill can find them. Upgrade before any real caller data is stored.
-    """
-    return text, False
+from voice_runtime.redaction import Redactor
 
 
 @dataclass
@@ -60,11 +51,14 @@ def _when(iso: str) -> datetime:
     return datetime.fromisoformat(iso) if iso else datetime.now(UTC)
 
 
-def save_transcript(dsn: str, t: Transcript, policy: PiiRedaction) -> None:
-    """Blocking; call via asyncio.to_thread. (psycopg async can't run on Windows' Proactor loop.)"""
+def save_transcript(dsn: str, t: Transcript, redactor: Redactor) -> None:
+    """Blocking; call via asyncio.to_thread. (psycopg async can't run on Windows' Proactor loop.)
+
+    The whole call is redacted together, so a name learned in one turn is removed from all.
+    """
     rows = []
-    for seq, turn in enumerate(t.turns):
-        text, redacted = redact(turn.text, policy)
+    redacted_turns = redactor.redact_call([turn.text for turn in t.turns])
+    for seq, (turn, (text, redacted)) in enumerate(zip(t.turns, redacted_turns, strict=True)):
         rows.append(
             (
                 t.customer_id,

@@ -64,7 +64,7 @@ create unique index if not exists appointments_one_booking_per_slot
     on appointments (slot_id) where status = 'booked';
 
 -- Calls and their transcripts. Written once at call end by the voice runtime.
--- PHI: transcript text holds whatever the caller said until redaction runs (see `redacted`).
+-- Transcript text is redacted before insert (voice_runtime.redaction); `redacted` says it ran.
 create table if not exists calls (
     id          uuid primary key,  -- the runtime's call_id, so rows join to log lines
     customer_id text not null,
@@ -83,7 +83,7 @@ create table if not exists transcript_turns (
     role        text not null check (role in ('caller', 'agent')),
     text        text not null,
     interrupted boolean not null default false,  -- agent turn cut off by the caller
-    redacted    boolean not null,  -- false = raw text; lets a backfill find unredacted rows
+    redacted    boolean not null,  -- true = redaction ran before insert; false = raw text
     spoken_at   timestamptz not null,
     unique (call_id, seq)  -- also the index for the call_id foreign key
 );

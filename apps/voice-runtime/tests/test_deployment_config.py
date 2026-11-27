@@ -84,6 +84,10 @@ def test_clinic_values_parse() -> None:
             lambda r: r["confirmation"].update(spell_fields=["date_of_birth"]),
             "confirmation.spell_fields.0",
         ),
+        (
+            lambda r: r["pii_redaction"].update(strategy="hash"),
+            "pii_redaction.strategy: 'hash' is not supported",
+        ),
     ],
     ids=[
         "missing",
@@ -101,6 +105,7 @@ def test_clinic_values_parse() -> None:
         "flux-model",
         "no-confirmation",
         "spell-dob",
+        "redaction-hash",
     ],
 )
 def test_invalid_config_fails_clearly(tmp_path: Path, mutate: Any, expected: str) -> None:
