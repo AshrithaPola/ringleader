@@ -306,10 +306,11 @@ def build_worker(
     services: ServicesFactory = build_services,
     flow: "BaseFlow | None" = None,
     call_id: str | None = None,
+    usage_metrics: bool = False,
 ) -> PipelineWorker:
     """sample_rate: set for a phone line (8 kHz). services: replaced by fakes in tests.
     flow: the conversation graph (flows.py), which brings the tools; without it Ava can
-    only talk."""
+    only talk. usage_metrics: Pipecat's token/character/audio-second counts (live evals, D33)."""
     stt, llm, tts = services(d, env)
     context = LLMContext()
     aggregators = LLMContextAggregatorPair(context, user_params=user_turn_params(d))
@@ -333,10 +334,11 @@ def build_worker(
         enable_tracing=True,
         conversation_id=call_id,
         additional_span_attributes={"customer.id": d.customer.id},
-        params=PipelineParams(enable_metrics=True)
+        params=PipelineParams(enable_metrics=True, enable_usage_metrics=usage_metrics)
         if sample_rate is None
         else PipelineParams(
             enable_metrics=True,
+            enable_usage_metrics=usage_metrics,
             audio_in_sample_rate=sample_rate,
             audio_out_sample_rate=sample_rate,
         ),
