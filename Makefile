@@ -1,4 +1,4 @@
-.PHONY: help up down migrate seed postcall evals dashboard dashboard-test test test-unit lint fmt codegen validate talk serve gateway gateway-lint gateway-test
+.PHONY: help up down migrate seed postcall postcall-test-large evals dashboard dashboard-test test test-unit lint fmt codegen validate talk serve gateway gateway-lint gateway-test
 
 SCHEMA := packages/deployment-schema/deployment.schema.json
 MODELS := apps/voice-runtime/src/voice_runtime/config/models.py
@@ -74,8 +74,11 @@ serve: .env ## Take phone calls through Twilio (see README)
 evals: ## Phase 3 evals with the scripted fake LLM (the CI gate; live runs pending keys)
 	uv run python -m evals.run
 
-postcall: .env ## Post-call redaction pass (Presidio) over finished calls -> redacted_transcripts
-	uv run --env-file .env python -m postcall.run
+postcall: .env ## Post-call redaction pass (Presidio, production's large spaCy model) -> redacted_transcripts
+	uv run --package postcall --extra large-model --env-file .env python -m postcall.run
+
+postcall-test-large: .env ## The post-call tests on production's spaCy model (downloads ~380 MB once)
+	POSTCALL_TEST_MODEL=en_core_web_lg uv run --package postcall --extra large-model --env-file .env pytest apps/postcall -q
 
 dashboard: .env ## Operator dashboard dev server: http://127.0.0.1:5173 (needs make up)
 	npm --prefix apps/dashboard ci --no-audit --no-fund --silent

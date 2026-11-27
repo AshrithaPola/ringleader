@@ -29,6 +29,8 @@ jobs:
       TOOL_GATEWAY_URL: http://127.0.0.1:8100
       TOOL_GATEWAY_TOKEN: ci-only-token-not-a-secret-0123456789abcdef
       TOOL_GATEWAY_TOKEN_IT_HELPDESK_DEMO: ci-only-helpdesk-token-not-a-secret-0123456789
+      # CI keeps the small spaCy model; production uses en_core_web_lg (D32).
+      PRESIDIO_SPACY_MODEL: en_core_web_sm
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: astral-sh/setup-uv@v10.3.3
