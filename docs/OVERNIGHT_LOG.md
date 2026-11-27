@@ -1,5 +1,63 @@
 # Overnight log
 
+## Morning summary (2026-11-27)
+
+**All six queue items merged** (PRs #3 to #8), each after green CI and a self-review of its
+diff. Nothing is open or blocked. No API keys were used and no paid service was called.
+
+| # | Item | PR | Result |
+|---|---|---|---|
+| 1 | PR #3 fixes: caller hangs up on hold; warm-transfer state in Postgres | [#3](https://github.com/AshrithaPola/ringleader/pull/3) | merged (D25) |
+| 2 | Second customer: IT helpdesk on the same platform | [#4](https://github.com/AshrithaPola/ringleader/pull/4) | merged (D26) |
+| 3 | Observability: one trace per call, Tempo + Loki, dashboards | [#5](https://github.com/AshrithaPola/ringleader/pull/5) | merged (D27) |
+| 4 | Presidio post-call redaction pass | [#6](https://github.com/AshrithaPola/ringleader/pull/6) | merged (D28) |
+| 5 | Phase 3 eval harness (plumbing) | [#7](https://github.com/AshrithaPola/ringleader/pull/7) | merged (D29) |
+| 6 | Phase 5 dashboard | [#8](https://github.com/AshrithaPola/ringleader/pull/8) | merged (D30) |
+
+**Tests on `main`:** Python 339, tool gateway 92, dashboard 9, and 14 eval scenarios passing
+14/14 with the fake LLM. CI now runs three jobs: `test`, `evals` (a gate) and `dashboard`.
+
+**Found and fixed during the run** (worth knowing about):
+- Pipecat's own trace spans record the full prompt, the LLM's reply, TTS text and STT
+  transcripts, with no switch to turn that off. Every exported span is now scrubbed before it
+  leaves the process (D27). Re-check this on every Pipecat upgrade.
+- Rule redaction turned "call me back" into "call me [NAME]" (D28).
+- `.env.example` had lost its observability settings in PR #5; restored in PR #8.
+- The eval harness's PII check first failed because Pipecat's DEBUG logs include tool
+  arguments. That was already known (D14; production runs at INFO), so the check now reads
+  INFO-level logs.
+- One process slip: PR #4 was merged while CI was still running on its last commit, which only
+  changed this log. The code commit before it was green, and so was `main` afterwards.
+
+**Decisions to review**
+1. **D26, the clinic keeps its built-in conversation graph.** The helpdesk's graph lives in
+   YAML; the clinic's stays in code because its extra gates (only slots the gateway offered,
+   only appointments it listed) need a YAML rule that doesn't exist yet. Port it before a third
+   customer?
+2. **D26, one gateway serves all customers**, with a token each (`TOOL_GATEWAY_TOKEN_<ID>`).
+   docker compose and `.env.example` carry local-only placeholder tokens for the helpdesk and
+   the admin API. **Set your own in `.env`.** I didn't add secrets to your `.env`.
+3. **D24 (from PR #3), the warm transfer differs from your plan.** Ava's own voice ends when
+   the caller goes on hold, and Twilio's TTS reads her redacted briefing to the front desk.
+4. **D27, Tempo 2.10.3, not the newest 3.1.1.** Tempo 3 changed its config format and I
+   couldn't check it against docs offline.
+5. **D28, the small spaCy model** (`en_core_web_sm`, fast in CI) misses unusual single names.
+   Switch to `en_core_web_lg`?
+6. **D29, the eval gate proves the plumbing only.** It runs a scripted fake LLM, so it says
+   nothing yet about how a real model behaves.
+7. **D30, the dashboard is a local tool.** Its dev server adds the admin token. Deploying it
+   needs a small server doing the same, plus operator sign-in.
+
+**Next steps that need your API keys** (each has a section in `docs/LIVE_VERIFICATION.md`):
+1. Add `DEEPGRAM_API_KEY` and `ANTHROPIC_API_KEY`. Then run `make talk` for both customers, and
+   check traces in Grafana and that no transcript text reaches Tempo or Loki.
+2. Build the live eval runner: the real LLM plus synthesized caller speech through Flux. Run
+   the 14 scenarios several times each and fill the README's "Live (real LLM)" row.
+3. Set up Twilio and ngrok (README "Phone calls"), then test phone calls, the warm transfer
+   (including hang-ups on hold), and restarting the server mid-transfer.
+4. Run `make postcall` on real transcripts and decide whether to use the larger spaCy model.
+
+
 Unattended run started 2026-11-27; resumed the same day after the Mac slept partway through
 item 1. The morning summary goes at the top when the run finishes.
 
