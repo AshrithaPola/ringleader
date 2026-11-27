@@ -11,8 +11,13 @@ dependencies = [
     "psycopg[binary]==3.3.6",
 ]
 
+[project.optional-dependencies]
+# Production's spaCy model (D32): ~380 MB, so CI and a plain `uv sync` leave it out.
+large-model = ["en-core-web-lg"]
+
 [tool.uv.sources]
 voice-runtime = { workspace = true }
+en-core-web-lg = { url = "https://github.com/explosion/spacy-models/releases/download/en_core_web_lg-3.8.0/en_core_web_lg-3.8.0-py3-none-any.whl" }
 en-core-web-sm = { url = "https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl" }
 
 [build-system]

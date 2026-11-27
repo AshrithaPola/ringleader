@@ -199,3 +199,14 @@ plus: always wait for CI on the final commit before merging.
 - Tests: Python 375 (new: reschedule fills both ids, record-changing tools take no LLM ids,
   re-choosing forgets the earlier pick, 7 load-check cases, the guard), gateway 92, dashboard 9,
   evals 14/14 (fake LLM).
+
+### Cleanup 1: merged
+- PR #10 merged after CI passed on its final commit (f3d2118).
+
+### Cleanup 2: Presidio name model
+- Branch `presidio-large-model`.
+- `PRESIDIO_SPACY_MODEL`: `en_core_web_lg` in production (default, `.env.example`, `make postcall`
+  installs it as the `large-model` extra), `en_core_web_sm` in CI and tests. Decision D32.
+- Tests: the small model misses "Ashritha here"; the large model catches a lone "Ashritha" in
+  four phrasings (skipped in CI, run locally with `make postcall-test-large`: 23/23 pass on
+  the large model). Python 381 locally with the large model installed (CI skips its 4 cases).

@@ -171,8 +171,8 @@ Added in PR #6, tested on hand-written transcripts (no real calls exist yet).
 
 - [ ] After a few real test calls, `make postcall` processes them; `redacted_transcripts` rows
       show names the rule pass missed replaced by `[NAME]`.
-- [ ] Check what the small spaCy model misses on real STT output (lowercase transcripts? unusual
-      names?) and decide whether to switch to `en_core_web_lg`.
+- [ ] Check what production's `en_core_web_lg` (D32) misses on real STT output (lowercase
+      transcripts? unusual names?), and whether a transformer model is worth its cost.
 - [ ] Spot-check false positives on real agent turns (FAQ answers, staff names, appointment
       times must survive).
 - [ ] Time per call (model load once, then per turn) on real transcript lengths.

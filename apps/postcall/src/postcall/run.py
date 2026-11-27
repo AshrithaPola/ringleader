@@ -1,6 +1,7 @@
 """Post-call batch job: run the Presidio pass over finished calls (D28).
 
-    uv run --env-file .env python -m postcall.run [--limit N] [--customer ID]
+    make postcall          # = uv run --package postcall --extra large-model --env-file .env python -m postcall.run
+    [--limit N] [--customer ID]
 
 Picks calls with turns that have been through the rule pass (`redacted = true`) but are not in
 `redacted_transcripts` yet, redacts each turn, and writes the whole call in one transaction.
@@ -18,7 +19,7 @@ from pathlib import Path
 import psycopg
 from loguru import logger
 
-from postcall.presidio_pass import VERSION, PresidioPass
+from postcall.presidio_pass import PresidioPass
 from voice_runtime.config import Deployment, load_deployment
 
 REPO = Path(__file__).resolve().parents[4]
@@ -70,7 +71,7 @@ def process_call(
                 " (call_id, seq, customer_id, role, text, found, redactor, spoken_at)"
                 " values (%s, %s, %s, %s, %s, %s, %s, %s)",
                 (call_id, seq, customer_id, role, result.text, json.dumps(result.found),
-                 VERSION, spoken_at),
+                 p.version, spoken_at),
             )  # fmt: skip
     return len(turns)
 
