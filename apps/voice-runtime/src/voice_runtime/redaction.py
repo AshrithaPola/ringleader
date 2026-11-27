@@ -27,7 +27,10 @@ PLACEHOLDERS = {
     "insurance_id": "[INSURANCE_ID]",
     "ssn": "[SSN]",
     "credit_card": "[CARD]",
+    "employee_id": "[EMPLOYEE_ID]",
 }
+# A letters-and-digits id with no cue gets the first of these the policy lists.
+ID_DEFAULTS = ("medical_record_number", "insurance_id", "employee_id")
 
 # -- vocabulary -------------------------------------------------------------------------------
 
@@ -153,6 +156,7 @@ MRN_CONTEXT = re.compile(
 INSURANCE_CONTEXT = re.compile(
     r"\b(?:member|subscriber|policy|group|insurance)\s*(?:id|number|no|#)", re.I
 )
+EMPLOYEE_CONTEXT = re.compile(r"\b(?:employee|staff|badge)\s*(?:id|number|no|#)?\b", re.I)
 SSN_CONTEXT = re.compile(r"\b(?:social(?:\s+security)?|ssn|s\s?s\s?n)\b", re.I)
 CARD_CONTEXT = re.compile(r"\b(?:card\s+number|credit\s+card|debit\s+card|visa|mastercard)\b", re.I)
 PHONE_CONTEXT = re.compile(r"\b(?:phone|number|call|reach|cell|mobile|callback)\b", re.I)
@@ -513,7 +517,8 @@ class Redactor:
         for m in ZIP.finditer(text):
             add(m.start("zip"), m.end("zip"), "address")
         for m in ALNUM_ID.finditer(text):
-            entity = self._id_kind(context(m.start()), default="medical_record_number")
+            default = next((e for e in ID_DEFAULTS if e in self.enabled), ID_DEFAULTS[0])
+            entity = self._id_kind(context(m.start()), default=default)
             add(m.start(), m.end(), entity)
         for start, end in self._spelled_runs(text):
             add(start, end, "person_name")
@@ -549,6 +554,7 @@ class Redactor:
             (CARD_CONTEXT, "credit_card"),
             (INSURANCE_CONTEXT, "insurance_id"),
             (MRN_CONTEXT, "medical_record_number"),
+            (EMPLOYEE_CONTEXT, "employee_id"),
         ):
             for m in pattern.finditer(ctx):
                 if m.start() > best_at:

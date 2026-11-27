@@ -63,11 +63,11 @@ def describe_now(bh: BusinessHours, now: datetime) -> str:
     local = now.astimezone(ZoneInfo(bh.timezone))
     text = (
         f"Right now it is {spoken_date(local.date())}, {spoken_time(f'{local:%H:%M}')} "
-        f"clinic time ({bh.timezone})."
+        f"local time ({bh.timezone})."
     )
     if is_open(bh, now):
-        return text + " The clinic is open right now."
-    text += " The clinic is closed right now."
+        return text + " We're open right now."
+    text += " We're closed right now."
     nxt = next_opening(bh, now)
     if nxt:
         text += f" It next opens {spoken_date(nxt.date())} at {spoken_time(f'{nxt:%H:%M}')}."

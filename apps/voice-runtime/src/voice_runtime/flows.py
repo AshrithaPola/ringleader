@@ -1,17 +1,23 @@
 """The call as a conversation graph (Pipecat Flows), built from deployment.yaml.
 
+Two graphs share one base (BaseFlow: escalation, transfers, briefing, keyword escalation, the
+verification gate):
+- ConfigFlow: the graph a deployment describes in its `flow:` section (D26). Any customer.
+- CallFlow: the built-in appointment-scheduling graph, for deployments without `flow:`:
+
     greet -> verify -> request -> offer_slots -> confirm -> wrap_up -> end
                                 \\-> confirm (cancel)
-    any node -> escalate_to_human -> transfer | after_hours | no_transfer
-    any caller turn naming an escalation keyword -> transfer (emergency), in code
+
+In both: any node -> escalate_to_human -> transfer | after_hours | no_transfer, and any caller
+turn naming an escalation keyword -> transfer (emergency), in code.
 
 Each node exposes only the tools it needs. The rules that matter are in code, matching the
 gateway (D23), not only in prompts:
-- The nodes after verification can only be built once this call's state says the caller is
-  verified (`_require_verified` raises otherwise), and only verify_caller's handler sets that.
-- Reschedule/cancel act only on an appointment the gateway listed for this caller; a booking
-  only on a slot the gateway offered in this call. The LLM can't name its own ids.
-- Booking tools take no ids from the LLM at all: the handler fills them from state.
+- Nodes that need a verified caller can only be built once this call's state says so
+  (`_require_verified` raises otherwise), and only a verification tool's handler sets that.
+- CallFlow: reschedule/cancel act only on an appointment the gateway listed for this caller; a
+  booking only on a slot the gateway offered in this call; booking tools take no ids from the
+  LLM at all (the handler fills them from state).
 """
 
 import asyncio
@@ -25,7 +31,7 @@ from loguru import logger
 from pipecat.flows import FlowArgs, FlowManager, FlowsFunctionSchema, NodeConfig
 
 from voice_runtime.config import Deployment
-from voice_runtime.gateway import GatewayClient
+from voice_runtime.gateway import GatewayClient, catalog
 from voice_runtime.hours import is_open
 from voice_runtime.pipeline import system_prompt
 from voice_runtime.redaction import PLACEHOLDERS, redactor_for
@@ -40,10 +46,11 @@ NO_TRANSFER = (
     "Tell the caller you can't connect them from here, give them the front desk's message "
     "below, and offer to help with anything else. Front desk: {{ handoff_message }}"
 )
+DEFAULT_EMERGENCY = "Tell the caller to hang up and call 911 now."
 REASONS = {
     "caller_requested": "asked to speak with someone",
     "verification_failed": "could not be verified",
-    "emergency": "may be having a medical emergency",
+    "emergency": "reported an emergency",
     "cannot_help": "needs help I couldn't give",
     "other": "needs a person",
 }
@@ -53,6 +60,7 @@ SPOKEN_PLACEHOLDERS = {
     "[PHONE]": "a phone number",
     "[EMAIL]": "an email address",
     "[ADDRESS]": "an address",
+    "[EMPLOYEE_ID]": "their employee ID",
 }
 
 
@@ -68,8 +76,8 @@ def _result(**fields: Any) -> dict[str, Any]:
     return fields
 
 
-class CallFlow:
-    """Builds the nodes for one call. State lives in flow_manager.state."""
+class BaseFlow:
+    """What every graph shares. Builds nodes for one call; state lives in flow_manager.state."""
 
     def __init__(
         self,
@@ -98,23 +106,19 @@ class CallFlow:
     def initial_state(self, fm: FlowManager) -> None:
         fm.state.update(
             verified=False,
-            request=None,
-            appointments={},  # appointment_id -> appointment, as the gateway listed them
-            offered={},  # slot_id -> slot, as the gateway offered them in this call
-            chosen_slot=None,
-            appointment_id=None,
+            request_label=None,  # what the caller wants, in words, for the transfer briefing
             escalated=False,
             handoff_message=self.d.escalation.handoff_message,
         )
 
     def initial_node(self) -> NodeConfig:
-        return self.greet()
+        raise NotImplementedError
 
     async def on_caller_turn(self, fm: FlowManager, text: str) -> None:
         """Escalation keywords ("chest pain") go to a person from any node, whatever the LLM does.
 
-        Called from inside the user aggregator, so it must not wait on the pipeline: changing
-        node there would wait for frames that can't get past the aggregator (a deadlock).
+        Called from the user aggregator's turn event, so the work runs as a task and this
+        returns at once: nothing here waits on the pipeline (D24).
         """
         self._heard.append(text)
         lowered = text.lower()
@@ -146,6 +150,181 @@ class CallFlow:
         }
         node.update(extra)  # type: ignore[typeddict-item]
         return node
+
+    def end(self) -> NodeConfig:
+        return {
+            "name": "end",
+            "task_messages": _task("The call is ending."),
+            "functions": [],
+            "pre_actions": [{"type": "end_conversation", "text": GOODBYE}],
+            "respond_immediately": False,
+        }
+
+    def transfer_node(self) -> NodeConfig:
+        """No tools and no inference while the phone provider moves the call (see _escalate)."""
+        return {
+            "name": "transfer",
+            "task_messages": _task("The caller is being transferred. Say nothing."),
+            "functions": [],
+            "respond_immediately": False,
+        }
+
+    def after_hours(self, emergency: bool) -> NodeConfig:
+        instruction = self.d.escalation.emergency_instruction or DEFAULT_EMERGENCY
+        task = "We're closed, so nobody can take the call right now. " + (
+            f"This may be an emergency. {instruction}"
+            if emergency
+            else "Say when we next open and offer to keep helping with what you can do."
+        )
+        return self._node(
+            "after_hours",
+            task,
+            [self._fn("end_call", "The caller is done.", {}, [], self._end_call)],
+        )
+
+    def no_transfer(self) -> NodeConfig:
+        return self._node(
+            "no_transfer",
+            NO_TRANSFER,
+            [self._fn("end_call", "The caller is done.", {}, [], self._end_call)],
+        )
+
+    # -- handlers --------------------------------------------------------------------------
+
+    async def _end_call(self, _args: FlowArgs, _fm: FlowManager) -> tuple[Any, NodeConfig]:
+        return None, self.end()
+
+    async def _escalate_handler(
+        self, args: FlowArgs, fm: FlowManager
+    ) -> tuple[Any, NodeConfig | None]:
+        if fm.state.get("escalated"):
+            return _result(status="already transferring"), None
+        reason = str(args.get("reason")) if args.get("reason") in REASONS else "other"
+        summary = args.get("summary")
+        return None, await self._escalate(fm, reason, str(summary) if summary else None)
+
+    async def _escalate(self, fm: FlowManager, reason: str, summary: str | None) -> NodeConfig:
+        """Where escalation goes: a warm transfer, the after-hours path, or no transfer at all."""
+        fm.state["escalated"] = True
+        body: dict[str, Any] = {"reason": reason}
+        if summary:
+            body["summary"] = summary[:300]
+        handoff = await call_tool(self.client, "escalate_to_human", body)  # audited at the gateway
+        if "handoff_message" in handoff:
+            fm.state["handoff_message"] = handoff["handoff_message"]
+        if not is_open(self.d.business_hours, self._now()):
+            return self.after_hours(emergency=reason == "emergency")
+        if not (self.warm_transfer or self.transfer):
+            return self.no_transfer()
+        # Started here, not as a node action: Flows waits for a node's function actions to cross
+        # the pipeline, and moving the call ends the pipeline. The transfer node stops Ava talking.
+        self._spawn(self._run_transfer(fm, self.briefing(fm, reason, summary)))
+        return self.transfer_node()
+
+    async def _run_transfer(self, fm: FlowManager, briefing: str) -> None:
+        line = fm.state["handoff_message"]
+        try:
+            if self.warm_transfer:
+                await self.warm_transfer(briefing)
+            elif self.transfer:
+                await self.transfer(line)
+        except Exception as e:
+            logger.error("transfer failed", error=type(e).__name__)
+            fm.state["escalated"] = False
+            await fm.set_node_from_config(self.no_transfer())
+
+    # -- helpers ---------------------------------------------------------------------------
+
+    def briefing(self, fm: FlowManager, reason: str, summary: str | None) -> str:
+        """What the front desk hears before taking the call: from state, redacted where possible.
+
+        Built from what the code knows (verified or not, what they asked for) plus the LLM's
+        one-line summary with names, dates of birth and numbers removed; staff ask the caller.
+        Names are learned from the whole call (what the caller said, the name they verified
+        with), so the summary loses them even without a cue. A name never said with a cue and
+        never verified can still get through (D18); the tool tells the LLM to leave names out.
+        """
+        parts = [
+            f"Hi, this is {self.d.agent.persona_name}, the virtual assistant.",
+            f"I have a caller who {REASONS.get(reason, REASONS['other'])}.",
+            "They have been verified." if fm.state.get("verified") else "They are not verified.",
+        ]
+        if fm.state.get("request_label"):
+            parts.append(f"They want to {fm.state['request_label']}.")
+        if summary:
+            redacted = redactor_for(self.d).redact_call([*self._heard, summary[:300]])
+            text = redacted[-1][0]
+            for placeholder in PLACEHOLDERS.values():
+                text = text.replace(placeholder, SPOKEN_PLACEHOLDERS.get(placeholder, "a detail"))
+            parts.append(re.sub(r"\s+", " ", text).strip())
+        return " ".join(parts)
+
+    def _require_verified(self, fm: FlowManager | None) -> None:
+        if fm is None or not fm.state.get("verified"):
+            raise FlowGateError("this node needs a verified caller")
+
+    async def _after_verification(
+        self,
+        fm: FlowManager,
+        result: dict[str, Any],
+        on_verified: Callable[[], NodeConfig | None],
+    ) -> tuple[Any, NodeConfig | None]:
+        """Shared by every verification tool: verified -> on, locked -> escalate, else retry."""
+        if result.get("verified") is True:
+            fm.state["verified"] = True  # the only place this is set
+            return _result(verified=True), on_verified()
+        locked = result.get("error") == "verification_locked" or (
+            result.get("verified") is False and result.get("attempts_remaining") == 0
+        )
+        if locked:
+            if self.d.escalation.triggers.verification_failed is False:
+                message = "Can't verify on this call."
+                return _result(verified=False, message=message), self.no_transfer()
+            return _result(verified=False), await self._escalate(fm, "verification_failed", None)
+        return result, None
+
+    def _fn(
+        self,
+        name: str,
+        description: str,
+        properties: dict[str, Any],
+        required: list[str],
+        handler: Callable[..., Awaitable[Any]],
+    ) -> FlowsFunctionSchema:
+        return FlowsFunctionSchema(
+            name=name,
+            description=description,
+            properties=properties,
+            required=required,
+            handler=handler,
+        )
+
+    def _gateway_fn(self, tool: str, handler: Callable[..., Awaitable[Any]]) -> FlowsFunctionSchema:
+        description, properties, required = llm_parameters(tool)
+        return self._fn(tool, description, properties, required, handler)
+
+    def _escalate_schema(self) -> FlowsFunctionSchema:
+        description, properties, required = llm_parameters("escalate_to_human")
+        return self._fn(
+            "escalate_to_human", description, properties, required, self._escalate_handler
+        )
+
+
+class CallFlow(BaseFlow):
+    """The built-in appointment-scheduling graph (used when a deployment has no `flow:`)."""
+
+    def initial_state(self, fm: FlowManager) -> None:
+        super().initial_state(fm)
+        fm.state.update(
+            request=None,
+            appointments={},  # appointment_id -> appointment, as the gateway listed them
+            offered={},  # slot_id -> slot, as the gateway offered them in this call
+            chosen_slot=None,
+            appointment_id=None,
+        )
+
+    def initial_node(self) -> NodeConfig:
+        return self.greet()
 
     def greet(self) -> NodeConfig:
         return self._node(
@@ -261,46 +440,6 @@ class CallFlow:
             ],
         )  # fmt: skip
 
-    def end(self) -> NodeConfig:
-        return {
-            "name": "end",
-            "task_messages": _task("The call is ending."),
-            "functions": [],
-            "pre_actions": [{"type": "end_conversation", "text": GOODBYE}],
-            "respond_immediately": False,
-        }
-
-    def transfer_node(self) -> NodeConfig:
-        """No tools and no inference while the phone provider moves the call (see _escalate)."""
-        return {
-            "name": "transfer",
-            "task_messages": _task("The caller is being transferred. Say nothing."),
-            "functions": [],
-            "respond_immediately": False,
-        }
-
-    def after_hours(self, emergency: bool) -> NodeConfig:
-        task = "The clinic is closed, so nobody can take the call right now. " + (
-            "This may be an emergency: tell the caller to hang up and call 911 now."
-            if emergency
-            else "Say when the clinic next opens and offer to keep helping, for example "
-            "with booking."
-        )
-        return self._node(
-            "after_hours",
-            task,
-            [self._fn("end_call", "The caller is done.", {}, [], self._end_call)],
-        )
-
-    def no_transfer(self) -> NodeConfig:
-        return self._node(
-            "no_transfer",
-            NO_TRANSFER,
-            [self._fn("end_call", "The caller is done.", {}, [], self._end_call)],
-        )
-
-    # -- handlers --------------------------------------------------------------------------
-
     async def _start_verification(self, _args: FlowArgs, fm: FlowManager) -> tuple[Any, NodeConfig]:
         if fm.state.get("verified"):
             return None, self.request(fm)
@@ -312,19 +451,7 @@ class CallFlow:
         if args.get("full_name"):
             self._heard.append(f"My name is {args['full_name']}.")  # a cue the redactor learns from
         result = await call_tool(self.client, "verify_caller", dict(args))
-        if result.get("verified") is True:
-            fm.state["verified"] = True  # the only place this is set
-            return _result(verified=True), self.request(fm)
-        locked = result.get("error") == "verification_locked" or (
-            result.get("verified") is False and result.get("attempts_remaining") == 0
-        )
-        if locked:
-            if self.d.escalation.triggers.verification_failed is False:
-                return _result(
-                    verified=False, message="Can't verify on this call."
-                ), self.no_transfer()
-            return _result(verified=False), await self._escalate(fm, "verification_failed", None)
-        return result, None
+        return await self._after_verification(fm, result, lambda: self.request(fm))
 
     async def _find_appointments(self, args: FlowArgs, fm: FlowManager) -> tuple[Any, None]:
         result = await call_tool(self.client, "find_patient_appointments", dict(args))
@@ -347,6 +474,7 @@ class CallFlow:
                 ), None
             fm.state["appointment_id"] = appointment_id
         fm.state["request"] = action
+        fm.state["request_label"] = f"{action} an appointment"
         if action == "cancel":
             return None, self.confirm(fm)
         return None, self.offer_slots(fm)
@@ -403,103 +531,72 @@ class CallFlow:
         return None, self.offer_slots(fm)
 
     async def _change_request(self, _args: FlowArgs, fm: FlowManager) -> tuple[Any, NodeConfig]:
-        fm.state.update(request=None, chosen_slot=None, appointment_id=None)
+        fm.state.update(request=None, request_label=None, chosen_slot=None, appointment_id=None)
         return None, self.request(fm)
 
-    async def _end_call(self, _args: FlowArgs, _fm: FlowManager) -> tuple[Any, NodeConfig]:
-        return None, self.end()
 
-    async def _escalate_handler(
-        self, args: FlowArgs, fm: FlowManager
-    ) -> tuple[Any, NodeConfig | None]:
-        if fm.state.get("escalated"):
-            return _result(status="already transferring"), None
-        reason = str(args.get("reason")) if args.get("reason") in REASONS else "other"
-        summary = args.get("summary")
-        return None, await self._escalate(fm, reason, str(summary) if summary else None)
+class ConfigFlow(BaseFlow):
+    """The graph a deployment describes in `flow:` (D26). Nothing here knows any customer."""
 
-    async def _escalate(self, fm: FlowManager, reason: str, summary: str | None) -> NodeConfig:
-        """Where escalation goes: a warm transfer, the after-hours path, or no transfer at all."""
-        fm.state["escalated"] = True
-        body: dict[str, Any] = {"reason": reason}
-        if summary:
-            body["summary"] = summary[:300]
-        handoff = await call_tool(self.client, "escalate_to_human", body)  # audited at the gateway
-        if "handoff_message" in handoff:
-            fm.state["handoff_message"] = handoff["handoff_message"]
-        if not is_open(self.d.business_hours, self._now()):
-            return self.after_hours(emergency=reason == "emergency")
-        if not (self.warm_transfer or self.transfer):
-            return self.no_transfer()
-        # Started here, not as a node action: Flows waits for a node's function actions to cross
-        # the pipeline, and moving the call ends the pipeline. The transfer node stops Ava talking.
-        self._spawn(self._run_transfer(fm, self.briefing(fm, reason, summary)))
-        return self.transfer_node()
+    def initial_node(self) -> NodeConfig:
+        assert self.d.flow is not None
+        return self.node(self.d.flow.start, None)
 
-    async def _run_transfer(self, fm: FlowManager, briefing: str) -> None:
-        line = fm.state["handoff_message"]
-        try:
-            if self.warm_transfer:
-                await self.warm_transfer(briefing)
-            elif self.transfer:
-                await self.transfer(line)
-        except Exception as e:
-            logger.error("transfer failed", error=type(e).__name__)
-            fm.state["escalated"] = False
-            await fm.set_node_from_config(self.no_transfer())
+    def node(self, name: str, fm: FlowManager | None) -> NodeConfig:
+        assert self.d.flow is not None
+        spec = self.d.flow.nodes[name]
+        if spec.requires_verified:
+            self._require_verified(fm)
+        if spec.end_call:
+            node = self.end()
+            node["name"] = name
+            return node
+        functions = [self._tool(name, tool) for tool in spec.tools or []]
+        functions += [self._choice(c) for c in spec.choices or []]
+        extra: dict[str, Any] = {}
+        if spec.speak_greeting:
+            extra = {
+                "pre_actions": [{"type": "tts_say", "text": self.d.agent.greeting}],
+                "respond_immediately": False,
+            }
+        return self._node(name, spec.task, functions, **extra)
 
-    # -- helpers ---------------------------------------------------------------------------
+    def _tool(self, node_name: str, tool: str) -> FlowsFunctionSchema:
+        assert self.d.flow is not None
+        spec = self.d.flow.nodes[node_name]
+        verifies = bool(catalog()[tool].get("verifies"))
 
-    def briefing(self, fm: FlowManager, reason: str, summary: str | None) -> str:
-        """What the front desk hears before taking the call: from state, redacted where possible.
+        async def handle(args: FlowArgs, fm: FlowManager) -> tuple[Any, NodeConfig | None]:
+            result = await call_tool(self.client, tool, dict(args))
+            if verifies:
+                target = spec.on_verified
+                return await self._after_verification(
+                    fm, result, lambda: self.node(target, fm) if target else None
+                )
+            if "error" in result:
+                return result, None  # stay: the LLM explains, retries or offers a transfer
+            target = (spec.next or {}).get(tool)
+            return result, self.node(target, fm) if target else None
 
-        Built from what the code knows (verified or not, what they asked for) plus the LLM's
-        one-line summary with names, dates of birth and numbers removed; staff ask the caller.
-        Names are learned from the whole call (what the caller said, the name they verified
-        with), so the summary loses them even without a cue. A name never said with a cue and
-        never verified can still get through (D18); the tool tells the LLM to leave names out.
-        """
-        parts = [
-            f"Hi, this is {self.d.agent.persona_name}, the virtual assistant.",
-            f"I have a caller who {REASONS.get(reason, REASONS['other'])}.",
-            "They have been verified." if fm.state.get("verified") else "They are not verified.",
-        ]
-        if fm.state.get("request"):
-            parts.append(f"They want to {fm.state['request']} an appointment.")
-        if summary:
-            redacted = redactor_for(self.d).redact_call([*self._heard, summary[:300]])
-            text = redacted[-1][0]
-            for placeholder in PLACEHOLDERS.values():
-                text = text.replace(placeholder, SPOKEN_PLACEHOLDERS.get(placeholder, "a detail"))
-            parts.append(re.sub(r"\s+", " ", text).strip())
-        return " ".join(parts)
+        return self._gateway_fn(tool, handle)
 
-    def _require_verified(self, fm: FlowManager) -> None:
-        if not fm.state.get("verified"):
-            raise FlowGateError("booking nodes need a verified caller")
+    def _choice(self, choice: Any) -> FlowsFunctionSchema:
+        async def handle(_args: FlowArgs, fm: FlowManager) -> tuple[Any, NodeConfig]:
+            if choice.label:
+                fm.state["request_label"] = choice.label
+            return None, self.node(choice.to, fm)
 
-    def _fn(
-        self,
-        name: str,
-        description: str,
-        properties: dict[str, Any],
-        required: list[str],
-        handler: Callable[..., Awaitable[Any]],
-    ) -> FlowsFunctionSchema:
-        return FlowsFunctionSchema(
-            name=name,
-            description=description,
-            properties=properties,
-            required=required,
-            handler=handler,
-        )
+        return self._fn(choice.name, choice.description, {}, [], handle)
 
-    def _gateway_fn(self, tool: str, handler: Callable[..., Awaitable[Any]]) -> FlowsFunctionSchema:
-        description, properties, required = llm_parameters(tool)
-        return self._fn(tool, description, properties, required, handler)
 
-    def _escalate_schema(self) -> FlowsFunctionSchema:
-        description, properties, required = llm_parameters("escalate_to_human")
-        return self._fn(
-            "escalate_to_human", description, properties, required, self._escalate_handler
-        )
+def flow_for(
+    d: Deployment,
+    client: GatewayClient,
+    *,
+    transfer: Transfer | None = None,
+    warm_transfer: WarmTransfer | None = None,
+    now: Callable[[], datetime] | None = None,
+) -> BaseFlow:
+    """The deployment's own graph if it has one, else the built-in scheduling graph."""
+    cls: type[BaseFlow] = ConfigFlow if d.flow is not None else CallFlow
+    return cls(d, client, transfer=transfer, warm_transfer=warm_transfer, now=now)

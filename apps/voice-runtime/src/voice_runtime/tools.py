@@ -14,7 +14,7 @@ from pydantic import ValidationError
 from voice_runtime.gateway import GatewayClient, GatewayUnavailable, ToolError, catalog, contract
 
 UNAVAILABLE = (
-    "The clinic's booking system isn't responding. Apologize, don't promise anything was "
+    "The system behind this isn't responding. Apologize, don't promise anything was "
     "changed, and offer to transfer the caller to the front desk."
 )
 # Keys the LLM never sees: set by code.

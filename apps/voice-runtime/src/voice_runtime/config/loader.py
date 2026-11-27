@@ -135,6 +135,8 @@ def _flow_problems(d: Deployment) -> list[str]:
     nodes = flow.nodes
     if flow.start not in nodes:
         problems.append(f"flow.start: no node named {flow.start!r}")
+    elif nodes[flow.start].requires_verified:
+        problems.append("flow.start: the first node can't require a verified caller")
     for name, node in nodes.items():
         where = f"flow.nodes.{name}"
         tools = node.tools or []

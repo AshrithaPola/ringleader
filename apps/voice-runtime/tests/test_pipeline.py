@@ -110,7 +110,7 @@ def test_prompt_answers_hours_and_open_now(clinic: Deployment) -> None:
     prompt = system_prompt(clinic, NOW)
     assert "Wednesday: 8:00 AM to 7:00 PM" in prompt
     assert "Sunday: closed" in prompt
-    assert "Friday, October 30th, 2026, 7:45 PM clinic time (America/New_York)" in prompt
+    assert "Friday, October 30th, 2026, 7:45 PM local time (America/New_York)" in prompt
     assert "closed right now" in prompt
 
 
