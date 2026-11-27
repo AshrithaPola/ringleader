@@ -60,8 +60,8 @@ review, next steps that need API keys).
   against real Postgres. Decision D25.
 - Tests: warm 25 (3 against real Postgres), gateway 63.
 
-### Item 2: IT helpdesk deployment (second customer)
-- Branch `it-helpdesk`, PR #4 (see below for status).
+### Item 2: IT helpdesk deployment (second customer): merged
+- Branch `it-helpdesk`, PR https://github.com/AshrithaPola/ringleader/pull/4: merged after green CI.
 - deployments/it-helpdesk-demo (Brightline Freight IT Service Desk, fictional) with its own
   conversation graph in YAML; gateway tools verify_employee, create_ticket, get_ticket_status,
   request_password_reset (migration 5); one gateway serves both customers with a token each;
