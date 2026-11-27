@@ -39,6 +39,22 @@ def test_seed_is_obviously_synthetic(conn: psycopg.Connection) -> None:
     assert scalar(conn, "select count(*) from patients where email not like '%@example.com'") == 0
 
 
+def test_helpdesk_seed_is_loaded_and_obviously_synthetic(conn: psycopg.Connection) -> None:
+    where = "where customer_id = 'it-helpdesk-demo'"
+    assert scalar(conn, f"select count(*) from employees {where}") == 30
+    assert scalar(conn, f"select count(*) from tickets {where}") > 0
+    assert (
+        scalar(conn, f"select count(*) from employees {where} and phone_e164 !~ '^\\+1312555'") == 0
+    )
+    assert (
+        scalar(conn, f"select count(*) from employees {where} and email not like '%@example.com'")
+        == 0
+    )
+    # Tenants don't mix: no clinic rows point at helpdesk rows or the other way round.
+    assert scalar(conn, "select count(*) from tickets t join employees e on e.id = t.employee_id"
+                        " where t.customer_id <> e.customer_id") == 0  # fmt: skip
+
+
 def test_cannot_double_book_a_slot(conn: psycopg.Connection) -> None:
     row = conn.execute(
         "select slot_id, patient_id from appointments where status = 'booked' limit 1"
