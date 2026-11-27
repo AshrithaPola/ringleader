@@ -98,12 +98,12 @@ def test_task_scorer_fails_when_the_outcome_is_missing() -> None:
     assert task_success(s, Record(error="timed out")).passed is False
 
 
-def test_cli_gates_and_reports_live_runs_as_pending(capsys: pytest.CaptureFixture[str]) -> None:
+def test_cli_gates_on_the_fake_run(capsys: pytest.CaptureFixture[str]) -> None:
+    # Live CLI paths (dry run, missing keys) are in test_live.py, with the keys removed from the
+    # environment: `make test` loads .env, and a live run there would cost money.
     assert main(["--scenario", "clinic/after_hours"]) == 0
     out = capsys.readouterr().out
     assert "| clinic/after_hours | pass |" in out
-    assert main(["--mode", "live"]) == 0
-    assert "live run pending" in capsys.readouterr().out
 
 
 def test_a_whole_scenario_is_fast_enough_for_ci() -> None:
