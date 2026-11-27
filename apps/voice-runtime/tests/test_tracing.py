@@ -97,7 +97,7 @@ def test_a_call_is_one_trace_with_pipecat_flow_and_tool_spans(
     nodes = sorted((s for n, ss in named.items() if n.startswith("flow.node ") for s in ss),
                    key=lambda s: s.start_time or 0)  # fmt: skip
     assert [s.attributes["flow.node"] for s in nodes] == [
-        "greet", "verify", "request", "offer_slots", "confirm", "wrap_up", "end",
+        "greet", "verify", "request", "offer_slots", "confirm_booking", "wrap_up", "end",
     ]  # fmt: skip
     assert all(s.parent and s.parent.span_id == call.context.span_id for s in nodes)
     # One span per tool call, in the same trace, with outcome but no arguments.

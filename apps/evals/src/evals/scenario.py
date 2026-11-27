@@ -14,7 +14,7 @@
       - turn: I have chest pain     # a finished turn, as the turn detector reports it
     agent:                          # what the scripted fake LLM does, per node
       greet: [{call: start_verification}]
-      offer_slots: [{call: choose_slot, args: {slot_id: $offered.0}}]
+      offer_slots: [{call: choose_slot, args: {slot_id: $slots.0}}]    # $<flow.offers list>.N
     expect:
       outcome: {tool_ok: book_appointment}   # or {node: after_hours} or {transfer: warm}
       escalation: none                       # or {reason: emergency}
