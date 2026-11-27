@@ -1,0 +1,150 @@
+"""The voice runtime's web server.
+
+    python -m voice_runtime.server              # phone calls through Twilio
+    python -m voice_runtime.server --browser    # talk from your browser, no Twilio
+
+Both serve /healthz and /metrics. Real environment variables win over .env.
+DEPLOYMENT picks the deployment.yaml (default: the clinic demo).
+"""
+
+import argparse
+import os
+import sys
+import uuid
+from collections.abc import AsyncIterator, Mapping
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
+
+import uvicorn
+from dotenv import load_dotenv
+from fastapi import FastAPI, Response
+from pipecat.transports.base_transport import BaseTransport
+from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
+from twilio.http.async_http_client import AsyncTwilioHttpClient
+from twilio.rest import Client
+
+from voice_runtime.browser import add_browser_routes
+from voice_runtime.config import Deployment, load_deployment
+from voice_runtime.observability import configure_logging
+from voice_runtime.phone import (
+    SAMPLE_RATE,
+    SettingsError,
+    TwilioSettings,
+    transfer_for,
+    twilio_router,
+)
+from voice_runtime.pipeline import ServicesFactory, build_services
+from voice_runtime.session import FallbackClip, run_call
+
+DEFAULT_DEPLOYMENT = "deployments/clinic-demo/deployment.yaml"
+DEFAULT_PORT = 8000  # infra/prometheus/prometheus.yml scrapes this port
+PROVIDER_KEYS = ("DEEPGRAM_API_KEY", "ANTHROPIC_API_KEY")
+
+
+def require_provider_keys(env: Mapping[str, str]) -> None:
+    missing = [k for k in PROVIDER_KEYS if not env.get(k, "").strip()]
+    if missing:
+        raise SettingsError(f"missing settings: {', '.join(missing)}")
+
+
+def create_app(
+    deployment: Deployment,
+    env: Mapping[str, str],
+    *,
+    twilio: TwilioSettings | None = None,
+    browser: bool = False,
+    twilio_client: Any = None,
+    services: ServicesFactory = build_services,
+    clip: FallbackClip | None = None,
+) -> FastAPI:
+    """twilio: serve phone calls. browser: serve the local WebRTC client."""
+    clip = clip or FallbackClip(deployment, env)
+    client = twilio_client
+    webrtc = None
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        nonlocal client
+        http = None
+        if twilio and client is None:
+            http = AsyncTwilioHttpClient(timeout=5)  # needs a running event loop
+            client = Client(twilio.account_sid, twilio.auth_token, http_client=http)
+        clip.get()  # start rendering, so the first caller has the clip too
+        yield
+        if webrtc:
+            await webrtc.close()
+        if http:
+            await http.close()
+
+    app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+
+    @app.get("/healthz")
+    async def healthz() -> dict[str, str]:
+        return {"status": "ok", "deployment": deployment.customer.id}
+
+    @app.get("/metrics")
+    async def metrics() -> Response:
+        return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
+
+    if twilio:
+        settings = twilio
+
+        async def on_stream(transport: BaseTransport, call_sid: str) -> None:
+            await run_call(
+                transport,
+                deployment,
+                env,
+                call_id=str(uuid.uuid4()),
+                channel="phone",
+                fallback_audio=clip.get(),
+                transfer=transfer_for(client, settings, deployment, call_sid),
+                sample_rate=SAMPLE_RATE,
+                services=services,
+            )
+
+        app.include_router(twilio_router(deployment, settings, on_stream))
+
+    if browser:
+
+        async def on_session(transport: BaseTransport) -> None:
+            await run_call(
+                transport,
+                deployment,
+                env,
+                call_id=str(uuid.uuid4()),
+                channel="webrtc",
+                fallback_audio=clip.get(),
+                services=services,
+            )
+
+        webrtc = add_browser_routes(app, on_session)
+
+    return app
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description="Ring Leader voice runtime")
+    parser.add_argument("--browser", action="store_true", help="local WebRTC client, no Twilio")
+    args = parser.parse_args(argv)
+
+    load_dotenv(Path(".env"), override=False)  # never over a variable that is already set
+    env = os.environ
+    try:
+        require_provider_keys(env)
+        twilio = None if args.browser else TwilioSettings.from_env(env)
+    except SettingsError as e:
+        sys.exit(f"voice-runtime: {e}. Set them in the environment or .env (see README).")
+    deployment = load_deployment(Path(env.get("DEPLOYMENT", DEFAULT_DEPLOYMENT)))
+    configure_logging(env.get("LOG_LEVEL", "INFO"))
+    app = create_app(deployment, env, twilio=twilio, browser=args.browser)
+    # The browser routes have no authentication, so they never listen beyond this machine.
+    host = "127.0.0.1" if args.browser else env.get("HOST", "127.0.0.1")
+    port = int(env.get("PORT", DEFAULT_PORT))
+    if args.browser:
+        print(f"Open http://localhost:{port}/client", file=sys.stderr)
+    uvicorn.run(app, host=host, port=port, access_log=False, log_level="warning")
+
+
+if __name__ == "__main__":
+    main()

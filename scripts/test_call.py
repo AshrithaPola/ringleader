@@ -176,7 +176,7 @@ async def call(url: str, lines: list[str]) -> list[float]:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--url", default="http://localhost:7860")
+    parser.add_argument("--url", default="http://localhost:8000")
     parser.add_argument("--calls", type=int, default=1, help="calls to make, one after another")
     parser.add_argument("lines", nargs="*", default=DEFAULT_LINES)
     args = parser.parse_args()

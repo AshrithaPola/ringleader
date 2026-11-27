@@ -252,7 +252,7 @@ class PiiRedaction(BaseModel):
     ]
     strategy: Literal["mask", "hash", "remove"]
     """
-    mask: [PHONE_NUMBER]; hash: salted hash so joins still work; remove: drop the span.
+    mask: typed placeholder such as [NAME], [DOB], [PHONE]; hash: salted hash so joins still work (not supported by the voice runtime yet); remove: drop the span.
     """
 
 

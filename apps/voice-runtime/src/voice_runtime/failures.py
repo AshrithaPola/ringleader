@@ -6,17 +6,20 @@
   dropped connection): one retry, with the filler. A later failure (a timeout) leaves no budget.
 - STT stall or transient error: Ava asks the caller to repeat and Flux reconnects, once.
   STT counts as recovered when a transcript arrives.
-- Anything else, or the retry failing: apologize, give the escalation message, end the call.
+- Anything else, or the retry failing: escalate. On a phone call that transfers the live call to
+  escalation.handoff_number with a spoken handoff line (see phone.py). Without a transfer (browser
+  call, trigger off, or the transfer failing): apologize, ask to call back, end the call.
 - STT stall: no message from Flux for the timeout while the caller is mid-turn (Flux updates every
   ~0.24 s while transcribing), or for 3x the timeout between turns (healthy idle gaps reach ~4 s).
 - TTS stall: text handed to synthesis and no audio back within the timeout.
-- TTS failure or stall: TTS can't speak the apology, so a clip rendered at startup is played
-  straight into the output transport (a stalled TTS can hold up frames queued behind it).
+- TTS failure or stall: a transfer still works (the phone provider speaks the line). Otherwise
+  TTS can't speak the apology, so a clip rendered at startup is played straight into the output
+  transport (a stalled TTS can hold up frames queued behind it).
 """
 
 import asyncio
 import time
-from collections.abc import Callable, Coroutine
+from collections.abc import Awaitable, Callable, Coroutine
 from typing import Any, Protocol
 
 import aiohttp
@@ -52,6 +55,11 @@ _CHUNK = FALLBACK_SAMPLE_RATE * 2 // 50  # 20 ms of 16-bit mono
 WATCH_INTERVAL_S = 0.25
 STT_IDLE_FACTOR = 3  # measured: Flux goes quiet for up to ~4.1 s between turns on healthy calls
 FILLER_AFTER = 0.375  # of the budget: Haiku's first token is ~0.6 s p50, ~1 s p95 here
+TRANSFER_TIMEOUT_S = 5.0
+TRANSFER_DRAIN_S = 5.0  # the provider closes our stream itself; this is the backstop
+
+# Hands the live call to a person, speaking the given line first. Raises if it couldn't.
+Transfer = Callable[[str], Awaitable[None]]
 
 
 class WatchedSTT(Protocol):
@@ -60,11 +68,13 @@ class WatchedSTT(Protocol):
     async def reconnect(self) -> bool: ...
 
 
-def fallback_message(d: Deployment) -> str:
-    # triggers.provider_failure=false means "don't promise a transfer", not "say nothing".
-    if d.escalation.triggers.provider_failure is False:
-        return f"{APOLOGY} {CALL_BACK}"
+def handoff_line(d: Deployment) -> str:
     return f"{APOLOGY} {d.escalation.handoff_message}"
+
+
+def fallback_message(d: Deployment) -> str:
+    """Said when the call can't be handed over, so it must not promise a person."""
+    return f"{APOLOGY} {CALL_BACK}"
 
 
 async def render_fallback_audio(d: Deployment, api_key: str, timeout_s: float) -> bytes | None:
@@ -100,12 +110,15 @@ class ProviderFailureHandler(BaseObserver):
         llm: FrameProcessor,
         tts: FrameProcessor,
         output: FrameProcessor,
+        transfer: Transfer | None = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         super().__init__()
         self._worker, self._deployment = worker, deployment
         self._stt, self._llm, self._tts, self._output = stt, llm, tts, output
         self._clock = clock
+        self._transfer = transfer
+        self._handoff: asyncio.Task[None] | None = None
         self.timeout_s = deployment.latency_budget.provider_timeout_ms / 1000
         self.fallback_audio: bytes | None = None
         self.escalated = False
@@ -231,9 +244,26 @@ class ProviderFailureHandler(BaseObserver):
             return
         self.escalated = True
         logger.error("provider failure; escalating", source=failed.name.split("#")[0], error=error)
-        # shortcut: phone calls hang up here too; step 7 transfers to escalation.handoff_number.
+        # Its own task, outside stop(): the caller's stream closing mid-transfer (which is what
+        # a successful transfer does) must not cancel the request.
+        self._handoff = asyncio.create_task(self._hand_off(failed))
+
+    async def _hand_off(self, failed: FrameProcessor) -> None:
+        # triggers.provider_failure=false means "don't transfer", not "say nothing".
+        wanted = self._deployment.escalation.triggers.provider_failure is not False
+        if self._transfer and wanted:
+            try:
+                line = handoff_line(self._deployment)
+                await asyncio.wait_for(self._transfer(line), TRANSFER_TIMEOUT_S)
+            except Exception as e:
+                logger.error("transfer failed", error=repr(e))
+            else:
+                logger.info("call transferred")
+                await asyncio.sleep(TRANSFER_DRAIN_S)
+                await self._worker.cancel()
+                return
         if failed is self._tts:
-            self._spawn(self._play_clip_and_hang_up())
+            await self._play_clip_and_hang_up()
         else:
             # EndFrame drains the queue first, so the message plays out before the call ends.
             await self._worker.queue_frames(
