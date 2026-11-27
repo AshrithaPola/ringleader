@@ -22,6 +22,7 @@ from pipecat.processors.aggregators.llm_response_universal import (
     LLMContextAggregatorPair,
     LLMUserAggregatorParams,
 )
+from pipecat.processors.frame_processor import FrameProcessor
 from pipecat.services.anthropic.llm import AnthropicLLMService, AnthropicThinkingConfig
 from pipecat.services.deepgram.flux.stt import DeepgramFluxSTTService
 from pipecat.services.deepgram.tts import DeepgramTTSService
@@ -31,7 +32,7 @@ from pipecat.turns.user_stop import EagerUserTurnStopStrategy, ExternalUserTurnS
 from pipecat.turns.user_turn_strategies import UserTurnStrategies
 
 from voice_runtime.config import Deployment
-from voice_runtime.failures import ProviderFailureHandler
+from voice_runtime.failures import ProviderFailureHandler, Transfer
 from voice_runtime.hours import describe_hours, describe_now
 from voice_runtime.observability import TurnLatencyObserver
 from voice_runtime.tools import tools_for
@@ -219,6 +220,11 @@ def build_services(
     return stt, llm, tts
 
 
+ServicesFactory = Callable[
+    [Deployment, Mapping[str, str]], tuple[FrameProcessor, FrameProcessor, FrameProcessor]
+]
+
+
 def user_turn_params(d: Deployment) -> LLMUserAggregatorParams:
     return LLMUserAggregatorParams(
         user_turn_strategies=UserTurnStrategies(
@@ -246,8 +252,13 @@ def build_worker(
     env: Mapping[str, str],
     transcript: Transcript | None = None,
     fallback_audio: bytes | None = None,
+    *,
+    transfer: Transfer | None = None,
+    sample_rate: int | None = None,
+    services: ServicesFactory = build_services,
 ) -> PipelineWorker:
-    stt, llm, tts = build_services(d, env)
+    """sample_rate: set for a phone line (8 kHz). services: replaced by fakes in tests."""
+    stt, llm, tts = services(d, env)
     tools = tools_for(d)
     context = LLMContext(tools=ToolsSchema(standard_tools=tools)) if tools else LLMContext()
     aggregators = LLMContextAggregatorPair(context, user_params=user_turn_params(d))
@@ -267,18 +278,25 @@ def build_worker(
     )
     worker = PipelineWorker(
         pipeline,
-        params=PipelineParams(enable_metrics=True),
+        params=PipelineParams(enable_metrics=True)
+        if sample_rate is None
+        else PipelineParams(
+            enable_metrics=True,
+            audio_in_sample_rate=sample_rate,
+            audio_out_sample_rate=sample_rate,
+        ),
         observers=[TurnLatencyObserver(d.customer.id)],
     )
 
     failures = ProviderFailureHandler(
-        worker, d, stt=stt, llm=llm, tts=tts, output=transport.output()
+        worker, d, stt=stt, llm=llm, tts=tts, output=transport.output(), transfer=transfer
     )
     failures.fallback_audio = fallback_audio
     worker.add_observer(failures)
     worker.add_event_handler("on_pipeline_error", failures.on_pipeline_error)
     llm.add_event_handler("on_completion_timeout", failures.on_llm_timeout)
-    tts.on_text_sent = failures.tts_text_sent
+    if isinstance(tts, WatchedDeepgramTTS):
+        tts.on_text_sent = failures.tts_text_sent
 
     async def greet(_transport: BaseTransport, _client: object) -> None:
         failures.start()

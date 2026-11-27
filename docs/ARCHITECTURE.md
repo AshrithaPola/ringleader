@@ -38,7 +38,7 @@ flowchart LR
 | Component | Phase | Role |
 |---|---|---|
 | `packages/deployment-schema` | 0 | JSON Schema for `deployment.yaml`; source for Python and TS types |
-| `apps/voice-runtime` | 0–1 | Loads a deployment, runs the Pipecat pipeline per call, emits metrics, writes transcripts |
+| `apps/voice-runtime` | 0–1 | Web server for Twilio webhooks and media streams; runs the Pipecat pipeline per call, transfers to a person, emits metrics, writes redacted transcripts |
 | `infra/` | 0 | Postgres, Prometheus, Grafana via Docker Compose |
 | `apps/tool-gateway` | 2 | Typed, authenticated, audited tools over Postgres |
 | evals | 3 | Simulated callers; latency, task success, escalation precision/recall |
@@ -71,12 +71,12 @@ and how each hop is protected. (Designed with HIPAA in mind; not a compliance cl
 
 | Where | PHI present | Protection |
 |---|---|---|
-| Phone audio (Twilio) | Voice, spoken name/DOB | Twilio BAA required; TLS media streams; recording disabled by default |
+| Phone audio (Twilio) | Voice, spoken name/DOB | Twilio BAA required; TLS media streams; recording disabled by default; webhooks signature-checked, streams token-checked (D19) |
 | STT / LLM / TTS providers | Transcribed speech, prompts | Only use providers under a BAA with zero data retention; TLS; nothing stored provider-side |
 | voice-runtime memory | Conversation context | Per-call only, never cached across calls; logs carry `call_id`/`turn_id`, **not transcript text** |
 | `patients`, `appointments.reason` | Identity, visit reason | Postgres encryption at rest + TLS in prod; access only through the tool gateway's scoped service token |
 | Tool gateway audit log | Who did what to which record | Record IDs, not values; append-only |
-| Transcripts table (Phase 1) | Full conversation | Stored pre-redaction for the retention window only; redaction hook runs before any export |
+| Transcripts table (Phase 1) | Redacted conversation | Rule-based redaction before insert (D18); names said without a cue can slip through, so treat the table as PHI |
 | Snowflake (Phase 4) | **None** | Only redacted transcripts (per `pii_redaction`) and outcome labels |
 | Metrics / Grafana | **None** | Labels are `customer_id`, provider, outcome; never caller data |
 

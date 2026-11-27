@@ -209,9 +209,13 @@ All in `apps/voice-runtime/src/voice_runtime/failures.py`. Budget = `latency_bud
 | STT fails again | Escalates. |
 | TTS error, or TTS stall: text handed to synthesis and no audio within the budget | Plays the pre-rendered apology straight into the output transport, then hangs up. No retry: TTS itself would have to say the filler. |
 
-- **Escalate** = "I'm sorry, I'm having trouble on my end." + `escalation.handoff_message`, then
-  the call ends (`EndFrame` drains the speech first). With `triggers.provider_failure: false`:
-  "Please call back in a few minutes." instead of promising a transfer.
+- **Escalate** on a phone call = transfer (D19): Twilio says "I'm sorry, I'm having trouble on
+  my end." + `escalation.handoff_message` and dials `escalation.handoff_number`. Twilio speaks
+  the line, so this works when our TTS is the thing that failed. No transfer is possible on a
+  browser call, with `triggers.provider_failure: false`, or when the transfer request fails or
+  takes over 5 s; then Ava says the apology + "Please call back in a few minutes." (never a
+  promise of a person) and the call ends (`EndFrame` drains the speech first; with TTS down,
+  the pre-rendered clip of that same line plays).
 - **Why each LLM attempt gets the whole budget.** The first version split it (2 s + 2 s).
   Haiku's first token from here is ~0.6 s p50 but has a tail near 2 s, and when one request is
   slow its immediate retry usually is too: 2 s attempts escalated about 1 test call in 7, while
@@ -225,18 +229,18 @@ All in `apps/voice-runtime/src/voice_runtime/failures.py`. Budget = `latency_bud
   while `effort` is unset; with effort set, Haiku 5.5 thought by default, used all 200 output
   tokens on it and ended the reply at `max_tokens` with no text: silence with no error. Found in
   the D17 quality probe; a test checks the outgoing request at every effort.
-- **TTS outage:** TTS can't speak its own apology, so the message is pre-rendered once per
-  process (Deepgram REST, ~2 s, at startup and off the call path) and played as raw audio. A
+- **TTS outage without a transfer:** TTS can't speak its own apology, so the message is
+  pre-rendered once per process (Deepgram REST, ~2 s, at startup and off the call path) and played as raw audio. A
   call that starts before the clip exists only loses the apology if TTS itself then fails.
-- **Not yet:** the transfer itself (Twilio, step 7), so for now the call ends after "please
-  stay on the line".
+- **Transfer:** built in step 7 (D19), tested only against a mocked Twilio client so far.
 - **Verified live:** a nonexistent model (404, unusable) became the apology ~0.9 s after the
   question; a real Anthropic timeout got "One moment." and a successful retry; real Flux stalls
   got the repeat request, and a second one escalated; a Deepgram TTS context that returned no
   audio played the pre-rendered clip.
 - **Dev gotcha found on the way:** Pipecat's dev runner calls `load_dotenv(override=True)` on
-  import, so `.env` values silently override real environment variables. Our own server
-  (step 7) won't use the runner.
+  import, so `.env` values silently override real environment variables. Fixed in step 7: our
+  own server loads `.env` with `override=False` and never imports the runner (a test checks
+  both).
 
 ## D17. Latency experiments: clause-first TTS + early end-of-turn; effort left at default
 
@@ -284,3 +288,89 @@ decision came back (logged per turn since these experiments).
 - **Method caveats:** synthesized caller speech (clean, evenly paced) is easier for end-of-turn
   detection than real callers; one home connection, at night; the network varied between runs,
   so compare the stage columns (LLM, TTS) more than caller-side between rows.
+
+## D18. Transcript redaction: local rules tuned for speech, whole call at once
+
+All in `apps/voice-runtime/src/voice_runtime/redaction.py`; tests in `test_redaction.py`.
+
+- **Decision:** Before a transcript is inserted, every turn goes through a rule-based redactor
+  that replaces names, dates of birth, phone numbers, emails, addresses and record/member IDs
+  with typed placeholders (`[NAME]`, `[DOB]`, `[PHONE]`, `[EMAIL]`, `[ADDRESS]`, `[MRN]`,
+  `[INSURANCE_ID]`; `[SSN]`, `[CARD]` when the deployment lists them). `redacted = true` now
+  means "redaction ran", so `where redacted = false` still finds raw rows.
+- **Alternatives:** Microsoft Presidio or a spaCy/transformer NER model; a cloud DLP API
+  (Google DLP, AWS Comprehend Medical).
+- **Why:** NER models are trained on written text and miss what speech-to-text produces:
+  "March fifth nineteen ninety", "two oh two five five five...", "A-S-H-R-I-T-H-A". A cloud API
+  sends the PHI to one more processor, which is the opposite of the point. Rules are
+  deterministic, auditable, run in about a millisecond per call, and every failure becomes a
+  test case. Presidio is worth revisiting as an extra pass for names, which rules handle worst.
+- **Whole call at once:** names are learned from cues ("my name is", "it's under", Mr./Mrs./
+  Dr.) and from spellings, then removed from every turn. This catches the agent's read-back
+  ("I have Ashritha Pola, is that right?") and the STT's misspelling of the same name.
+- **Context:** a date with a year that has passed is a DOB; a date without one only counts near
+  "born/birth/birthday/DOB", including the previous turn when the answer starts the turn
+  ("And your date of birth?" / "March fifth"). So "Tuesday, December 1st at 2:30" is kept:
+  it's what the call is about. Number runs get their label from the nearest cue ("MRN", "member
+  ID"); otherwise 7+ digits, or 4+ after a phone cue, are a phone number.
+- **Kept on purpose:** the business's own name, persona, staff (`providers.stt.keywords`),
+  capitalized words and facts in its FAQ, and the front desk number, so "We're at 410 Maple
+  Grove Avenue" and "Dr. Okafor" survive.
+- **Known limits** (each has or should get a test):
+  - A name said with no cue, never spelled and never repeated after a cue ("Ashritha here,
+    quick question") is **missed**. Names are the weakest category.
+  - Weak cues ("this is", "I'm", "thanks,") need capitalization; in an all-lowercase transcript
+    only strong cues and spellings find names.
+  - Labels are best guesses: an SSN or card number in a deployment that doesn't list those
+    entities is removed as `[PHONE]`; a past appointment date with a year becomes `[DOB]`.
+  - Over-redaction happens: three single letters in a row ("U S A") become `[NAME]`, and a
+    letters-and-digits token ("AB12345") becomes `[MRN]`.
+  - Not covered: dates spoken as bare digits ("oh three oh five ninety"), street addresses
+    without a number or street type ("I'm on Maple"), city or state alone, ages, and free-text
+    medical details (symptoms, medications), which are PHI but not identifiers.
+  - English only.
+  - `hash` strategy: refused at config load until it exists (needs a managed salt).
+- **What this is not:** a HIPAA de-identification claim. Safe Harbor also covers all dates
+  tied to a person (appointments included), geographic units smaller than a state, and more.
+  Raw text still exists in process memory during the call (D15) and in the providers' hands.
+
+## D19. Phone path: own FastAPI server, signed webhooks, stream token, transfer by TwiML update
+
+All in `apps/voice-runtime/src/voice_runtime/{server,phone,session,browser}.py`.
+
+- **Own server, not Pipecat's dev runner:** the runner overrides real env vars with `.env`
+  (D16), serves every transport at once, and has no request signing. `server.py` serves
+  `/twilio/voice`, `/twilio/stream`, `/twilio/dial-result`, `/healthz` and `/metrics`;
+  `--browser` (`make talk`) adds the local WebRTC client, bound to 127.0.0.1 because its
+  routes have no authentication.
+- **Webhook signatures** (`X-Twilio-Signature`) are checked with Twilio's `RequestValidator`
+  over `PUBLIC_BASE_URL` + path + query, never the `Host` or `X-Forwarded-*` headers: behind
+  ngrok the request we see is for localhost, and trusting forwarded headers would let a caller
+  pick the URL being verified.
+- **Stream token:** Twilio's `<Stream>` URL can't carry a query string, and Twilio's docs don't
+  say clearly how to verify a Media Streams WebSocket handshake. So the TwiML carries a
+  `<Parameter name="token">`: an HMAC of the call SID with a 2-minute expiry, keyed with the auth
+  token. `/twilio/stream` reads Twilio's `start` message and closes with 1008 unless the account
+  SID and token match, before any pipeline or provider connection is built (a stream costs
+  provider money).
+- **Transfer:** on escalation, the live call's TwiML is replaced through the REST API
+  (`calls(sid).update(twiml=...)`) with `<Say>` the handoff line + `<Dial>` the handoff number,
+  with a `/twilio/dial-result` action that apologizes if nobody answers. Replacing the TwiML
+  ends our stream, so the AI drops out once the front desk is ringing.
+  - This is a **cold transfer with a spoken handoff**, not a warm one in the strict sense
+    (agent briefs the human, then drops off). A real warm transfer needs a `<Conference>`
+    and a whisper or summary to the staff member; it's left for when the gateway can hand
+    over context.
+  - Pipecat's `auto_hang_up` is off: it would hang up the call through the REST API as the
+    pipeline ends, cutting off the transfer. With nothing after `<Connect>`, closing our
+    stream ends an untransferred call instead.
+- **Settings:** `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `PUBLIC_BASE_URL` (plus the two
+  provider keys) come from the environment; `.env` only fills what's unset. A missing one exits
+  at startup with one line naming all of them; tests build the app directly with fakes, so
+  they never need real values.
+- **Tests, no network:** fake STT/TTS run whole calls through the real Twilio serializer
+  (8 kHz mu-law both ways); the transfer test records the exact request the real Twilio client
+  would send; a loopback WebRTC call checks the browser mode.
+- **Verified only by tests so far.** Not yet tried against real Twilio: signature validation
+  against Twilio's real signing, the stream start format, audio quality at 8 kHz, barge-in
+  timing on a phone line, the transfer itself, and trial-account behaviour.

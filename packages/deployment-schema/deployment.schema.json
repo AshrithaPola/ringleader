@@ -288,7 +288,7 @@
         },
         "strategy": {
           "enum": ["mask", "hash", "remove"],
-          "description": "mask: [PHONE_NUMBER]; hash: salted hash so joins still work; remove: drop the span."
+          "description": "mask: typed placeholder such as [NAME], [DOB], [PHONE]; hash: salted hash so joins still work (not supported by the voice runtime yet); remove: drop the span."
         }
       }
     },

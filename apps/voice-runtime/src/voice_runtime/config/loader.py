@@ -104,4 +104,8 @@ def _semantic_problems(d: Deployment) -> list[str]:
         problems.append(
             "latency_budget: time_to_first_audio_p50_ms must be <= time_to_first_audio_p95_ms"
         )
+    if d.pii_redaction.strategy == "hash":
+        problems.append(
+            "pii_redaction.strategy: 'hash' is not supported by this runtime yet; use mask or remove"
+        )
     return problems + _provider_problems(d)
