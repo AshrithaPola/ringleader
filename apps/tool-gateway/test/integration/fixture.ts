@@ -38,6 +38,8 @@ export interface Fixture {
     opts?: { callId?: string; token?: string | null },
   ) => Promise<request.Response>;
   verifiedCall: (who: keyof Fixture["patients"]) => Promise<string>;
+  /** Another open in-hours slot, e.g. "2030-03-07T09:00" (a Thursday). */
+  addSlot: (wall: string) => Promise<string>;
   close: () => Promise<void>;
 }
 
@@ -149,5 +151,16 @@ export async function setup(
     }
   };
 
-  return { app, db, customerId, deployment, patients, slots, call, verifiedCall, close };
+  return {
+    app,
+    db,
+    customerId,
+    deployment,
+    patients,
+    slots,
+    call,
+    verifiedCall,
+    addSlot: (wall) => slot(wall),
+    close,
+  };
 }

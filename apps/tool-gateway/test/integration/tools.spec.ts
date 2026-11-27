@@ -365,7 +365,7 @@ describe("reschedule and cancel", () => {
     expect((await f.call("find_patient_appointments", {}, { callId: jordan })).body.appointments).toContainEqual(appt);
   });
 
-  it("cancels once; a retry with the same key replays, a new request is not found", async () => {
+  it("cancels once; a retry replays (same key, or a new key in the same call)", async () => {
     const callId = await f.verifiedCall("jordan");
     const [appt] = (await f.call("find_patient_appointments", {}, { callId })).body.appointments;
     const body = { appointment_id: appt.appointment_id, idempotency_key: key() };
@@ -373,7 +373,116 @@ describe("reschedule and cancel", () => {
     expect(first.status).toBe(200);
     expect((await f.call("cancel_appointment", body, { callId })).body).toEqual(first.body);
     const again = await f.call("cancel_appointment", { ...body, idempotency_key: key() }, { callId });
-    expect(again.status).toBe(404);
+    expect(again.status).toBe(200);
+    expect(again.body).toEqual(first.body);
+    // From another call it's not this session's change: the appointment is simply not booked.
+    const later = await f.call("cancel_appointment", { ...body, idempotency_key: key() }, {
+      callId: await f.verifiedCall("jordan"),
+    });
+    expect(later.status).toBe(404);
+  });
+});
+
+describe("natural-key idempotency: the LLM retries with a new tool-call id", () => {
+  const live = async (slotId: string) =>
+    (await bookings(slotId)).filter((b) => b.status === "booked");
+
+  it("a repeated booking of the same slot in the same call returns the first booking", async () => {
+    const slot = await f.addSlot("2030-03-07T09:00");
+    const callId = await f.verifiedCall("priya");
+    const first = await f.call("book_appointment", { slot_id: slot, idempotency_key: key() }, { callId });
+    const retry = await f.call("book_appointment", { slot_id: slot, idempotency_key: key() }, { callId });
+    expect(first.status).toBe(200);
+    expect(retry.status).toBe(200); // not "slot taken": it's the caller's own booking
+    expect(retry.body).toEqual(first.body);
+    expect(await live(slot)).toHaveLength(1);
+    const rows = await auditRows(callId);
+    expect(rows.at(-1)).toMatchObject({
+      outcome: "ok",
+      replayed: true,
+      appointment_id: first.body.appointment.appointment_id,
+    });
+  });
+
+  it("works when the two attempts race", async () => {
+    const slot = await f.addSlot("2030-03-07T09:30");
+    const callId = await f.verifiedCall("priya");
+    const results = await Promise.all(
+      [key(), key(), key()].map((k) =>
+        f.call("book_appointment", { slot_id: slot, idempotency_key: k }, { callId }),
+      ),
+    );
+    expect(results.map((r) => r.status)).toEqual([200, 200, 200]);
+    expect(new Set(results.map((r) => r.body.appointment.appointment_id)).size).toBe(1);
+    expect(await live(slot)).toHaveLength(1);
+  });
+
+  it("is still a conflict for the same patient in a different call", async () => {
+    const slot = await f.addSlot("2030-03-08T09:00"); // Friday
+    await f.call("book_appointment", { slot_id: slot, idempotency_key: key() }, {
+      callId: await f.verifiedCall("priya"),
+    });
+    const otherCall = await f.call("book_appointment", { slot_id: slot, idempotency_key: key() }, {
+      callId: await f.verifiedCall("priya"),
+    });
+    expect(otherCall.status).toBe(409);
+    expect(otherCall.body.error).toBe("slot_unavailable");
+  });
+
+  it("is still a conflict for a different patient", async () => {
+    const slot = await f.addSlot("2030-03-08T09:30");
+    await f.call("book_appointment", { slot_id: slot, idempotency_key: key() }, {
+      callId: await f.verifiedCall("priya"),
+    });
+    const res = await f.call("book_appointment", { slot_id: slot, idempotency_key: key() }, {
+      callId: await f.verifiedCall("jordan"),
+    });
+    expect(res.status).toBe(409);
+  });
+
+  it("a repeated reschedule returns the same move and moves nothing twice", async () => {
+    const from = await f.addSlot("2030-03-07T11:00");
+    const to = await f.addSlot("2030-03-07T11:30");
+    const callId = await f.verifiedCall("priya");
+    const booked = await f.call("book_appointment", { slot_id: from, idempotency_key: key() }, { callId });
+    const move = { appointment_id: booked.body.appointment.appointment_id, new_slot_id: to };
+    const first = await f.call("reschedule_appointment", { ...move, idempotency_key: key() }, { callId });
+    const retry = await f.call("reschedule_appointment", { ...move, idempotency_key: key() }, { callId });
+    expect(first.status).toBe(200);
+    expect(retry.status).toBe(200);
+    expect(retry.body).toEqual(first.body);
+    expect(await live(to)).toHaveLength(1);
+    expect(await live(from)).toHaveLength(0);
+    expect((await auditRows(callId)).at(-1).replayed).toBe(true);
+  });
+
+  it("a reschedule of an already-moved appointment to a different slot is refused", async () => {
+    const from = await f.addSlot("2030-03-07T13:00");
+    const to = await f.addSlot("2030-03-07T13:30");
+    const elsewhere = await f.addSlot("2030-03-07T14:00");
+    const callId = await f.verifiedCall("priya");
+    const booked = await f.call("book_appointment", { slot_id: from, idempotency_key: key() }, { callId });
+    const id = booked.body.appointment.appointment_id;
+    await f.call("reschedule_appointment", { appointment_id: id, new_slot_id: to, idempotency_key: key() }, { callId });
+    const res = await f.call(
+      "reschedule_appointment",
+      { appointment_id: id, new_slot_id: elsewhere, idempotency_key: key() },
+      { callId },
+    );
+    expect(res.status).toBe(404); // a different change, not a retry
+    expect(await live(elsewhere)).toHaveLength(0);
+  });
+
+  it("cancelling an appointment that a reschedule replaced is not a replay", async () => {
+    const from = await f.addSlot("2030-03-07T14:30");
+    const to = await f.addSlot("2030-03-07T15:00");
+    const callId = await f.verifiedCall("priya");
+    const booked = await f.call("book_appointment", { slot_id: from, idempotency_key: key() }, { callId });
+    const id = booked.body.appointment.appointment_id;
+    await f.call("reschedule_appointment", { appointment_id: id, new_slot_id: to, idempotency_key: key() }, { callId });
+    const res = await f.call("cancel_appointment", { appointment_id: id, idempotency_key: key() }, { callId });
+    expect(res.status).toBe(404);
+    expect(await live(to)).toHaveLength(1); // the moved appointment is untouched
   });
 });
 
