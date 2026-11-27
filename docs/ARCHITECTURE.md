@@ -18,7 +18,7 @@ flowchart LR
         rt <--> stt[STT]
         rt <--> llm[LLM]
         rt <--> tts[TTS]
-        rt <-->|typed tool calls| gw[tool-gateway<br/>TypeScript]
+        rt <-->|typed tool calls<br/>bearer token + call id| gw[tool-gateway<br/>NestJS]
         gw <--> pg[(Postgres)]
     end
 
@@ -40,7 +40,8 @@ flowchart LR
 | `packages/deployment-schema` | 0 | JSON Schema for `deployment.yaml`; source for Python and TS types |
 | `apps/voice-runtime` | 0–1 | Web server for Twilio webhooks and media streams; runs the Pipecat pipeline per call, transfers to a person, emits metrics, writes redacted transcripts |
 | `infra/` | 0 | Postgres, Prometheus, Grafana via Docker Compose |
-| `apps/tool-gateway` | 2 | Typed, authenticated, audited tools over Postgres |
+| `apps/tool-gateway` | 2 | Typed, authenticated, audited tools over Postgres; owns the schema (migrations) |
+| `packages/tool-schema` | 2 | JSON Schema for every tool's request/response; source for TS types and Python models |
 | evals | 3 | Simulated callers; latency, task success, escalation precision/recall |
 | Snowflake | 4 | Post-call analytics only |
 | `apps/dashboard` | 5 | Operator UI |
@@ -75,11 +76,32 @@ and how each hop is protected. (Designed with HIPAA in mind; not a compliance cl
 | STT / LLM / TTS providers | Transcribed speech, prompts | Only use providers under a BAA with zero data retention; TLS; nothing stored provider-side |
 | voice-runtime memory | Conversation context | Per-call only, never cached across calls; logs carry `call_id`/`turn_id`, **not transcript text** |
 | `patients`, `appointments.reason` | Identity, visit reason | Postgres encryption at rest + TLS in prod; access only through the tool gateway's scoped service token |
-| Tool gateway audit log | Who did what to which record | Record IDs, not values; append-only |
+| Tool gateway audit log | Who did what to which record | Record IDs, not values: names, DOBs and free text become placeholders before insert; append-only trigger (D23) |
+| Gateway call sessions | Which patient a call verified as | A patient id per call id; no names or dates |
 | Transcripts table (Phase 1) | Redacted conversation | Rule-based redaction before insert (D18); names said without a cue can slip through, so treat the table as PHI |
 | Snowflake (Phase 4) | **None** | Only redacted transcripts (per `pii_redaction`) and outcome labels |
 | Metrics / Grafana | **None** | Labels are `customer_id`, provider, outcome; never caller data |
 
-Verification gates every tool that reads or changes a patient record
-(`verification.required_for_tools`). An unverified caller can still hear available slots and
-FAQ answers, which contain no PHI.
+Verification gates every tool that reads or changes a patient record. The gateway enforces it
+in code: the patient comes from the call's verified session, never from the request, and
+`verification.required_for_tools` can only add tools to the gated set. An unverified caller can
+still hear available slots and FAQ answers, which contain no PHI.
+
+## Tool call path (Phase 2)
+
+```mermaid
+sequenceDiagram
+    participant LLM as Claude (in voice-runtime)
+    participant RT as voice-runtime tools.py
+    participant GW as tool-gateway
+    participant PG as Postgres
+    LLM->>RT: tool_use book_appointment {slot_id}
+    RT->>GW: POST /tools/book_appointment<br/>Bearer token, X-Call-Id, idempotency_key = call:tool_call_id
+    GW->>GW: token, tool enabled, body valid (shared schema)
+    GW->>PG: begin; verified patient for this call?
+    GW->>PG: claim idempotency key (or replay the stored answer)
+    GW->>PG: slot in future, in hours, not a holiday; insert booking<br/>(partial unique index decides races)
+    GW->>PG: audit row (redacted) + stored answer; commit
+    GW-->>RT: 200 appointment, or 403/404/409/422 ToolError
+    RT-->>LLM: tool_result (refusals in words it can relay)
+```
