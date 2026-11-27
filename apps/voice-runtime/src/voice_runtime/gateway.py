@@ -13,6 +13,7 @@ from typing import Any
 
 import httpx
 from loguru import logger
+from opentelemetry import propagate
 from pydantic import BaseModel, ValidationError
 
 from voice_runtime import gateway_models
@@ -73,8 +74,10 @@ class GatewayClient:
         *,
         http: httpx.AsyncClient | None = None,
         retries: int = 1,
+        deployment_id: str = "unknown",
     ) -> None:
         self.call_id = call_id
+        self.deployment_id = deployment_id  # metric label only
         self._settings = settings
         self._retries = retries
         self._http = http or httpx.AsyncClient(timeout=TIMEOUT_S)
@@ -96,6 +99,7 @@ class GatewayClient:
             "Authorization": f"Bearer {self._settings.token}",
             "X-Call-Id": self.call_id,
         }
+        propagate.inject(headers)  # traceparent: the gateway's span joins this call's trace
         url = f"{self._settings.url}/tools/{tool}"
         for attempt in range(self._retries + 1):
             try:

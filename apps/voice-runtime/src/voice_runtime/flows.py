@@ -28,14 +28,18 @@ from typing import Any, Literal
 from zoneinfo import ZoneInfo
 
 from loguru import logger
+from opentelemetry import context as otel_context
+from opentelemetry.trace import Span
 from pipecat.flows import FlowArgs, FlowManager, FlowsFunctionSchema, NodeConfig
 
 from voice_runtime.config import Deployment
 from voice_runtime.gateway import GatewayClient, catalog
 from voice_runtime.hours import is_open
+from voice_runtime.observability import TRANSFERS
 from voice_runtime.pipeline import system_prompt
 from voice_runtime.redaction import PLACEHOLDERS, redactor_for
 from voice_runtime.tools import call_tool, llm_parameters
+from voice_runtime.tracing import tracer
 
 Transfer = Callable[[str], Awaitable[None]]  # cold: say this line, then dial the front desk
 WarmTransfer = Callable[[str], Awaitable[None]]  # warm: brief the front desk with this summary
@@ -97,6 +101,21 @@ class BaseFlow:
         self._heard: list[str] = []
         # Work that must not run inside the pipeline (see on_caller_turn and _escalate).
         self._tasks: set[asyncio.Task[None]] = set()
+        # Node spans are children of whatever span the flow was made in (the call, D27).
+        self._trace_parent = otel_context.get_current()
+        self._node_span: Span | None = None
+
+    def on_node_entered(self, name: str) -> None:
+        if self._node_span is not None:
+            self._node_span.end()
+        self._node_span = tracer().start_span(
+            f"flow.node {name}", context=self._trace_parent, attributes={"flow.node": name}
+        )
+
+    def close(self) -> None:
+        if self._node_span is not None:
+            self._node_span.end()
+            self._node_span = None
 
     # -- set-up ----------------------------------------------------------------------------
 
@@ -223,12 +242,17 @@ class BaseFlow:
 
     async def _run_transfer(self, fm: FlowManager, briefing: str) -> None:
         line = fm.state["handoff_message"]
+        kind = "warm" if self.warm_transfer else "cold"
         try:
-            if self.warm_transfer:
-                await self.warm_transfer(briefing)
-            elif self.transfer:
-                await self.transfer(line)
+            with tracer().start_as_current_span(f"transfer.{kind}", context=self._trace_parent):
+                if self.warm_transfer:
+                    await self.warm_transfer(briefing)
+                elif self.transfer:
+                    await self.transfer(line)
+            if kind == "cold":
+                TRANSFERS.labels(self.d.customer.id, "cold", "started").inc()
         except Exception as e:
+            TRANSFERS.labels(self.d.customer.id, kind, "failed").inc()
             logger.error("transfer failed", error=type(e).__name__)
             fm.state["escalated"] = False
             await fm.set_node_from_config(self.no_transfer())
