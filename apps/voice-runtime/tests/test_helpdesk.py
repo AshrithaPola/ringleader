@@ -1,7 +1,7 @@
 """The second customer: an IT helpdesk whose graph lives in its deployment.yaml (D26).
 
-Nothing in the runtime knows this customer; these tests check the YAML graph does what the
-clinic's built-in graph does: tools per node, the verification gate, escalation from anywhere,
+Nothing in the runtime knows this customer; these tests check its YAML graph does what the
+clinic's graph does (both are YAML now, D31): tools per node, the verification gate, escalation from anywhere,
 and that neither customer can reach the other's tools.
 """
 
@@ -16,7 +16,7 @@ import yaml
 from test_flows import CLINIC, Action, Call, FakeGateway
 
 from voice_runtime.config import DeploymentConfigError, load_deployment
-from voice_runtime.flows import CallFlow, ConfigFlow, FlowGateError, flow_for
+from voice_runtime.flows import ConfigFlow, FlowGateError, flow_for
 from voice_runtime.gateway import GatewayClient, GatewaySettings, catalog
 from voice_runtime.redaction import redactor_for
 
@@ -51,10 +51,10 @@ def helpdesk_call(
     return Call(script, gw, d=HELPDESK, now=kw.pop("now", OPEN), **kw)
 
 
-def test_the_helpdesk_uses_its_own_graph_and_the_clinic_the_built_in_one() -> None:
+def test_both_customers_use_the_graph_in_their_own_config() -> None:
     client = GatewayClient(GatewaySettings("http://x", "t" * 32), "c")
     assert isinstance(flow_for(HELPDESK, client), ConfigFlow)
-    assert isinstance(flow_for(CLINIC, client), CallFlow)
+    assert isinstance(flow_for(CLINIC, client), ConfigFlow)
 
 
 def test_new_ticket_walks_the_yaml_graph() -> None:
@@ -181,7 +181,7 @@ def test_after_hours_emergency_uses_the_deployments_instruction_not_911() -> Non
     flow = ConfigFlow(HELPDESK, GatewayClient(GatewaySettings("http://x", "t" * 32), "c"))
     text = flow.after_hours(emergency=True)["task_messages"][0]["content"]
     assert "security hotline" in text and "911" not in text
-    clinic = CallFlow(CLINIC, GatewayClient(GatewaySettings("http://x", "t" * 32), "c"))
+    clinic = ConfigFlow(CLINIC, GatewayClient(GatewaySettings("http://x", "t" * 32), "c"))
     assert "call 911" in clinic.after_hours(emergency=True)["task_messages"][0]["content"]
 
 
@@ -220,6 +220,34 @@ def _variant(tmp_path: Path, mutate: Any) -> Path:
 def test_bad_graphs_fail_at_load(tmp_path: Path, mutate: Any, expected: str) -> None:
     with pytest.raises(DeploymentConfigError) as e:
         load_deployment(_variant(tmp_path, mutate))
+    assert expected in str(e.value)
+
+
+def _clinic_nodes(r: dict[str, Any]) -> dict[str, Any]:
+    nodes: dict[str, Any] = r["flow"]["nodes"]
+    return nodes
+
+
+@pytest.mark.parametrize(
+    ("mutate", "expected"),
+    [
+        (lambda r: _clinic_nodes(r)["offer_slots"]["choices"][0].update(pick={"slot_id": "rooms"}), "no offers list 'rooms'"),
+        (lambda r: _clinic_nodes(r)["confirm_booking"].update(fill={"cancel_appointment": {"appointment_id": "appointment_id"}}), "not one of this node's tools"),
+        (lambda r: _clinic_nodes(r)["confirm_booking"].update(fill={"book_appointment": {"room": "slot_id"}}), "has no field 'room'"),
+        (lambda r: _clinic_nodes(r)["confirm_booking"].update(fill={"book_appointment": {"slot_id": "seat"}}), "no choice picks 'seat'"),
+        (lambda r: _clinic_nodes(r)["confirm_booking"]["on_error"]["slot_unavailable"].update(to="mars"), "no node named 'mars'"),
+        (lambda r: r["flow"]["offers"]["slots"]["from"][0].update(tool="create_ticket"), "'create_ticket' is not in tools.enabled"),
+        (lambda r: r.pop("flow"), "flow"),
+    ],
+    ids=["pick-list", "fill-tool", "fill-field", "fill-pick", "on-error", "offer-tool", "no-flow"],
+)  # fmt: skip
+def test_bad_clinic_constraints_fail_at_load(tmp_path: Path, mutate: Any, expected: str) -> None:
+    raw = yaml.safe_load((ROOT / "deployments/clinic-demo/deployment.yaml").read_text())
+    mutate(raw)
+    path = tmp_path / "deployment.yaml"
+    path.write_text(yaml.safe_dump(raw))
+    with pytest.raises(DeploymentConfigError) as e:
+        load_deployment(path)
     assert expected in str(e.value)
 
 
