@@ -6,7 +6,10 @@ requires-python = ">=3.12"
 dependencies = [
     "fastapi==0.162.0",
     "httpx==0.28.1",
-    "pipecat-ai[anthropic,deepgram,runner,silero,webrtc,websocket]==1.15.0",
+    "opentelemetry-api==1.45.2",
+    "opentelemetry-exporter-otlp-proto-http==1.45.2",
+    "opentelemetry-sdk==1.45.2",
+    "pipecat-ai[anthropic,deepgram,runner,silero,tracing,webrtc,websocket]==1.15.0",
     "prometheus-client==0.26.0",
     "psycopg[binary]==3.3.6",
     "pydantic==2.14.2",

@@ -45,6 +45,7 @@ from pipecat.pipeline.worker import PipelineWorker
 from pipecat.processors.frame_processor import FrameProcessor
 
 from voice_runtime.config import Deployment
+from voice_runtime.observability import TRANSFERS
 
 APOLOGY = "I'm sorry, I'm having trouble on my end."
 CALL_BACK = "Please call back in a few minutes."
@@ -259,6 +260,7 @@ class ProviderFailureHandler(BaseObserver):
                 logger.error("transfer failed", error=repr(e))
             else:
                 logger.info("call transferred")
+                TRANSFERS.labels(self._deployment.customer.id, "cold", "started").inc()
                 await asyncio.sleep(TRANSFER_DRAIN_S)
                 await self._worker.cancel()
                 return
