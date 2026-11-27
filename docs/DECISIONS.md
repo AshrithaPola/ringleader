@@ -833,7 +833,7 @@ output table `redacted_transcripts` (migration 6); `make postcall` runs the batc
 - **What a fake-LLM pass means:** the platform's guarantees hold (gates, escalation paths,
   transfers, logging) for those conversations. It says nothing about whether a real model reads
   back, verifies first, or escalates sensibly. That is the live run.
-- **Live mode (pending):** the scenarios and scorers are written to be reused unchanged: the
+- **Live mode (built in D33):** the scenarios and scorers are written to be reused unchanged: the
   real LLM replaces `ScriptedAgent` (ignoring `agent:`), synthesized speech replaces the injected
   text (as `scripts/test_call.py` does), and latency becomes a gate against the deployment's
   `latency_budget`. `--mode live` currently reports what's missing and exits 0.
@@ -952,3 +952,53 @@ D28 ran the post-call pass on `en_core_web_sm`, which misses a single uncommon f
 - **Not done:** a transformer model (`en_core_web_trf`) would likely do better still, but needs
   PyTorch; worth trying only after the live check on real transcripts
   (`docs/LIVE_VERIFICATION.md`).
+
+## D33. Live eval runner: real models, synthesized caller, simulated gateway
+
+`apps/evals/src/evals/live.py`, `cost.py`; `make evals-plan`, `make evals-live`. Built and
+tested with fakes; not yet run against the real providers (needs keys).
+
+- **What a live run is.** The same scenarios and scorers as the fake run (D29), but the agent is
+  the production pipeline with the real Flux STT, Claude and Aura TTS (`build_services`, with
+  the system prompt's clock set to the scenario's). The scenario's `agent:` script is ignored:
+  the model decides. The tool gateway stays simulated (SimGateway), so runs need no database,
+  are repeatable, and can't book real slots; transfers are recorded, not dialled.
+- **The caller is audio, not text.** Each caller line is synthesized (Deepgram Aura,
+  `aura-2-apollo-en`, a different voice from either agent's) and streamed into the pipeline in
+  20 ms chunks at real-time pace by a "microphone" that sends silence between lines, as a phone
+  does. So Flux's end-of-turn, the barge-in rule and the production latency observer all run on
+  real timing. An `interrupt:` line is spoken as soon as the agent is talking again.
+- **The agent's audio is "played"** on a real-time clock (`PlaybackOutput`): Ava is speaking for
+  as long as her audio lasts, it emits BotStarted/StoppedSpeaking like a real output transport,
+  and stops on an interruption. The next caller line waits until Ava has been quiet for
+  `QUIET_S` (2 s, long enough to cover a pause for a tool call).
+- **Provider seams are interfaces.** `CallerVoice` (one method, `synthesize`) and the existing
+  `ServicesFactory` (`build_worker(services=...)`). Tests run the whole live path with a fake
+  voice, a fake Flux that emits Flux's frames (proposed start, interim, final transcript,
+  proposed stop), a fake TTS, and the **real** `AnthropicLLMService` with only its API client
+  mocked; and `DeepgramCallerVoice` against a mocked Deepgram endpoint. Nothing in the tests or
+  CI calls a provider.
+- **Latency is gated in live mode:** time to first audio (from the production observer's
+  `turn timing` lines) p50/p95 against the deployment's `latency_budget`; the caller-side wait
+  (end of the caller's speech to Ava's first audio) is reported alongside. Fake mode still only
+  reports.
+- **Cost.** `--dry-run` prints, per scenario, the expected outcome, the number of caller lines,
+  an estimated call length, LLM tokens, TTS characters and dollars, and a total for `--runs N`,
+  without calling anything or needing keys. The estimate errs high: no prompt caching, two LLM
+  requests per caller line, Flux billed for the whole streamed call. Prices are list prices
+  copied on 2026-11-27 (Claude Haiku 5.5 $0.10 / $0.50 per million tokens; Flux English
+  $0.0065 per minute; Aura-2 $0.030 per 1,000 characters), with their sources in `cost.py`; a
+  model without a price is flagged, not priced at a guess. One pass of all 14 scenarios is
+  estimated at about $0.49. After a live run, the actual cost is computed from Pipecat's usage
+  metrics, which `build_worker(usage_metrics=True)` turns on for live evals only (production is
+  unchanged).
+- **A live run without keys** prints the plan, then exits 2 naming the missing keys (it used to
+  print "pending" and exit 0). A provider error ends that scenario with `error` set (scored as a
+  failure) and the run continues.
+- **`sim.py` refactor:** the graph, gateway client, transfer recording and log capture are shared
+  by both modes (`flow_and_client`, `record_logs`); `Record` gained `mode`, `ttfa_ms` and
+  `usage`; in live mode the simulated gateway notes each tool call in `agent_said`, so the
+  read-back scorer works unchanged.
+- **Not done / to tune on the first real run:** `QUIET_S` and `REPLY_TIMEOUT_S` are guesses
+  until real speech runs through them; the cost heuristics should be checked against the actual
+  cost; scenarios still have scripted caller lines (no simulated caller that improvises).

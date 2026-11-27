@@ -1,11 +1,12 @@
-"""Run eval scenarios and print a results table (D29).
+"""Run eval scenarios and print a results table (D29, D33).
 
-    uv run python -m evals.run                      # every scenario, fake LLM (the CI gate)
-    uv run python -m evals.run --scenario clinic    # a subset (substring of the path)
-    uv run python -m evals.run --mode live          # real LLM and providers: pending keys
-    uv run python -m evals.run --json results.json  # also write machine-readable results
+    uv run python -m evals.run                                # every scenario, fake LLM (the CI gate)
+    uv run python -m evals.run --scenario clinic              # a subset (substring of the path)
+    uv run python -m evals.run --mode live --dry-run          # the live plan and its estimated cost
+    uv run --env-file .env python -m evals.run --mode live --runs 3   # real models (needs keys)
+    uv run python -m evals.run --json results.json            # also write machine-readable results
 
-Exit code 1 if any scorer fails, so CI can gate on it.
+Exit code 1 if any scorer fails, so CI can gate on it; 2 if a live run is missing keys.
 """
 
 import argparse
@@ -14,14 +15,15 @@ import json
 import os
 import sys
 from pathlib import Path
+from typing import Any
 
 from loguru import logger
 
-from evals.scenario import discover
+from evals import cost
+from evals.live import DeepgramCallerVoice, missing_keys, run_live
+from evals.scenario import Scenario, discover
 from evals.scorers import Score, score
-from evals.sim import run_scenario
-
-LIVE_KEYS = ("DEEPGRAM_API_KEY", "ANTHROPIC_API_KEY")
+from evals.sim import Record, run_scenario
 
 
 def table(results: list[tuple[str, list[Score]]]) -> str:
@@ -34,35 +36,68 @@ def table(results: list[tuple[str, list[Score]]]) -> str:
     return "\n".join(lines)
 
 
+async def _live(scenarios: list[Scenario], runs: int) -> list[tuple[str, Scenario, Record]]:
+    voice = DeepgramCallerVoice(os.environ["DEEPGRAM_API_KEY"])
+    out = []
+    try:
+        for s in scenarios:
+            for n in range(1, runs + 1):
+                record = await run_live(s, env=os.environ, voice=voice)
+                out.append((f"{s.name}" + (f" #{n}" if runs > 1 else ""), s, record))
+    finally:
+        await voice.aclose()
+    return out
+
+
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     parser.add_argument("--scenario", default="*")
     parser.add_argument("--mode", choices=["fake", "live"], default="fake")
+    parser.add_argument("--runs", type=int, default=1, help="live: runs per scenario")
+    parser.add_argument("--dry-run", action="store_true",
+                        help="live: print the plan and estimated cost; call nothing")  # fmt: skip
     parser.add_argument("--json", type=Path)
     args = parser.parse_args(argv)
     logger.remove()  # Pipecat's DEBUG chatter; scorers capture their own copy at INFO
     logger.add(sys.stderr, level="WARNING")
     scenarios = discover(args.scenario)
     if args.mode == "live":
-        missing = [k for k in LIVE_KEYS if not os.environ.get(k)]
-        print(f"live run pending: needs {', '.join(missing) or 'a live runner'} (D29); "
-              f"{len(scenarios)} scenarios ready")  # fmt: skip
-        return 0
-    results = []
-    for s in scenarios:
-        record = asyncio.run(run_scenario(s, args.mode))
-        results.append((s.name, score(s, record)))
+        print(cost.plan(scenarios, args.runs))
+        if args.dry_run:
+            return 0
+        missing = missing_keys(os.environ)
+        if missing:
+            print(f"live run needs {', '.join(missing)} (e.g. uv run --env-file .env ...); "
+                  "use --dry-run to see the plan without them", file=sys.stderr)  # fmt: skip
+            return 2
+        runs = asyncio.run(_live(scenarios, args.runs))
+    else:
+        runs = [(s.name, s, asyncio.run(run_scenario(s))) for s in scenarios]
+    results = [(name, score(s, record)) for name, s, record in runs]
     print(table(results))
+    if args.mode == "live":
+        spent = [cost.actual(s, r.usage).total_usd for _, s, r in runs]
+        print(f"\nActual cost from usage metrics: ${sum(spent):.4f} "
+              f"(list prices as of {cost.PRICES_AS_OF})")  # fmt: skip
     failed = [
         (n, sc.name, sc.detail) for n, scores in results for sc in scores if sc.passed is False
     ]
     for name, scorer, detail in failed:
         print(f"FAIL {name} {scorer}: {detail}", file=sys.stderr)
+    for name, _, record in runs:
+        if record.error:
+            print(f"ERROR {name}: {record.error}", file=sys.stderr)
     if args.json:
-        args.json.write_text(json.dumps(
-            [{"scenario": n, "scores": [s.__dict__ for s in scores]} for n, scores in results], indent=2
-        ))  # fmt: skip
-    print(f"{len(results)} scenarios, {len(failed)} failures", file=sys.stderr)
+        rows: list[dict[str, Any]] = []
+        for (name, s, record), (_, scores) in zip(runs, results, strict=True):
+            row: dict[str, Any] = {"scenario": name, "scores": [sc.__dict__ for sc in scores]}
+            if args.mode == "live":
+                row["usage"] = record.usage
+                row["usd"] = cost.actual(s, record.usage).usd
+                row["transcript"] = record.transcript  # already redacted (D18)
+            rows.append(row)
+        args.json.write_text(json.dumps(rows, indent=2))
+    print(f"{len(results)} runs, {len(failed)} failures", file=sys.stderr)
     return 1 if failed else 0
 
 

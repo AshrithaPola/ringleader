@@ -1,4 +1,4 @@
-.PHONY: help up down migrate seed postcall postcall-test-large evals dashboard dashboard-test test test-unit lint fmt codegen validate talk serve gateway gateway-lint gateway-test
+.PHONY: help up down migrate seed evals-plan evals-live postcall postcall-test-large evals dashboard dashboard-test test test-unit lint fmt codegen validate talk serve gateway gateway-lint gateway-test
 
 SCHEMA := packages/deployment-schema/deployment.schema.json
 MODELS := apps/voice-runtime/src/voice_runtime/config/models.py
@@ -71,8 +71,14 @@ talk: .env ## Talk to the agent from your browser: http://localhost:8000/client
 serve: .env ## Take phone calls through Twilio (see README)
 	uv run --env-file .env python -m voice_runtime.server
 
-evals: ## Phase 3 evals with the scripted fake LLM (the CI gate; live runs pending keys)
+evals: ## Phase 3 evals with the scripted fake LLM (the CI gate)
 	uv run python -m evals.run
+
+evals-plan: ## Live eval plan and estimated cost; calls nothing
+	uv run python -m evals.run --mode live --dry-run --runs $(or $(RUNS),3)
+
+evals-live: .env ## Live evals: real Claude, Flux and Aura, synthesized caller (needs keys; costs money)
+	uv run --env-file .env python -m evals.run --mode live --runs $(or $(RUNS),3) --json evals-live.json
 
 postcall: .env ## Post-call redaction pass (Presidio, production's large spaCy model) -> redacted_transcripts
 	uv run --package postcall --extra large-model --env-file .env python -m postcall.run

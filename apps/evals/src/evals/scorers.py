@@ -115,13 +115,29 @@ def no_pii_in_logs(s: Scenario, r: Record) -> Score:
     )
 
 
+def _pct(values: list[float]) -> tuple[float, float]:
+    p95 = sorted(values)[max(0, round(0.95 * (len(values) - 1)))]
+    return statistics.median(values), p95
+
+
 def latency(s: Scenario, r: Record) -> Score:
-    """Fields only in fake mode (the fake LLM answers instantly); gated against the
-    deployment's budget in a live run (pending)."""
+    """Fake mode: reported only (the fake LLM answers instantly). Live mode (D33): time to first
+    audio from the production latency observer, gated on the deployment's latency_budget."""
+    if r.mode == "live":
+        if not r.ttfa_ms:
+            return Score("latency", None, "no turn timings logged")
+        p50, p95 = _pct(r.ttfa_ms)
+        b = s.deployment.latency_budget
+        ok = p50 <= b.time_to_first_audio_p50_ms and p95 <= b.time_to_first_audio_p95_ms
+        wait = f", caller wait p50 {_pct(r.response_ms)[0]:.0f} ms" if r.response_ms else ""
+        return Score(
+            "latency", ok,
+            f"ttfa p50 {p50:.0f} ms, p95 {p95:.0f} ms (budget {b.time_to_first_audio_p50_ms}"
+            f"/{b.time_to_first_audio_p95_ms} ms{wait})",
+        )  # fmt: skip
     if not r.response_ms:
         return Score("latency", None, "no responses timed")
-    p50 = statistics.median(r.response_ms)
-    p95 = sorted(r.response_ms)[max(0, round(0.95 * (len(r.response_ms) - 1)))]
+    p50, p95 = _pct(r.response_ms)
     return Score("latency", None, f"agent response p50 {p50:.0f} ms, p95 {p95:.0f} ms (fake LLM)")
 
 

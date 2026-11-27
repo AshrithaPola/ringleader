@@ -4,7 +4,8 @@ Real: build_worker, the Flows graph (flow_for), the gateway client and its contr
 redaction, logging. Simulated: the caller (sim lines injected as caller turns), STT/TTS
 (pass-through fakes), the gateway (SimGateway, which enforces verification like the real one),
 transfers (recorded), and, in `fake` mode, the LLM (ScriptedAgent follows the scenario's
-script). `live` mode would put the real LLM and providers in; it needs API keys (pending).
+script). `live` mode (evals.live, D33) puts the real LLM, STT and TTS in, with a synthesized
+caller; the setup below (`flow_and_client`, `record_logs`) is shared by both.
 """
 
 import asyncio
@@ -12,6 +13,8 @@ import json
 import re
 import time
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -67,6 +70,9 @@ class Record:
     response_ms: list[float] = field(default_factory=list)  # caller line -> first agent output
     ended: bool = False
     error: str | None = None
+    mode: str = "fake"
+    ttfa_ms: list[float] = field(default_factory=list)  # live: production latency observer
+    usage: dict[str, float] = field(default_factory=dict)  # live: tokens, chars, STT seconds
 
 
 class SimGateway:
@@ -81,6 +87,7 @@ class SimGateway:
         self.attempts = 0
         self.verified = False
         self.record: Record | None = None
+        self.mark_calls = False  # live: no scripted agent to note its calls, so note them here
         tz_offset = scenario.clock.strftime("%z")
         offset = f"{tz_offset[:3]}:{tz_offset[3:]}"
         self.slots = [
@@ -102,6 +109,8 @@ class SimGateway:
         tool = request.url.path.rsplit("/", 1)[-1]
         body = json.loads(request.content)
         status, answer = self.answer(tool, body)
+        if self.mark_calls and self.record is not None:
+            self.record.agent_said.append((time.monotonic(), f"<call {tool}>"))
         if self.record is not None:
             self.record.tool_calls.append((tool, body, status, answer))
         return httpx.Response(status, json=answer)
@@ -254,13 +263,10 @@ def _user_aggregator(worker: Any) -> LLMUserAggregator:
     raise LookupError("no user aggregator")
 
 
-async def run_scenario(scenario: Scenario, mode: str = "fake", timeout_s: float = 30) -> Record:
-    if mode != "fake":
-        raise NotImplementedError("live runs need provider keys (pending, D29)")
-    record = Record()
-    gateway = SimGateway(scenario)
-    gateway.record = record
-    agent = ScriptedAgent(scenario.agent, record)
+def flow_and_client(
+    scenario: Scenario, gateway: SimGateway, record: Record
+) -> tuple[Any, GatewayClient, str]:
+    """The deployment's graph wired to the simulated gateway, with transfers and nodes recorded."""
     call_id = str(uuid.uuid4())
     client = GatewayClient(
         GatewaySettings("http://sim-gateway", "s" * 32), call_id,
@@ -283,24 +289,44 @@ async def run_scenario(scenario: Scenario, mode: str = "fake", timeout_s: float 
         entered(name)
 
     flow.on_node_entered = on_node  # type: ignore[method-assign]
+    return flow, client, call_id
+
+
+@contextmanager
+def record_logs(record: Record) -> Iterator[None]:
+    """Score what production logs (INFO, D14): Pipecat's DEBUG lines include function arguments."""
+    sink = logger.add(
+        lambda m: record.logs.append(json.dumps(log_line(m), default=str)), level=LOG_LEVEL
+    )
+    try:
+        yield
+    finally:
+        logger.remove(sink)
+
+
+async def run_scenario(scenario: Scenario, mode: str = "fake", timeout_s: float = 30) -> Record:
+    """Fake mode: the scripted agent (the CI gate). Live runs go through evals.live.run_live."""
+    if mode != "fake":
+        raise ValueError("live runs go through evals.live.run_live (D33)")
+    record = Record()
+    gateway = SimGateway(scenario)
+    gateway.record = record
+    agent = ScriptedAgent(scenario.agent, record)
+    flow, client, call_id = flow_and_client(scenario, gateway, record)
     transport = SimTransport()
     transcript = Transcript(call_id, scenario.deployment.customer.id, "webrtc")
     worker = build_worker(
         transport, scenario.deployment, {}, transcript,
         services=lambda _d, _e: (PassSTT(), agent, SayTTS(record)), flow=flow, call_id=call_id,
     )  # fmt: skip
-    # Score what production logs (INFO, D14): Pipecat's DEBUG lines include function arguments.
-    sink = logger.add(
-        lambda m: record.logs.append(json.dumps(log_line(m), default=str)), level=LOG_LEVEL
-    )
-    try:
-        await asyncio.wait_for(_drive(scenario, worker, transport, agent, record), timeout_s)
-    except TimeoutError:
-        record.error = "timed out"
-    finally:
-        logger.remove(sink)
-        flow.close()
-        await client.aclose()
+    with record_logs(record):
+        try:
+            await asyncio.wait_for(_drive(scenario, worker, transport, agent, record), timeout_s)
+        except TimeoutError:
+            record.error = "timed out"
+        finally:
+            flow.close()
+            await client.aclose()
     record.transcript = [(t.role, t.text, t.interrupted) for t in transcript.turns]
     return record
 
