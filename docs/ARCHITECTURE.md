@@ -45,7 +45,7 @@ flowchart LR
 | `deployments/it-helpdesk-demo` | 2 | Second customer: ticketing tools, conversation graph in YAML (D26) |
 | evals | 3 | Simulated callers; latency, task success, escalation precision/recall |
 | Snowflake | 4 | Post-call analytics only |
-| `apps/dashboard` | 5 | Operator UI |
+| `apps/dashboard` | 5 | Operator UI: calls, redacted transcripts, outcomes, config; reads the gateway's read-only admin API (D30) |
 
 ## Why Snowflake is never on the live path
 

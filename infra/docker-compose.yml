@@ -31,6 +31,8 @@ services:
       TOOL_GATEWAY_TOKEN_IT_HELPDESK_DEMO: ${TOOL_GATEWAY_TOKEN_IT_HELPDESK_DEMO:-local-dev-only-helpdesk-token-0123456789abcdef}
       HOST: 0.0.0.0
       PORT: "8100"
+      # The dashboard's read-only API (D30). Local-only default; set your own in .env.
+      ADMIN_TOKEN: ${ADMIN_TOKEN:-local-dev-only-admin-token-0123456789abcdef}
       OTEL_EXPORTER_OTLP_ENDPOINT: http://tempo:4318
       LOKI_URL: http://loki:3100
     ports: ["127.0.0.1:8100:8100"]  # the voice runtime runs on the host

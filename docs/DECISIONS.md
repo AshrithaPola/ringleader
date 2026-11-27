@@ -840,3 +840,45 @@ output table `redacted_transcripts` (migration 6); `make postcall` runs the batc
   `latency_budget`. `--mode live` currently reports what's missing and exits 0.
 - **Not done:** escalation precision/recall over a larger labelled set (needs real-model runs),
   multiple runs per scenario for variance, and a results history.
+
+## D30. Operator dashboard: read-only, redacted-only, its own token
+
+`apps/dashboard` (React 19, TypeScript 6, Vite 8, Vitest + Testing Library) and a read-only admin
+API in the gateway (`src/admin/`).
+
+- **Pages:** calls (all customers or one: start, customer, channel, duration, turns, outcome),
+  call detail (redacted transcript with how each turn was redacted, tool calls with their
+  already-redacted requests, warm transfers, a link to the call's trace in Grafana Explore),
+  and a per-customer configuration viewer (persona, voice, tools, verification, hours,
+  escalation, redacted entities, conversation graph).
+- **API in the gateway, not a new service.** `GET /admin/deployments[/:id]`, `/admin/calls`,
+  `/admin/calls/:id`. The gateway already owns the schema and the tenant scoping; a separate
+  read service would duplicate both. It only shows tenants the gateway serves.
+- **Its own token (`ADMIN_TOKEN`), separate from every deployment's.** A voice runtime's token
+  can't read the dashboard's views, the admin token can't call tools, and without it the routes
+  are off (404). It must differ from all deployment tokens (checked at startup).
+- **Redacted only, by construction.** Transcript text comes from `redacted_transcripts` (both
+  passes, D28) when present, else from `transcript_turns` only where `redacted = true` (the rule
+  pass, D18); an unredacted turn comes back as `null` with `redaction: "withheld"` and the UI
+  says so. Tool requests are the audit log's redacted copies (D23). Tested: a raw turn never
+  appears in the response.
+- **Outcome** is derived, not stored: warm transfer connected / caller hung up on hold / cold
+  fallback, else the changes made (booked, ticket created, ...), else escalated, verified with
+  no change, or information only.
+- **Trace link:** calls now store their OpenTelemetry trace id (migration 7, set by the runtime
+  from the call span, D27); the UI builds a Grafana Explore link to it. Seeded demo calls have
+  none (their traces don't exist).
+- **Token never in the browser.** The Vite dev server proxies `/api` to the gateway and adds the
+  admin token server-side. That makes it a local operator tool for now: a deployable version
+  needs a small server doing the same, plus real operator sign-in (SSO) and per-operator
+  tenant permissions. Not done.
+- **No router or data library:** a 10-line hash router and a small `useAsync` hook; the app is
+  three read-only pages.
+- **Seed:** five synthetic, already-redacted demo calls (three clinic, two helpdesk) with audit
+  rows, a warm transfer and some post-call-redacted turns, under fixed ids so re-seeding never
+  touches real test calls.
+- **Verified locally:** the real gateway in docker compose served the seeded calls with the right
+  outcomes, and the dashboard's proxy reached it with the server-side token.
+- **Not done:** live updates (calls in progress; needs a push channel), search and pagination
+  beyond the latest 200, sign-in, and editing configuration (it's read-only on purpose:
+  deployments change through reviewed YAML).
