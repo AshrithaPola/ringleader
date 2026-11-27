@@ -31,6 +31,8 @@ services:
       TOOL_GATEWAY_TOKEN_IT_HELPDESK_DEMO: ${TOOL_GATEWAY_TOKEN_IT_HELPDESK_DEMO:-local-dev-only-helpdesk-token-0123456789abcdef}
       HOST: 0.0.0.0
       PORT: "8100"
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://tempo:4318
+      LOKI_URL: http://loki:3100
     ports: ["127.0.0.1:8100:8100"]  # the voice runtime runs on the host
     depends_on:
       postgres: { condition: service_healthy }
@@ -39,6 +41,21 @@ services:
       interval: 2s
       timeout: 3s
       retries: 30
+
+  # Traces (D27): OTLP in on 4318 (HTTP) / 4317 (gRPC), queried by Grafana on 3200.
+  tempo:
+    image: grafana/tempo:2.10.3
+    command: ["-config.file=/etc/tempo.yaml"]
+    volumes:
+      - ./tempo/tempo.yaml:/etc/tempo.yaml:ro
+      - tempo-data:/var/tempo
+    ports: ["127.0.0.1:4318:4318", "127.0.0.1:4317:4317", "127.0.0.1:3200:3200"]
+
+  # Logs (D27): the voice runtime and the gateway push JSON lines carrying trace_id.
+  loki:
+    image: grafana/loki:3.7.11
+    command: ["-config.file=/etc/loki/local-config.yaml"]
+    ports: ["127.0.0.1:3100:3100"]
 
   prometheus:
     image: prom/prometheus:v3.15.1
@@ -53,7 +70,8 @@ services:
       GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD}
     volumes: [./grafana/provisioning:/etc/grafana/provisioning:ro]
     ports: ["3000:3000"]
-    depends_on: [prometheus]
+    depends_on: [prometheus, tempo, loki]
 
 volumes:
   pgdata:
+  tempo-data:
