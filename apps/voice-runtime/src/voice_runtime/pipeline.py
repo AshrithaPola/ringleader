@@ -8,13 +8,12 @@ import time
 from collections import deque
 from collections.abc import AsyncGenerator, Callable, Mapping
 from datetime import datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo
 
 from anthropic import AsyncAnthropic
 from loguru import logger
-from pipecat.adapters.llm.schemas.function_schema import FunctionSchema
-from pipecat.adapters.llm.schemas.tools_schema import ToolsSchema
+from pipecat.flows import FlowManager
 from pipecat.frames.frames import Frame, TTSSpeakFrame
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.worker import PipelineParams, PipelineWorker
@@ -39,6 +38,9 @@ from voice_runtime.observability import TurnLatencyObserver
 from voice_runtime.transcripts import Transcript
 from voice_runtime.tts_text import ClauseFirstTextAggregator
 from voice_runtime.turn_taking import InterruptWordsUserTurnStartStrategy
+
+if TYPE_CHECKING:
+    from voice_runtime.flows import CallFlow
 
 # Turn-taking tuning; reasoning in docs/DECISIONS.md (D13).
 EOT_THRESHOLD = 0.7  # Flux end-of-turn confidence needed to reply
@@ -262,12 +264,13 @@ def build_worker(
     transfer: Transfer | None = None,
     sample_rate: int | None = None,
     services: ServicesFactory = build_services,
-    tools: list[FunctionSchema] | None = None,
+    flow: "CallFlow | None" = None,
 ) -> PipelineWorker:
     """sample_rate: set for a phone line (8 kHz). services: replaced by fakes in tests.
-    tools: from tools.tools_for (gateway-backed); none means the agent can only talk."""
+    flow: the conversation graph (flows.py), which brings the tools; without it Ava can
+    only talk."""
     stt, llm, tts = services(d, env)
-    context = LLMContext(tools=ToolsSchema(standard_tools=tools)) if tools else LLMContext()
+    context = LLMContext()
     aggregators = LLMContextAggregatorPair(context, user_params=user_turn_params(d))
     if transcript:
         transcript.attach(aggregators)
@@ -305,9 +308,33 @@ def build_worker(
     if isinstance(tts, WatchedDeepgramTTS):
         tts.on_text_sent = failures.tts_text_sent
 
+    flow_manager = (
+        FlowManager(
+            worker=worker,
+            llm=llm,  # type: ignore[arg-type]  # a real LLMService outside tests' fakes
+            context_aggregator=aggregators,
+            transport=transport,
+            global_functions=list(flow.global_functions()),
+        )
+        if flow
+        else None
+    )
+    if flow and flow_manager:
+        fm = flow_manager
+
+        async def caller_turn(_agg: Any, _strategy: Any, msg: Any) -> None:
+            if msg.content:
+                await flow.on_caller_turn(fm, msg.content)
+
+        aggregators.user().add_event_handler("on_user_turn_stopped", caller_turn)
+
     async def greet(_transport: BaseTransport, _client: object) -> None:
         failures.start()
-        await worker.queue_frames([TTSSpeakFrame(d.agent.greeting)])
+        if flow and flow_manager:
+            flow.initial_state(flow_manager)
+            await flow_manager.initialize(flow.initial_node())  # speaks the greeting
+        else:
+            await worker.queue_frames([TTSSpeakFrame(d.agent.greeting)])
 
     async def hang_up(_transport: BaseTransport, _client: object) -> None:
         failures.stop()
