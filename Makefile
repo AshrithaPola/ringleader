@@ -1,4 +1,4 @@
-.PHONY: help up down migrate seed postcall test test-unit lint fmt codegen validate talk serve gateway gateway-lint gateway-test
+.PHONY: help up down migrate seed postcall evals test test-unit lint fmt codegen validate talk serve gateway gateway-lint gateway-test
 
 SCHEMA := packages/deployment-schema/deployment.schema.json
 MODELS := apps/voice-runtime/src/voice_runtime/config/models.py
@@ -70,6 +70,9 @@ talk: .env ## Talk to the agent from your browser: http://localhost:8000/client
 
 serve: .env ## Take phone calls through Twilio (see README)
 	uv run --env-file .env python -m voice_runtime.server
+
+evals: ## Phase 3 evals with the scripted fake LLM (the CI gate; live runs pending keys)
+	uv run python -m evals.run
 
 postcall: .env ## Post-call redaction pass (Presidio) over finished calls -> redacted_transcripts
 	uv run --env-file .env python -m postcall.run

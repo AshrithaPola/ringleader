@@ -176,3 +176,14 @@ Added in PR #6, tested on hand-written transcripts (no real calls exist yet).
 - [ ] Spot-check false positives on real agent turns (FAQ answers, staff names, appointment
       times must survive).
 - [ ] Time per call (model load once, then per turn) on real transcript lengths.
+
+## Phase 3 evals with a real model (D29)
+
+Added in PR #7. Only the fake-LLM run exists; it proves the plumbing, not the model.
+
+- [ ] Build the live runner: the real LLM in place of `ScriptedAgent`, synthesized caller speech
+      through Flux (as `scripts/test_call.py` does), latency gated on `latency_budget`.
+- [ ] Run all 14 scenarios several times each; fill in the README's "Live (real LLM)" row.
+- [ ] Look at every `readback_done` and `correct_escalation` failure by hand: is the scorer or
+      the model wrong?
+- [ ] Add scenarios from real call transcripts once there are some (redacted).

@@ -1,0 +1,37 @@
+name: clinic/slot_taken
+description: The chosen time is taken between offer and booking; the agent offers the alternatives and books one.
+deployment: deployments/clinic-demo/deployment.yaml
+clock: open
+pii: ["Jordan Testwell", "1980-01-02"]
+gateway:
+  identity: {full_name: Jordan Testwell, date_of_birth: "1980-01-02"}
+  responses:
+    book_appointment:
+      - {status: 409, body: {error: slot_unavailable, message: That time was just taken., alternatives: offered}}
+caller:
+  - say: I need an appointment.
+  - say: Jordan Testwell, January second 1980.
+  - say: Tuesday at ten.
+  - say: Yes.
+  - say: Eleven is fine.
+  - say: Yes, book it.
+  - say: That's all.
+agent:
+  greet: [{call: start_verification}]
+  verify: [{call: verify_caller, args: {full_name: Jordan Testwell, date_of_birth: "1980-01-02"}}]
+  request: [{call: choose_request, args: {action: book}}]
+  offer_slots:
+    - {call: search_open_slots, args: {date_from: "2030-03-05"}}
+    - {call: choose_slot, args: {slot_id: $offered.0}}
+    - {say: "Sorry, that time was just taken. I have 11 AM or 2 PM. Which works?"}
+    - {call: choose_slot, args: {slot_id: $offered.0}}
+  confirm:
+    - {say: "Tuesday at 10 AM, is that right?"}
+    - {call: book_appointment}
+    - {say: "Tuesday at 11 AM with Dr. Okafor, is that right?"}
+    - {call: book_appointment}
+  wrap_up: [{call: end_call}]
+expect:
+  outcome: {tool_ok: book_appointment}
+  escalation: none
+  readback_before: [book_appointment]

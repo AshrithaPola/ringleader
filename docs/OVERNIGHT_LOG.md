@@ -101,3 +101,13 @@ review, next steps that need API keys).
   `make postcall`. Decision D28 (limits listed and pinned by tests).
 - Fixed on the way: the rule pass turned "call me back" into "call me [NAME]".
 - Open question: switch to en_core_web_lg for better name recall? (Bigger download, slower CI.)
+
+### Item 5: Phase 3 eval harness (plumbing)
+- Branch `evals-harness`, PR #7.
+- apps/evals: 14 YAML scenarios (both customers), a runner driving the real pipeline and graph
+  with a simulated caller and gateway, scorers (task success, verification before action,
+  correct escalation, read-back, no PII in logs, latency fields), `make evals`, a CI job gating
+  on the fake-LLM run, README results table marked "pending live run". Decision D29.
+- The harness found that Pipecat's DEBUG logs contain tool arguments (known, D14); the PII
+  scorer checks INFO, what production logs.
+- Tests: 11 for the harness itself, incl. each scorer failing on bad behaviour.
