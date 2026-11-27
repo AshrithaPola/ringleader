@@ -83,14 +83,19 @@ The same code serves two very different businesses. Each is one `deployment.yaml
 | Agent | Ava | Max |
 | Caller verifies with | full name + date of birth | employee ID + last 4 of phone |
 | Tools | verify, find appointments, search slots, book, reschedule, cancel | verify employee, create ticket, ticket status, password reset |
-| Conversation graph | built-in scheduling graph | its own graph, in its YAML (`flow:`) |
+| Conversation graph | its own graph, in its YAML (`flow:`) | its own graph, in its YAML (`flow:`) |
+| Choices limited to what the system offered | open slots, the caller's own appointments (`offers` + `pick`) | none needed |
 | After-hours emergency | "hang up and call 911" | the security hotline |
 | Escalation keywords | chest pain, overdose, ... | ransomware, security incident, ... |
 
-No runtime or gateway code mentions either customer. Where the clinic had something baked in,
-the platform became more configurable (DECISIONS D26): YAML conversation graphs, tools that say
-what they work on, one gateway serving many deployments with a token each, and config for
-emergency instructions and read-back fields. Isolation is tested both ways: neither customer's
+No runtime or gateway code mentions either customer, and neither customer has a built-in
+graph: both conversation graphs live in their `deployment.yaml`. A test fails if a customer's
+tools, nodes or name ever appear in the runtime's code. Where the clinic had something baked in,
+the platform became more configurable (DECISIONS D26, D31): YAML conversation graphs, choices
+that can only take an id the system offered in this call (a slot it listed, an appointment it
+found), tools that take those ids from code rather than the LLM, error routes ("slot taken" goes
+back to offering times), tools that say what they work on, one gateway serving many deployments
+with a token each, and config for emergency instructions and read-back fields. Isolation is tested both ways: neither customer's
 calls can use the other's tools, sessions or data.
 
 ```bash
