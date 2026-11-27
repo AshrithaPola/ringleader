@@ -1,0 +1,100 @@
+"""Run one call, whatever carries its audio, and save its transcript when it ends."""
+
+import asyncio
+import os
+from collections.abc import Mapping
+from datetime import UTC, datetime
+from typing import Literal
+
+from loguru import logger
+from pipecat.transports.base_transport import BaseTransport
+from pipecat.workers.runner import WorkerRunner
+
+from voice_runtime.config import Deployment
+from voice_runtime.failures import Transfer, fallback_message, render_fallback_audio
+from voice_runtime.observability import ACTIVE_CALLS, CALLS, ERRORS
+from voice_runtime.pipeline import ServicesFactory, build_services, build_worker
+from voice_runtime.transcripts import Transcript, Turn, save_transcript
+
+RENDER_TIMEOUT_S = 15  # off the call path, so generous; a render takes ~2 s
+
+
+class FallbackClip:
+    """The apology rendered ahead of time, for when TTS itself fails (D16)."""
+
+    def __init__(self, deployment: Deployment, env: Mapping[str, str]) -> None:
+        self._deployment, self._env = deployment, env
+        self.audio: bytes | None = None
+        self._render_task: asyncio.Task[None] | None = None
+
+    def get(self) -> bytes | None:
+        """Never waits: a call without the clip only loses the apology if TTS itself fails."""
+        if self.audio is None and (self._render_task is None or self._render_task.done()):
+            self._render_task = asyncio.create_task(self._render())  # ready for the next call
+        return self.audio
+
+    async def _render(self) -> None:
+        self.audio = await render_fallback_audio(
+            self._deployment, self._env["DEEPGRAM_API_KEY"], RENDER_TIMEOUT_S
+        )
+        if self.audio:
+            logger.info("fallback audio ready", text=fallback_message(self._deployment))
+
+
+async def run_call(
+    transport: BaseTransport,
+    deployment: Deployment,
+    env: Mapping[str, str],
+    *,
+    call_id: str,
+    channel: Literal["webrtc", "phone"],
+    fallback_audio: bytes | None = None,
+    transfer: Transfer | None = None,
+    sample_rate: int | None = None,
+    services: ServicesFactory = build_services,
+) -> None:
+    transcript = Transcript(call_id, deployment.customer.id, channel=channel)
+
+    async def transfer_and_record(line: str) -> None:
+        assert transfer
+        await transfer(line)
+        # Spoken by the phone provider, not our TTS, so the aggregators never see it.
+        transcript.turns.append(Turn("agent", line, datetime.now(UTC)))
+
+    with logger.contextualize(call_id=call_id, deployment=deployment.customer.id):
+        worker = build_worker(
+            transport,
+            deployment,
+            env,
+            transcript,
+            fallback_audio,
+            transfer=transfer_and_record if transfer else None,
+            sample_rate=sample_rate,
+            services=services,
+        )
+        CALLS.labels(deployment.customer.id).inc()
+        active = ACTIVE_CALLS.labels(deployment.customer.id)
+        active.inc()
+        logger.info("call started", channel=channel)
+        try:
+            runner = WorkerRunner(handle_sigint=False)  # the web server owns signals
+            await runner.add_workers(worker)
+            await runner.run()
+        finally:
+            active.dec()
+            logger.info("call ended", turns=len(transcript.turns))
+            await _save(transcript, deployment)
+
+
+async def _save(transcript: Transcript, deployment: Deployment) -> None:
+    dsn = os.environ.get("DATABASE_URL")
+    if not dsn:
+        logger.warning("DATABASE_URL not set; transcript not saved")
+        return
+    try:
+        await asyncio.to_thread(save_transcript, dsn, transcript, deployment.pii_redaction)
+        logger.info("transcript saved", turns=len(transcript.turns))
+    except Exception as e:  # the call is over; a lost transcript must not crash the server
+        ERRORS.labels(deployment.customer.id, "transcript_store").inc()
+        # Type only: a database error message can quote the row it rejected.
+        logger.error("transcript save failed", error=type(e).__name__)

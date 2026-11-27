@@ -32,6 +32,10 @@ python_version = "3.12"
 plugins = ["pydantic.mypy"]
 files = ["apps/voice-runtime/src", "scripts"]
 
+[[tool.mypy.overrides]]
+module = ["twilio.*", "pipecat_ai_prebuilt.*"]  # no type information shipped
+ignore_missing_imports = true
+
 [tool.pytest.ini_options]
 testpaths = ["apps/voice-runtime/tests"]
 markers = ["db: needs a running, seeded Postgres (make up && make seed)"]
