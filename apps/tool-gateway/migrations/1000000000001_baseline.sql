@@ -1,4 +1,6 @@
--- Ring Leader clinic domain schema. Idempotent: safe to apply on every `make seed`.
+-- Up Migration
+-- Baseline: the schema as it was when it lived in infra/db/schema.sql (Phase 0-1).
+-- `if not exists` everywhere, so databases created from that file adopt it unchanged.
 -- PHI lives only in `patients` (and appointment.reason). See docs/ARCHITECTURE.md#phi-data-flow.
 -- Every row carries customer_id: one database serves many deployments, scoped by tenant.
 
@@ -87,3 +89,11 @@ create table if not exists transcript_turns (
     spoken_at   timestamptz not null,
     unique (call_id, seq)  -- also the index for the call_id foreign key
 );
+
+-- Down Migration
+drop table if exists transcript_turns;
+drop table if exists calls;
+drop table if exists appointments;
+drop table if exists appointment_slots;
+drop table if exists patients;
+drop table if exists providers;

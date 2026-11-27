@@ -1,50 +1,66 @@
-.PHONY: help up down seed test test-unit lint fmt codegen validate talk serve
+.PHONY: help up down migrate seed test test-unit lint fmt codegen validate talk serve gateway gateway-lint gateway-test
 
 SCHEMA := packages/deployment-schema/deployment.schema.json
 MODELS := apps/voice-runtime/src/voice_runtime/config/models.py
+TOOL_SCHEMA := packages/tool-schema/tools.schema.json
+TOOL_MODELS := apps/voice-runtime/src/voice_runtime/gateway_models.py
+GATEWAY := apps/tool-gateway
+GENERATED := $(MODELS) $(TOOL_MODELS) $(GATEWAY)/src/generated
+# Fills unset variables from .env and never overrides real ones (same rule as the runtime, D16).
+WITH_ENV := uv run --no-sync --env-file .env --
 COMPOSE := docker compose --env-file .env -f infra/docker-compose.yml
 
 help:
-	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-10s %s\n", $$1, $$2}'
+	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-12s %s\n", $$1, $$2}'
 
 .env:
 	cp .env.example .env
 
-up: .env ## Start Postgres, Prometheus and Grafana; wait until Postgres is healthy
+up: .env ## Start Postgres, the tool gateway, Prometheus and Grafana; wait until healthy
 	uv sync
-	$(COMPOSE) up -d --wait
+	$(COMPOSE) up -d --build --wait
 
 down: ## Stop local infra (keeps data volume)
 	$(COMPOSE) down
 
-seed: .env ## Apply DB schema and load synthetic data (idempotent)
+migrate: .env ## Apply database migrations (the tool gateway owns the schema)
+	npm --prefix $(GATEWAY) ci --no-audit --no-fund --silent
+	$(WITH_ENV) npm --prefix $(GATEWAY) run -s migrate
+
+seed: migrate ## Apply migrations and load synthetic data (idempotent)
 	uv run --env-file .env python scripts/seed/seed.py
 
-test: .env ## All tests, including DB tests (needs make up && make seed)
+test: .env ## All Python tests, including DB tests (needs make up && make seed)
 	uv run --env-file .env pytest
 
-test-unit: ## Tests that need no infrastructure
-	uv run pytest -m "not db"
+test-unit: ## Python tests that need no infrastructure
+	uv run pytest -m "not db and not gateway"
 
-lint: ## ruff + mypy + codegen drift + deployment validation
+lint: ## ruff + mypy + gateway typecheck + codegen drift + deployment validation
 	uv run ruff check .
 	uv run ruff format --check .
 	uv run mypy
+	$(MAKE) gateway-lint
 	$(MAKE) codegen
-	git diff --exit-code -- $(MODELS)
+	git diff --exit-code -- $(GENERATED)
+	test -z "`git ls-files --others --exclude-standard -- $(GENERATED)`"
 	$(MAKE) validate
 
 fmt:
 	uv run ruff check --fix .
 	uv run ruff format .
 
-codegen: ## Regenerate Pydantic models from the JSON Schema
-	uv run datamodel-codegen --input $(SCHEMA) --input-file-type jsonschema --output $(MODELS) \
-		--output-model-type pydantic_v2.BaseModel --target-python-version 3.12 \
-		--use-annotated --field-constraints --use-standard-collections --use-union-operator \
-		--extra-fields forbid --disable-timestamp --use-schema-description --use-field-description \
-		--enum-field-as-literal all --use-default --collapse-root-models --use-type-alias \
-		--formatters ruff-format
+DATAMODEL_CODEGEN := uv run datamodel-codegen --input-file-type jsonschema \
+	--output-model-type pydantic_v2.BaseModel --target-python-version 3.12 \
+	--use-annotated --field-constraints --use-standard-collections --use-union-operator \
+	--extra-fields forbid --disable-timestamp --use-schema-description --use-field-description \
+	--enum-field-as-literal all --use-default --collapse-root-models --use-type-alias \
+	--formatters ruff-format
+
+codegen: ## Regenerate Python models and TypeScript types from the JSON Schemas
+	$(DATAMODEL_CODEGEN) --input $(SCHEMA) --output $(MODELS)
+	$(DATAMODEL_CODEGEN) --input $(TOOL_SCHEMA) --output $(TOOL_MODELS)
+	npm --prefix $(GATEWAY) run -s codegen
 
 validate: ## Validate every deployments/*/deployment.yaml
 	uv run python -m voice_runtime.config deployments/*/deployment.yaml
@@ -54,3 +70,13 @@ talk: .env ## Talk to the agent from your browser: http://localhost:8000/client
 
 serve: .env ## Take phone calls through Twilio (see README)
 	uv run --env-file .env python -m voice_runtime.server
+
+gateway: .env ## Run the tool gateway on the host (port 8100) instead of in Docker
+	npm --prefix $(GATEWAY) run -s build
+	$(WITH_ENV) npm --prefix $(GATEWAY) start
+
+gateway-lint: ## Typecheck the tool gateway
+	npm --prefix $(GATEWAY) run -s typecheck
+
+gateway-test: .env ## Tool gateway unit + integration tests (needs make up && make migrate)
+	$(WITH_ENV) npm --prefix $(GATEWAY) test

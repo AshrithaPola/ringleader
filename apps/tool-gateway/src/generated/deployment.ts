@@ -1,0 +1,273 @@
+/* Generated from packages/deployment-schema/deployment.schema.json by scripts/codegen.mjs. Do not edit. */
+
+/**
+ * Open ranges for the day in local time; empty list means closed.
+ *
+ * This interface was referenced by `Deployment`'s JSON-Schema
+ * via the `definition` "DayHours".
+ */
+export type DayHours = TimeRange[];
+/**
+ * snake_case tool id; must exist in the tool gateway registry (checked at startup, not here).
+ *
+ * This interface was referenced by `Deployment`'s JSON-Schema
+ * via the `definition` "ToolName".
+ */
+export type ToolName = string;
+/**
+ * Phone number in E.164 format.
+ *
+ * This interface was referenced by `Deployment`'s JSON-Schema
+ * via the `definition` "E164".
+ */
+export type E164 = string;
+
+/**
+ * Per-customer Ring Leader deployment. One file configures one phone line end to end; no code changes per customer.
+ */
+export interface Deployment {
+  schema_version: 1;
+  customer: Customer;
+  agent: Agent;
+  providers: Providers;
+  business_hours: BusinessHours;
+  tools: Tools;
+  verification: Verification;
+  confirmation: Confirmation;
+  turn_taking: TurnTaking;
+  escalation: Escalation;
+  pii_redaction: PiiRedaction;
+  latency_budget: LatencyBudget;
+  knowledge?: Knowledge;
+}
+/**
+ * This interface was referenced by `Deployment`'s JSON-Schema
+ * via the `definition` "Customer".
+ */
+export interface Customer {
+  /**
+   * Stable slug; used as tenant key in logs, metrics and storage.
+   */
+  id: string;
+  name: string;
+  vertical: "healthcare" | "it_helpdesk" | "retail" | "other";
+}
+/**
+ * This interface was referenced by `Deployment`'s JSON-Schema
+ * via the `definition` "Agent".
+ */
+export interface Agent {
+  persona_name: string;
+  system_prompt: string;
+  /**
+   * Spoken verbatim by TTS when the call connects (no LLM round-trip).
+   */
+  greeting: string;
+  /**
+   * BCP-47 tag, e.g. en-US.
+   */
+  language: string;
+}
+/**
+ * This interface was referenced by `Deployment`'s JSON-Schema
+ * via the `definition` "Providers".
+ */
+export interface Providers {
+  stt: SttProvider;
+  llm: LlmProvider;
+  tts: TtsProvider;
+}
+/**
+ * This interface was referenced by `Deployment`'s JSON-Schema
+ * via the `definition` "SttProvider".
+ */
+export interface SttProvider {
+  provider: "deepgram" | "assemblyai" | "openai";
+  model: string;
+  /**
+   * Domain terms to boost recognition of (provider names, product names).
+   */
+  keywords?: string[];
+}
+/**
+ * This interface was referenced by `Deployment`'s JSON-Schema
+ * via the `definition` "LlmProvider".
+ */
+export interface LlmProvider {
+  provider: "anthropic" | "openai" | "groq" | "google";
+  model: string;
+  /**
+   * How much the model thinks before answering; lower is faster. Omit for the provider default.
+   */
+  effort?: "low" | "medium" | "high";
+  /**
+   * Kept small: spoken replies should be short, and long generations delay end of turn.
+   */
+  max_output_tokens?: number;
+}
+/**
+ * This interface was referenced by `Deployment`'s JSON-Schema
+ * via the `definition` "TtsProvider".
+ */
+export interface TtsProvider {
+  provider: "cartesia" | "elevenlabs" | "deepgram" | "openai";
+  model?: string;
+  voice_id: string;
+  speed?: number;
+}
+/**
+ * This interface was referenced by `Deployment`'s JSON-Schema
+ * via the `definition` "BusinessHours".
+ */
+export interface BusinessHours {
+  /**
+   * IANA zone, e.g. America/New_York. Existence is checked by the loader.
+   */
+  timezone: string;
+  weekly: {
+    mon: DayHours;
+    tue: DayHours;
+    wed: DayHours;
+    thu: DayHours;
+    fri: DayHours;
+    sat: DayHours;
+    sun: DayHours;
+  };
+  holidays?: string[];
+  /**
+   * agent_with_notice: agent still answers but says staff are unavailable for handoff.
+   */
+  after_hours: "agent_with_notice" | "voicemail_message" | "escalate";
+}
+/**
+ * This interface was referenced by `Deployment`'s JSON-Schema
+ * via the `definition` "TimeRange".
+ */
+export interface TimeRange {
+  open: string;
+  close: string;
+}
+/**
+ * This interface was referenced by `Deployment`'s JSON-Schema
+ * via the `definition` "Tools".
+ */
+export interface Tools {
+  enabled: ToolName[];
+}
+/**
+ * This interface was referenced by `Deployment`'s JSON-Schema
+ * via the `definition` "Verification".
+ */
+export interface Verification {
+  /**
+   * Identity facts the caller must state; all must match a single record.
+   *
+   * @minItems 1
+   */
+  required_fields: [
+    "full_name" | "date_of_birth" | "phone_number" | "member_id" | "employee_id" | "email",
+    ...("full_name" | "date_of_birth" | "phone_number" | "member_id" | "employee_id" | "email")[]
+  ];
+  /**
+   * Tools that are refused until the caller is verified. Read-only tools may be left out.
+   */
+  required_for_tools: ToolName[];
+  max_attempts: number;
+}
+/**
+ * How the agent double-checks details before acting, since speech-to-text mishears names and numbers.
+ *
+ * This interface was referenced by `Deployment`'s JSON-Schema
+ * via the `definition` "Confirmation".
+ */
+export interface Confirmation {
+  /**
+   * Fields the caller is asked to spell letter by letter. Empty disables spelling.
+   */
+  spell_fields: ("full_name" | "email")[];
+  /**
+   * Fields read back for a yes before any booking tool is called. Empty disables read-back.
+   */
+  read_back_fields: ("full_name" | "date_of_birth" | "phone_number" | "email" | "requested_time")[];
+}
+/**
+ * While the agent speaks, a caller needs two or more words to interrupt, so backchannels like "mm-hmm" don't cut it off.
+ *
+ * This interface was referenced by `Deployment`'s JSON-Schema
+ * via the `definition` "TurnTaking".
+ */
+export interface TurnTaking {
+  /**
+   * Single words that interrupt the agent on their own (lowercase).
+   */
+  interrupt_words: string[];
+}
+/**
+ * This interface was referenced by `Deployment`'s JSON-Schema
+ * via the `definition` "Escalation".
+ */
+export interface Escalation {
+  handoff_number: E164;
+  handoff_message: string;
+  triggers: {
+    caller_requests_human?: boolean;
+    verification_failed?: boolean;
+    provider_failure?: boolean;
+    max_turns_without_progress?: number;
+    /**
+     * Phrases that escalate immediately (e.g. emergencies).
+     */
+    keywords?: string[];
+  };
+}
+/**
+ * This interface was referenced by `Deployment`'s JSON-Schema
+ * via the `definition` "PiiRedaction".
+ */
+export interface PiiRedaction {
+  enabled: boolean;
+  entities: (
+    | "person_name"
+    | "date_of_birth"
+    | "phone_number"
+    | "email"
+    | "address"
+    | "ssn"
+    | "medical_record_number"
+    | "insurance_id"
+    | "credit_card"
+  )[];
+  /**
+   * mask: typed placeholder such as [NAME], [DOB], [PHONE]; hash: salted hash so joins still work (not supported by the voice runtime yet); remove: drop the span.
+   */
+  strategy: "mask" | "hash" | "remove";
+}
+/**
+ * This interface was referenced by `Deployment`'s JSON-Schema
+ * via the `definition` "LatencyBudget".
+ */
+export interface LatencyBudget {
+  time_to_first_audio_p50_ms: number;
+  time_to_first_audio_p95_ms: number;
+  llm_first_token_ms?: number;
+  tts_first_byte_ms?: number;
+  /**
+   * After this, the agent apologises and escalates instead of leaving dead air.
+   */
+  provider_timeout_ms: number;
+}
+/**
+ * This interface was referenced by `Deployment`'s JSON-Schema
+ * via the `definition` "Knowledge".
+ */
+export interface Knowledge {
+  faqs?: Faq[];
+}
+/**
+ * This interface was referenced by `Deployment`'s JSON-Schema
+ * via the `definition` "Faq".
+ */
+export interface Faq {
+  question: string;
+  answer: string;
+}

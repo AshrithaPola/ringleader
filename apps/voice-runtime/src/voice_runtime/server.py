@@ -26,6 +26,7 @@ from twilio.rest import Client
 
 from voice_runtime.browser import add_browser_routes
 from voice_runtime.config import Deployment, load_deployment
+from voice_runtime.gateway import GatewaySettings
 from voice_runtime.observability import configure_logging
 from voice_runtime.phone import (
     SAMPLE_RATE,
@@ -40,10 +41,21 @@ from voice_runtime.session import FallbackClip, run_call
 DEFAULT_DEPLOYMENT = "deployments/clinic-demo/deployment.yaml"
 DEFAULT_PORT = 8000  # infra/prometheus/prometheus.yml scrapes this port
 PROVIDER_KEYS = ("DEEPGRAM_API_KEY", "ANTHROPIC_API_KEY")
+TWILIO_KEYS = ("TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN", "PUBLIC_BASE_URL")
+GATEWAY_KEYS = ("TOOL_GATEWAY_URL", "TOOL_GATEWAY_TOKEN")
 
 
-def require_provider_keys(env: Mapping[str, str]) -> None:
-    missing = [k for k in PROVIDER_KEYS if not env.get(k, "").strip()]
+def required_settings(deployment: Deployment, *, browser: bool) -> list[str]:
+    return [
+        *PROVIDER_KEYS,
+        *(() if browser else TWILIO_KEYS),
+        *(GATEWAY_KEYS if deployment.tools.enabled else ()),
+    ]
+
+
+def require(env: Mapping[str, str], names: list[str]) -> None:
+    """One error naming every missing setting, so a fresh setup fails once, not five times."""
+    missing = [k for k in names if not env.get(k, "").strip()]
     if missing:
         raise SettingsError(f"missing settings: {', '.join(missing)}")
 
@@ -57,8 +69,10 @@ def create_app(
     twilio_client: Any = None,
     services: ServicesFactory = build_services,
     clip: FallbackClip | None = None,
+    gateway: GatewaySettings | None = None,
 ) -> FastAPI:
-    """twilio: serve phone calls. browser: serve the local WebRTC client."""
+    """twilio: serve phone calls. browser: serve the local WebRTC client.
+    gateway: the tool gateway; without it the agent has no tools."""
     clip = clip or FallbackClip(deployment, env)
     client = twilio_client
     webrtc = None
@@ -101,6 +115,7 @@ def create_app(
                 transfer=transfer_for(client, settings, deployment, call_sid),
                 sample_rate=SAMPLE_RATE,
                 services=services,
+                gateway=gateway,
             )
 
         app.include_router(twilio_router(deployment, settings, on_stream))
@@ -116,6 +131,7 @@ def create_app(
                 channel="webrtc",
                 fallback_audio=clip.get(),
                 services=services,
+                gateway=gateway,
             )
 
         webrtc = add_browser_routes(app, on_session)
@@ -130,14 +146,15 @@ def main(argv: list[str] | None = None) -> None:
 
     load_dotenv(Path(".env"), override=False)  # never over a variable that is already set
     env = os.environ
+    deployment = load_deployment(Path(env.get("DEPLOYMENT", DEFAULT_DEPLOYMENT)))
     try:
-        require_provider_keys(env)
+        require(env, required_settings(deployment, browser=args.browser))
         twilio = None if args.browser else TwilioSettings.from_env(env)
+        gateway = GatewaySettings.from_env(env) if deployment.tools.enabled else None
     except SettingsError as e:
         sys.exit(f"voice-runtime: {e}. Set them in the environment or .env (see README).")
-    deployment = load_deployment(Path(env.get("DEPLOYMENT", DEFAULT_DEPLOYMENT)))
     configure_logging(env.get("LOG_LEVEL", "INFO"))
-    app = create_app(deployment, env, twilio=twilio, browser=args.browser)
+    app = create_app(deployment, env, twilio=twilio, browser=args.browser, gateway=gateway)
     # The browser routes have no authentication, so they never listen beyond this machine.
     host = "127.0.0.1" if args.browser else env.get("HOST", "127.0.0.1")
     port = int(env.get("PORT", DEFAULT_PORT))
