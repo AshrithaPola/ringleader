@@ -36,6 +36,8 @@ export interface GatewayConfig {
   host: string;
   databaseUrl: string;
   deployments: DeploymentContext[];
+  /** The dashboard's read-only API (D30); off when unset. */
+  adminToken?: string;
 }
 
 export function deploymentContext(deployment: Deployment, token: string): DeploymentContext {
@@ -111,10 +113,20 @@ export function loadConfig(env: NodeJS.ProcessEnv): GatewayConfig {
   if (new Set(tokens).size !== tokens.length) {
     throw new ConfigError("each deployment needs its own token, so one can't act as another");
   }
+  const adminToken = env.ADMIN_TOKEN?.trim() || undefined;
+  if (adminToken !== undefined) {
+    if (adminToken.length < MIN_TOKEN_LENGTH) {
+      throw new ConfigError(`ADMIN_TOKEN must be at least ${MIN_TOKEN_LENGTH} characters`);
+    }
+    if (tokens.includes(adminToken)) {
+      throw new ConfigError("ADMIN_TOKEN must differ from every deployment's token");
+    }
+  }
   return {
     port: Number(env.PORT ?? 8100),
     host: env.HOST ?? "127.0.0.1",
     databaseUrl: env.DATABASE_URL.trim(),
     deployments: contexts.map((c) => c.ctx),
+    adminToken,
   };
 }
