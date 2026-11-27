@@ -1,7 +1,7 @@
-import { Body, Controller, Get, Headers, HttpCode, Inject, Param, Post, Res } from "@nestjs/common";
+import { Body, Controller, Get, Headers, HttpCode, Inject, Param, Post, Req, Res } from "@nestjs/common";
 import type { Response } from "express";
 import type { GatewayConfig } from "../config.js";
-import { Public } from "../auth.guard.js";
+import { Public, type ScopedRequest } from "../auth.guard.js";
 import { CONFIG } from "../tokens.js";
 import { ToolsService } from "./tools.service.js";
 
@@ -15,7 +15,7 @@ export class ToolsController {
   @Public(true)
   @Get("healthz")
   healthz() {
-    return { status: "ok", deployment: this.config.deployment.customer.id };
+    return { status: "ok", deployments: this.config.deployments.map((d) => d.customerId) };
   }
 
   @Post("tools/:name")
@@ -24,9 +24,10 @@ export class ToolsController {
     @Param("name") name: string,
     @Headers("x-call-id") callId: string | undefined,
     @Body() body: unknown,
+    @Req() req: ScopedRequest,
     @Res({ passthrough: true }) res: Response,
   ): Promise<unknown> {
-    const result = await this.tools.run(name, callId, body);
+    const result = await this.tools.run(req.deployment!, name, callId, body);
     res.status(result.status);
     return result.body;
   }

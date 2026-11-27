@@ -3,6 +3,7 @@ import type { ErrorCode, Slot } from "./generated/tools.js";
 export const STATUS: Record<ErrorCode, number> = {
   invalid_request: 400,
   unauthorized: 401,
+  wrong_deployment: 403,
   verification_required: 403,
   verification_locked: 403,
   tool_not_enabled: 404,

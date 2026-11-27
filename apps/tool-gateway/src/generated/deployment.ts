@@ -21,6 +21,11 @@ export type ToolName = string;
  * via the `definition` "E164".
  */
 export type E164 = string;
+/**
+ * This interface was referenced by `Deployment`'s JSON-Schema
+ * via the `definition` "NodeName".
+ */
+export type NodeName = string;
 
 /**
  * Per-customer Ring Leader deployment. One file configures one phone line end to end; no code changes per customer.
@@ -39,6 +44,7 @@ export interface Deployment {
   pii_redaction: PiiRedaction;
   latency_budget: LatencyBudget;
   knowledge?: Knowledge;
+  flow?: Flow;
 }
 /**
  * This interface was referenced by `Deployment`'s JSON-Schema
@@ -165,8 +171,8 @@ export interface Verification {
    * @minItems 1
    */
   required_fields: [
-    "full_name" | "date_of_birth" | "phone_number" | "member_id" | "employee_id" | "email",
-    ...("full_name" | "date_of_birth" | "phone_number" | "member_id" | "employee_id" | "email")[]
+    "full_name" | "date_of_birth" | "phone_number" | "member_id" | "employee_id" | "email" | "phone_last4",
+    ...("full_name" | "date_of_birth" | "phone_number" | "member_id" | "employee_id" | "email" | "phone_last4")[]
   ];
   /**
    * Tools that are refused until the caller is verified. Read-only tools may be left out.
@@ -186,9 +192,11 @@ export interface Confirmation {
    */
   spell_fields: ("full_name" | "email")[];
   /**
-   * Fields read back for a yes before any booking tool is called. Empty disables read-back.
+   * Fields read back for a yes before any tool that changes something is called. Empty disables read-back.
    */
-  read_back_fields: ("full_name" | "date_of_birth" | "phone_number" | "email" | "requested_time")[];
+  read_back_fields: (
+    "full_name" | "date_of_birth" | "phone_number" | "email" | "requested_time" | "employee_id" | "ticket_details"
+  )[];
 }
 /**
  * While the agent speaks, a caller needs two or more words to interrupt, so backchannels like "mm-hmm" don't cut it off.
@@ -219,6 +227,10 @@ export interface Escalation {
      */
     keywords?: string[];
   };
+  /**
+   * What to tell a caller who reports an emergency when nobody can take the call (after hours). Default: hang up and call 911.
+   */
+  emergency_instruction?: string;
 }
 /**
  * This interface was referenced by `Deployment`'s JSON-Schema
@@ -236,6 +248,7 @@ export interface PiiRedaction {
     | "medical_record_number"
     | "insurance_id"
     | "credit_card"
+    | "employee_id"
   )[];
   /**
    * mask: typed placeholder such as [NAME], [DOB], [PHONE]; hash: salted hash so joins still work (not supported by the voice runtime yet); remove: drop the span.
@@ -270,4 +283,69 @@ export interface Knowledge {
 export interface Faq {
   question: string;
   answer: string;
+}
+/**
+ * The conversation graph (D26). Optional: without it the runtime uses its built-in appointment-scheduling graph. Escalation to a person is available from every node; tools a node lists must be enabled, and a node that lists a tool needing a verified caller must set requires_verified.
+ *
+ * This interface was referenced by `Deployment`'s JSON-Schema
+ * via the `definition` "Flow".
+ */
+export interface Flow {
+  start: NodeName;
+  nodes: {
+    [k: string]: FlowNode | undefined;
+  };
+}
+/**
+ * This interface was referenced by `Deployment`'s JSON-Schema
+ * via the `definition` "FlowNode".
+ */
+export interface FlowNode {
+  /**
+   * What the agent does in this node (developer instruction).
+   */
+  task: string;
+  /**
+   * Say agent.greeting on entry and wait for the caller (the start node).
+   */
+  speak_greeting?: boolean;
+  /**
+   * The node can only be entered once the caller is verified (enforced in code).
+   */
+  requires_verified?: boolean;
+  /**
+   * Gateway tools the node exposes.
+   */
+  tools?: ToolName[];
+  /**
+   * Where to go after a tool succeeds; a tool not listed stays in the node.
+   */
+  next?: {
+    [k: string]: NodeName | undefined;
+  };
+  /**
+   * For a verification tool: where to go once the caller is verified.
+   */
+  on_verified?: string;
+  /**
+   * Transitions the agent picks from (no arguments).
+   */
+  choices?: FlowChoice[];
+  /**
+   * Say goodbye and end the call on entry.
+   */
+  end_call?: boolean;
+}
+/**
+ * This interface was referenced by `Deployment`'s JSON-Schema
+ * via the `definition` "FlowChoice".
+ */
+export interface FlowChoice {
+  name: ToolName;
+  description: string;
+  to: NodeName;
+  /**
+   * What the caller wants, in a few words, for the transfer briefing (e.g. "report a problem").
+   */
+  label?: string;
 }

@@ -14,6 +14,7 @@ import type * as T from "../generated/tools.js";
 import { ToolFailure } from "../errors.js";
 import { isoInZone, withinBusinessHours } from "../hours.js";
 import type { ToolName } from "../contract.js";
+import { TICKETING_HANDLERS } from "./ticketing.js";
 
 export interface ToolContext {
   db: PoolClient;
@@ -23,11 +24,23 @@ export interface ToolContext {
   now: Date;
   /** Set by ToolsService from call_sessions before the handler runs. */
   patientId: string | null;
+  employeeId: string | null;
   /** Filled in by handlers for the audit row. */
-  audit: { patientId?: string | null; appointmentId?: string; replayed?: boolean };
+  audit: {
+    patientId?: string | null;
+    employeeId?: string | null;
+    appointmentId?: string;
+    replayed?: boolean;
+  };
 }
 
-type Handler = (ctx: ToolContext, req: never) => Promise<unknown>;
+/** Whom this call has verified as, per kind (call_sessions). */
+export interface Subjects {
+  patient: string | null;
+  employee: string | null;
+}
+
+export type Handler = (ctx: ToolContext, req: never) => Promise<unknown>;
 
 const UNIQUE_VIOLATION = "23505";
 const ALTERNATIVES = 3;
@@ -243,7 +256,7 @@ async function ownAppointment(ctx: ToolContext, id: string) {
   return appt;
 }
 
-export const HANDLERS: Record<ToolName, Handler> = {
+const SCHEDULING_HANDLERS = {
   async verify_caller(ctx, req: T.VerifyCallerRequest): Promise<T.VerifyCallerResponse> {
     const max = ctx.deployment.verification.max_attempts;
     await ctx.db.query(
@@ -416,7 +429,10 @@ export const HANDLERS: Record<ToolName, Handler> = {
     const e = ctx.deployment.escalation;
     return { handoff_number: e.handoff_number, handoff_message: e.handoff_message };
   },
-};
+} satisfies Record<string, Handler>;
+
+/** Every tool the gateway has. A deployment enables a subset (tools.enabled). */
+export const HANDLERS: Record<ToolName, Handler> = { ...SCHEDULING_HANDLERS, ...TICKETING_HANDLERS };
 
 /** Stable hash of a request without its idempotency key: a reused key must carry the same body. */
 export function requestHash(tool: string, body: Record<string, unknown>): string {

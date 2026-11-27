@@ -28,6 +28,7 @@ jobs:
       DATABASE_URL: postgresql://ringleader:ringleader-local-only@localhost:5433/ringleader
       TOOL_GATEWAY_URL: http://127.0.0.1:8100
       TOOL_GATEWAY_TOKEN: ci-only-token-not-a-secret-0123456789abcdef
+      TOOL_GATEWAY_TOKEN_IT_HELPDESK_DEMO: ci-only-helpdesk-token-not-a-secret-0123456789
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: astral-sh/setup-uv@v10.3.3
@@ -49,7 +50,9 @@ jobs:
       - name: Start the tool gateway
         run: |
           npm --prefix apps/tool-gateway run -s build
-          nohup node apps/tool-gateway/dist/src/main.js > gateway.log 2>&1 &
+          DEPLOYMENTS=deployments/clinic-demo/deployment.yaml,deployments/it-helpdesk-demo/deployment.yaml \
+          TOOL_GATEWAY_TOKEN_CLINIC_DEMO="$TOOL_GATEWAY_TOKEN" \
+            nohup node apps/tool-gateway/dist/src/main.js > gateway.log 2>&1 &
           for i in $(seq 1 30); do curl -sf "$TOOL_GATEWAY_URL/healthz" && exit 0; sleep 1; done
           cat gateway.log; exit 1
       - name: Python tests (including the client-gateway contract tests)

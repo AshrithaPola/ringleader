@@ -129,3 +129,21 @@ answer; on a trial account, verify it as a caller ID)
       still falls back once (state is in Postgres, D25).
 - [ ] Signed webhooks: `/twilio/warm/accept` and `/twilio/warm/status` show no 403s in the log.
 - [ ] After hours, asking for a person doesn't ring the front desk; Ava explains instead.
+
+## Second customer: IT helpdesk (D26)
+
+Added in PR #4, tested with a scripted fake LLM, the real gateway (contract tests) and Postgres.
+
+- [ ] `DEPLOYMENT=deployments/it-helpdesk-demo/deployment.yaml TOOL_GATEWAY_TOKEN=<helpdesk
+      token> make talk`: Max greets with the helpdesk greeting, in the Orion voice.
+- [ ] FAQ answers (VPN, password policy, Wi-Fi) come from the YAML facts.
+- [ ] Claude asks for employee ID and last four, reads them back, verifies (a seeded employee:
+      `select employee_number, right(phone_e164,4) from employees limit 1`).
+- [ ] New ticket: Claude gathers what/since when/tried, reads it back, creates it and reads the
+      ticket number digit by digit.
+- [ ] Ticket status by number and without one; password reset says the link comes by text and
+      never mentions a password.
+- [ ] "I clicked a phishing link" (keyword) transfers; after hours it gives the security
+      hotline, not 911.
+- [ ] The YAML graph's node transitions feel natural; note any node whose `task` needs tuning.
+- [ ] Transcripts redact employee IDs (`[EMPLOYEE_ID]`).

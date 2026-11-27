@@ -222,6 +222,7 @@ class ToolError(BaseModel):
         "invalid_request",
         "unauthorized",
         "tool_not_enabled",
+        "wrong_deployment",
         "verification_required",
         "verification_locked",
         "not_found",
@@ -238,6 +239,124 @@ class ToolError(BaseModel):
     alternatives: list[Slot] | None = None
     """
     Other open slots, with slot_unavailable.
+    """
+
+
+class Ticket(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    ticket_number: Annotated[str, Field(pattern="^[A-Z]{2,5}-[0-9]{4,8}$")]
+    """
+    Human-readable, e.g. INC-004211. Fine to read aloud.
+    """
+    category: Literal["vpn", "password", "wifi", "email", "hardware", "software", "access", "other"]
+    priority: Literal["low", "normal", "high"]
+    status: Literal["open", "in_progress", "waiting_on_user", "resolved", "closed"]
+    created_at: AwareDatetime
+
+
+class VerifyEmployeeRequest(BaseModel):
+    """
+    Check the caller is an employee. Ask for their employee ID and the last four digits of the phone number on file, read them back, then call this.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    employee_id: Annotated[str, Field(pattern="^[A-Za-z]?[0-9]{4,8}$")]
+    """
+    As printed on their badge, e.g. E10234.
+    """
+    phone_last4: Annotated[str, Field(pattern="^[0-9]{4}$")]
+
+
+class VerifyEmployeeResponse(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    verified: bool
+    attempts_remaining: Annotated[int, Field(ge=0)]
+    """
+    0 means verification is locked for this call; offer a transfer.
+    """
+
+
+class CreateTicketRequest(BaseModel):
+    """
+    Open a support ticket for the verified employee, after reading the problem back and getting a yes.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    category: Literal["vpn", "password", "wifi", "email", "hardware", "software", "access", "other"]
+    summary: Annotated[str, Field(max_length=500, min_length=5)]
+    """
+    The problem in the caller's words: what, since when, what they tried.
+    """
+    priority: Literal["low", "normal", "high"] | None = "normal"
+    """
+    high only if they can't work at all.
+    """
+    idempotency_key: Annotated[str, Field(pattern="^[A-Za-z0-9:_.-]{8,200}$")]
+    """
+    Unique per intended change. A retry with the same key returns the first result and never changes anything twice.
+    """
+
+
+class CreateTicketResponse(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    ticket: Ticket
+
+
+class GetTicketStatusRequest(BaseModel):
+    """
+    Look up the verified employee's tickets: one by number, or their open ones.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    ticket_number: Annotated[str | None, Field(pattern="^[A-Za-z]{2,5}-?[0-9]{4,8}$")] = None
+    """
+    If they gave one, e.g. INC-004211.
+    """
+
+
+class GetTicketStatusResponse(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    tickets: list[Ticket]
+
+
+class RequestPasswordResetRequest(BaseModel):
+    """
+    Request a password reset for the verified employee. The reset link goes to their phone on file; never read or set a password on the call.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    system: Literal["sso", "email", "vpn", "laptop"]
+    idempotency_key: Annotated[str, Field(pattern="^[A-Za-z0-9:_.-]{8,200}$")]
+    """
+    Unique per intended change. A retry with the same key returns the first result and never changes anything twice.
+    """
+
+
+class RequestPasswordResetResponse(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    request_id: UUID
+    status: Literal["pending"]
+    delivery: str
+    """
+    Where the link goes, safe to say, e.g. "a text to your phone ending in the digits you gave".
     """
 
 
@@ -264,3 +383,11 @@ class ToolContract(BaseModel):
     escalate_to_human: EscalateToHumanRequest | None = None
     escalate_to_human_response: EscalateToHumanResponse | None = None
     error: ToolError | None = None
+    verify_employee: VerifyEmployeeRequest | None = None
+    verify_employee_response: VerifyEmployeeResponse | None = None
+    create_ticket: CreateTicketRequest | None = None
+    create_ticket_response: CreateTicketResponse | None = None
+    get_ticket_status: GetTicketStatusRequest | None = None
+    get_ticket_status_response: GetTicketStatusResponse | None = None
+    request_password_reset: RequestPasswordResetRequest | None = None
+    request_password_reset_response: RequestPasswordResetResponse | None = None

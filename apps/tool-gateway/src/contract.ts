@@ -15,14 +15,23 @@ export const TOOL_NAMES = [
   "reschedule_appointment",
   "cancel_appointment",
   "escalate_to_human",
+  "verify_employee",
+  "create_ticket",
+  "get_ticket_status",
+  "request_password_reset",
 ] as const;
 export type ToolName = (typeof TOOL_NAMES)[number];
+
+/** Who a tool works on, once verified: a clinic's patient or a company's employee. */
+export type SubjectKind = "patient" | "employee";
 
 interface CatalogEntry {
   request: string;
   response: string;
   requires_verified_caller: boolean;
-  changes_bookings: boolean;
+  changes_records: boolean;
+  subject: SubjectKind | null;
+  verifies?: SubjectKind;
 }
 
 export interface JsonSchema {
