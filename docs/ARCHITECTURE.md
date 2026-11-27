@@ -87,6 +87,26 @@ in code: the patient comes from the call's verified session, never from the requ
 `verification.required_for_tools` can only add tools to the gated set. An unverified caller can
 still hear available slots and FAQ answers, which contain no PHI.
 
+## Conversation graph (Phase 2, D24)
+
+```mermaid
+flowchart LR
+    greet -->|start_verification| verify
+    verify -->|verified, by the gateway| request
+    verify -->|locked| esc
+    request -->|book / reschedule| offer[offer_slots]
+    request -->|cancel| confirm
+    offer -->|choose_slot: an offered slot| confirm
+    confirm -->|done| wrap[wrap_up] -->|end_call| endn[end]
+    confirm -->|slot taken / closed| offer
+    any((any node)) -->|escalate_to_human,<br/>or a keyword in code| esc{open?}
+    esc -->|yes| transfer[warm transfer]
+    esc -->|no| after[after_hours]
+```
+
+Nodes after `verify` can't be built until the gateway has verified the caller, and each node
+exposes only its own tools (plus `escalate_to_human`).
+
 ## Tool call path (Phase 2)
 
 ```mermaid

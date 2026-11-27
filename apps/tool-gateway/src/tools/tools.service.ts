@@ -79,6 +79,12 @@ export class ToolsService {
     let patientId: string | null = null;
     try {
       await client.query("begin");
+      // Every call that uses a tool has a session row: warm transfers (D25) hang off it.
+      await client.query(
+        `insert into call_sessions (call_id, customer_id) values ($1, $2)
+         on conflict (call_id) do nothing`,
+        [callId, this.config.deployment.customer.id],
+      );
       patientId = await this.verifiedPatient(client, callId);
       const gated =
         entry.requires_verified_caller ||

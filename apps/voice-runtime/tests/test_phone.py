@@ -36,11 +36,12 @@ from voice_runtime.transcripts import Transcript
 CLINIC = load_deployment(Path(__file__).parents[3] / "deployments/clinic-demo/deployment.yaml")
 SID, TOKEN, CALL = "AC" + "0" * 32, "test-auth-token", "CA" + "1" * 32
 PUBLIC = "https://ring.example.test"
-SETTINGS = TwilioSettings(SID, TOKEN, PUBLIC)
+SETTINGS = TwilioSettings(SID, TOKEN, PUBLIC, "+12025550100")
 ENV = {
     "TWILIO_ACCOUNT_SID": SID,
     "TWILIO_AUTH_TOKEN": TOKEN,
     "PUBLIC_BASE_URL": PUBLIC,
+    "TWILIO_PHONE_NUMBER": "+12025550100",
 }
 
 

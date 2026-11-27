@@ -41,6 +41,9 @@ ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 testpaths = ["apps/voice-runtime/tests"]
+# A hung async test fails with a stack dump instead of hanging the run (or CI).
+faulthandler_timeout = 60
+faulthandler_exit_on_timeout = true
 markers = [
     "db: needs a running, seeded Postgres (make up && make seed)",
     "gateway: needs the tool gateway running against that database (make up)",

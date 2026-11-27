@@ -89,3 +89,43 @@ model and live call exercise.
 - [ ] `tool_audit_log` rows for the test calls hold placeholders, never names or DOBs.
 - [ ] Tool latency: note how long a tool turn takes end to end (filler should cover gaps
       over ~1.5 s).
+
+## Phase 2: conversation graph (Pipecat Flows) and warm transfer
+
+Added in PR #3, tested with a scripted fake LLM, a fake gateway and a mocked Twilio client.
+These rows need a real model, real speech and a real phone.
+
+**Graph with a real LLM**
+- [ ] Each node's behaviour sounds natural: greeting, asks for name and spelling and DOB, reads
+      back, offers two or three times, reads back before booking, wraps up and says goodbye.
+- [ ] Claude moves through the graph with the right tool at each step (`tool call` and Flows
+      `Setting node` log lines) and never tries to book from greet or verify.
+- [ ] FAQ questions ("where do I park?") are answered from any node without breaking the flow.
+- [ ] Caller changes their mind mid-flow ("actually, reschedule instead"): change_request works.
+- [ ] Slot taken between offer and confirm: Claude apologizes and offers the alternatives.
+- [ ] Gateway stopped mid-call: Claude doesn't claim success and offers a transfer.
+- [ ] Saying "I have chest pain" in any node triggers the transfer even if Claude doesn't call
+      escalate (keyword path); after hours, Claude tells the caller to call 911.
+- [ ] Turn latency with Flows (context and tool updates per node) is not noticeably worse than
+      the Phase 1 numbers.
+
+**Warm transfer on a real phone** (needs `TWILIO_PHONE_NUMBER`, a front desk phone you can
+answer; on a trial account, verify it as a caller ID)
+- [ ] Ask for a person: you hear "please hold" and Twilio's hold music; Ava's stream ends.
+- [ ] The front desk phone rings from your Twilio number; the briefing is understandable and
+      contains no name, DOB or phone number; "press 1" works and connects you to the caller.
+- [ ] Don't answer: after ~25 s the caller hears the "sorry for the wait" line and the front
+      desk is dialled directly (cold fallback); with no answer there either, the apology plays.
+- [ ] Answer but don't press 1 (or press 2): same fallback.
+- [ ] Let voicemail answer: it can't press 1, so the fallback happens.
+- [ ] The caller hangs up while the front desk phone is still ringing: it stops ringing.
+- [ ] The caller hangs up while staff hear the briefing: staff hear "the caller has
+      disconnected" and the call ends; pressing 1 doesn't join an empty conference.
+- [ ] Staff and caller connected, then the caller hangs up: staff hear "the caller has
+      disconnected".
+- [ ] Check the real conference callback fields (`StatusCallbackEvent=participant-leave`, the
+      leaving participant's `CallSid`, `conference-end`) match what `warm.py` expects.
+- [ ] Restart `make serve` while a caller is on hold: pressing 1 still connects; not answering
+      still falls back once (state is in Postgres, D25).
+- [ ] Signed webhooks: `/twilio/warm/accept` and `/twilio/warm/status` show no 403s in the log.
+- [ ] After hours, asking for a person doesn't ring the front desk; Ava explains instead.

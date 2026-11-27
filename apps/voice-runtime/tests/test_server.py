@@ -48,7 +48,10 @@ def test_startup_names_missing_provider_keys(tmp_path: Path) -> None:
 def test_startup_names_missing_twilio_settings(tmp_path: Path) -> None:
     result = _run_server(tmp_path, KEYS)
     assert result.returncode == 1
-    expected = "TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, PUBLIC_BASE_URL, TOOL_GATEWAY_URL"
+    expected = (
+        "TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, PUBLIC_BASE_URL, TWILIO_PHONE_NUMBER, "
+        "TOOL_GATEWAY_URL"
+    )
     assert expected in result.stderr
     assert "Traceback" not in result.stderr
 
@@ -56,6 +59,7 @@ def test_startup_names_missing_twilio_settings(tmp_path: Path) -> None:
 def test_real_environment_wins_over_dotenv(tmp_path: Path) -> None:
     # .env supplies the keys we lack, but must not override PUBLIC_BASE_URL, which is set.
     dotenv = {**KEYS, **GATEWAY, "TWILIO_ACCOUNT_SID": "AC1", "TWILIO_AUTH_TOKEN": "t"}
+    dotenv["TWILIO_PHONE_NUMBER"] = "+12025550100"
     dotenv["PUBLIC_BASE_URL"] = "https://from-dotenv.example.test"
     (tmp_path / ".env").write_text("".join(f"{k}={v}\n" for k, v in dotenv.items()))
     result = _run_server(tmp_path, {"PUBLIC_BASE_URL": "http://from-real-env"})

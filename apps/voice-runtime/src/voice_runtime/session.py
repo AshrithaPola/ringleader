@@ -12,11 +12,11 @@ from pipecat.workers.runner import WorkerRunner
 
 from voice_runtime.config import Deployment
 from voice_runtime.failures import Transfer, fallback_message, render_fallback_audio
+from voice_runtime.flows import CallFlow, WarmTransfer
 from voice_runtime.gateway import GatewayClient, GatewaySettings
 from voice_runtime.observability import ACTIVE_CALLS, CALLS, ERRORS
 from voice_runtime.pipeline import ServicesFactory, build_services, build_worker
 from voice_runtime.redaction import redactor_for
-from voice_runtime.tools import tools_for
 from voice_runtime.transcripts import Transcript, Turn, save_transcript
 
 RENDER_TIMEOUT_S = 15  # off the call path, so generous; a render takes ~2 s
@@ -57,6 +57,7 @@ async def run_call(
     services: ServicesFactory = build_services,
     gateway: GatewaySettings | None = None,
     gateway_client: GatewayClient | None = None,
+    warm_transfer: WarmTransfer | None = None,
 ) -> None:
     """gateway: the tool gateway to use (a client is made per call); gateway_client: a ready one."""
     transcript = Transcript(call_id, deployment.customer.id, channel=channel)
@@ -78,7 +79,14 @@ async def run_call(
             transfer=transfer_and_record if transfer else None,
             sample_rate=sample_rate,
             services=services,
-            tools=tools_for(deployment, client, transfer_and_record if transfer else None),
+            flow=CallFlow(
+                deployment,
+                client,
+                transfer=transfer_and_record if transfer else None,
+                warm_transfer=warm_transfer,
+            )
+            if client
+            else None,
         )
         CALLS.labels(deployment.customer.id).inc()
         active = ACTIVE_CALLS.labels(deployment.customer.id)

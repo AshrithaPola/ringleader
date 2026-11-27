@@ -1,0 +1,61 @@
+# Overnight log
+
+Unattended run started 2026-11-27; resumed the same day after the Mac slept partway through
+item 1. The morning summary goes at the top when the run finishes.
+
+## The queue and rules (copied so a stopped run can resume)
+
+Rules:
+- No API keys exist. Never call a real provider or paid service, never install ngrok.
+- One branch and PR per item. When CI is green and the diff is self-reviewed, merge with a merge
+  commit, delete the branch, pull main, start the next item.
+- If an item is blocked, record why here, leave its PR open and unmerged, move on.
+- Never force-push, rewrite history, or touch .env values beyond adding new non-secret settings.
+- Update this log after every item (what was done, PR link, tests, open questions).
+- Keep docs/LIVE_VERIFICATION.md updated with anything only mock-tested.
+- Record decisions in docs/DECISIONS.md.
+
+Queue:
+1. PR #3 fixes, then merge: (a) caller hangs up on hold -> cancel the front-desk call and end the
+   conference; if staff already joined, play "the caller has disconnected" and end.
+   (b) Persist warm-transfer state in Postgres (new migration, tied to call_sessions), with a
+   restart test.
+2. IT helpdesk deployment (second customer): deployments/it-helpdesk-demo/deployment.yaml
+   (persona, greeting, FAQs: VPN, password policy, Wi-Fi; hours, voice, escalation); its own
+   Flows graph from config: greet -> verify employee (employee ID + last 4 of phone) -> triage ->
+   create ticket / check ticket status / password-reset request -> wrap up, plus escalation from
+   any node. Gateway tools verify_employee, create_ticket, get_ticket_status,
+   request_password_reset; same rules (verified session, idempotency, redacted audit, seeded
+   fake data scoped by customer_id). No helpdesk-specific branches in core code: make the
+   platform more configurable instead and record each change. Tests include cross-customer
+   isolation both ways. README section "Two customers, one platform".
+3. Observability: OpenTelemetry, one trace per call across voice-runtime -> gateway (trace
+   context over HTTP), spans for STT, LLM, TTS, each Flows node, each tool call. Grafana Tempo +
+   Loki in docker-compose, logs carrying trace_id. Dashboards: per-call trace view, latency by
+   stage, tool error rate, transfers. Tests with an in-memory exporter.
+4. Presidio post-call redaction: module with Microsoft Presidio + custom recognizers (spoken
+   DOB, MRN/member IDs, employee IDs), run after the rule-based pass; tests showing what it
+   catches that rules miss (uncued name, bare-digit dates); limits recorded; output to a
+   redacted_transcripts table (not Snowflake yet).
+5. Phase 3 eval harness, plumbing only: YAML scenarios for both customers (happy paths,
+   unverified caller trying to book, slot taken, after-hours, emergency phrase, asks for a
+   human, interruptions); scorers (task success, verification-before-action, correct escalation,
+   read-back done, no PII in logs, latency fields); runner driving the pipeline with a simulated
+   caller against the scripted fake LLM; real-LLM runs marked pending; CI job gating on the
+   fake-LLM evals; README results table marked "pending live run".
+6. If time remains: Phase 5 dashboard (React + TypeScript, Vite): calls list, call detail
+   (redacted transcript, outcome, transfers, trace link), per-customer config viewer; a small
+   read-only API in the gateway on seeded fake data.
+
+Finish: morning summary at the top (what merged, what's open and why, test counts, decisions to
+review, next steps that need API keys).
+
+## Progress
+
+### Item 1: PR #3 fixes
+- Branch `phase-2-flows`, PR https://github.com/AshrithaPola/ringleader/pull/3
+- Done: caller hang-up on hold (ringing / hearing the briefing / joined), the race where the
+  caller leaves before the staff call id is known, warm-transfer state in Postgres (migration 4,
+  FK to call_sessions; the gateway now creates a session row on every tool call), restart tests
+  against real Postgres. Decision D25.
+- Tests: warm 25 (3 against real Postgres), gateway 63.

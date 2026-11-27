@@ -501,6 +501,16 @@ describe("escalate_to_human", () => {
     const [row] = await auditRows(callId);
     expect(row.request).toEqual({ reason: "caller_requested", summary: "[TEXT]" });
   });
+
+  it("creates the call's session row, which warm transfers hang off (D25)", async () => {
+    const callId = randomUUID();
+    await f.call("escalate_to_human", { reason: "other" }, { callId });
+    const { rows } = await f.db.query(
+      "select customer_id, verified_patient_id from call_sessions where call_id = $1",
+      [callId],
+    );
+    expect(rows).toEqual([{ customer_id: f.customerId, verified_patient_id: null }]);
+  });
 });
 
 describe("audit log", () => {
