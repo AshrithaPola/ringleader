@@ -160,5 +160,7 @@ Tempo as one trace; logs reached Loki; Grafana loaded everything), but not with 
 - [ ] A phone call's trace includes the warm transfer span; the transfers panel counts it.
 - [ ] From a log line in Grafana, the trace link opens the right trace; from a span, "logs for
       this span" finds the lines.
-- [ ] No transcript text, names or DOBs in any span attribute or Loki line at `LOG_LEVEL=INFO`.
+- [ ] No transcript text, names or DOBs in any span attribute or Loki line at `LOG_LEVEL=INFO`
+      (inspect a real call's llm, tts and stt spans in Tempo: `DropContent` should have removed
+      input/output/text/transcript). Re-check after every Pipecat upgrade.
 - [ ] Overhead: turn latency with tracing on vs off is within noise.
