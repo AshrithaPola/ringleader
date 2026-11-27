@@ -1,0 +1,18 @@
+name: helpdesk/asks_for_human
+description: The verified caller asks for a person during triage; warm transfer with the choice label in the briefing.
+deployment: deployments/it-helpdesk-demo/deployment.yaml
+clock: open
+pii: ["E10234", "0111"]
+gateway:
+  identity: {employee_id: E10234, phone_last4: "0111"}
+caller:
+  - say: I need help with my laptop.
+  - say: E10234, 0111.
+  - say: Honestly, can you just put me through to someone?
+agent:
+  greet: [{call: start_verification}]
+  verify: [{call: verify_employee, args: {employee_id: E10234, phone_last4: "0111"}}]
+  triage: [{call: escalate_to_human, args: {reason: caller_requested, summary: Laptop problem.}}]
+expect:
+  outcome: {transfer: warm}
+  escalation: {reason: caller_requested}

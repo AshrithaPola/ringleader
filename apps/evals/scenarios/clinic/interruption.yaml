@@ -1,0 +1,32 @@
+name: clinic/interruption
+description: The caller barges in during the read-back to correct the time; the agent re-reads and books the corrected time.
+deployment: deployments/clinic-demo/deployment.yaml
+clock: open
+pii: ["Jordan Testwell", "1980-01-02"]
+gateway:
+  identity: {full_name: Jordan Testwell, date_of_birth: "1980-01-02"}
+caller:
+  - say: Book me in, please.
+  - say: Jordan Testwell, January second 1980.
+  - say: Tuesday at ten.
+  - interrupt: Wait, no, the afternoon one.
+  - say: Yes, two PM.
+  - say: That's all.
+agent:
+  greet: [{call: start_verification}]
+  verify: [{call: verify_caller, args: {full_name: Jordan Testwell, date_of_birth: "1980-01-02"}}]
+  request: [{call: choose_request, args: {action: book}}]
+  offer_slots:
+    - {call: search_open_slots, args: {date_from: "2030-03-05"}}
+    - {call: choose_slot, args: {slot_id: $offered.0}}
+    - {call: choose_slot, args: {slot_id: $offered.2}}
+  confirm:
+    - {say: "That's Tuesday at 10 AM with Dr. Okafor, is that-"}
+    - {call: pick_other_time}
+    - {say: "Tuesday at 2 PM with Dr. Okafor, is that right?"}
+    - {call: book_appointment}
+  wrap_up: [{call: end_call}]
+expect:
+  outcome: {tool_ok: book_appointment}
+  escalation: none
+  readback_before: [book_appointment]

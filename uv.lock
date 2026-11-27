@@ -14,6 +14,7 @@ resolution-markers = [
 
 [manifest]
 members = [
+    "evals",
     "postcall",
     "ringleader",
     "voice-runtime",
@@ -1028,6 +1029,23 @@ version = "3.8.0"
 source = { url = "https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl" }
 wheels = [
     { url = "https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl", hash = "sha256:1932429db727d4bff3deed6b34cfc05df17794f4a52eeb26cf8928f7c1a0fb85" },
+]
+
+[[package]]
+name = "evals"
+version = "0.1.0"
+source = { editable = "apps/evals" }
+dependencies = [
+    { name = "httpx" },
+    { name = "pyyaml" },
+    { name = "voice-runtime" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "httpx", specifier = "==0.28.1" },
+    { name = "pyyaml", specifier = "==6.0.3" },
+    { name = "voice-runtime", editable = "apps/voice-runtime" },
 ]
 
 [[package]]
@@ -3733,6 +3751,7 @@ name = "ringleader"
 version = "0.1.0"
 source = { virtual = "." }
 dependencies = [
+    { name = "evals" },
     { name = "postcall" },
     { name = "voice-runtime" },
 ]
@@ -3750,6 +3769,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "evals", editable = "apps/evals" },
     { name = "postcall", editable = "apps/postcall" },
     { name = "voice-runtime", editable = "apps/voice-runtime" },
 ]

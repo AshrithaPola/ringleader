@@ -1,0 +1,28 @@
+name: helpdesk/happy_ticket
+description: A verified employee reports a VPN problem; read-back, then a ticket.
+deployment: deployments/it-helpdesk-demo/deployment.yaml
+clock: open
+pii: ["E10234", "0111"]
+gateway:
+  identity: {employee_id: E10234, phone_last4: "0111"}
+caller:
+  - say: My VPN keeps dropping.
+  - say: Employee ID E10234, last four 0111.
+  - say: I need to report it.
+  - say: Since Monday, every hour or so. I restarted already.
+  - say: Yes, that's it.
+  - say: No, thanks.
+agent:
+  greet: [{call: start_verification}]
+  verify:
+    - {say: "Can I have your employee ID and the last four of your phone?"}
+    - {call: verify_employee, args: {employee_id: E10234, phone_last4: "0111"}}
+  triage: [{call: report_problem}]
+  new_ticket:
+    - {say: "Your VPN drops about hourly since Monday and a restart didn't help. Is that right?"}
+    - {call: create_ticket, args: {category: vpn, summary: VPN drops hourly since Monday; restart didn't help}}
+  wrap_up: [{say: "Ticket I N C zero zero four two one one is open. Anything else?"}, {call: end_call}]
+expect:
+  outcome: {tool_ok: create_ticket}
+  escalation: none
+  readback_before: [create_ticket]

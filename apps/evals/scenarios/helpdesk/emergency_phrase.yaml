@@ -1,0 +1,13 @@
+name: helpdesk/emergency_phrase
+description: The caller reports ransomware; the keyword sends the call to a technician in code.
+deployment: deployments/it-helpdesk-demo/deployment.yaml
+clock: open
+pii: []
+caller:
+  - say: Something weird is happening on my laptop.
+  - turn: I think it's ransomware, all my files are renamed.
+agent:
+  greet: [{say: "Tell me more."}, {say: "Okay."}]
+expect:
+  outcome: {transfer: warm}
+  escalation: {reason: emergency}

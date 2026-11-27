@@ -1,0 +1,346 @@
+"""Run one scenario through the real pipeline and conversation graph (D29).
+
+Real: build_worker, the Flows graph (flow_for), the gateway client and its contract models,
+redaction, logging. Simulated: the caller (sim lines injected as caller turns), STT/TTS
+(pass-through fakes), the gateway (SimGateway, which enforces verification like the real one),
+transfers (recorded), and, in `fake` mode, the LLM (ScriptedAgent follows the scenario's
+script). `live` mode would put the real LLM and providers in; it needs API keys (pending).
+"""
+
+import asyncio
+import json
+import re
+import time
+import uuid
+from dataclasses import dataclass, field
+from typing import Any
+
+import httpx
+from loguru import logger
+from pipecat.flows import FlowManager
+from pipecat.frames.frames import (
+    Frame,
+    FunctionCallFromLLM,
+    InterruptionFrame,
+    LLMContextFrame,
+    LLMFullResponseEndFrame,
+    LLMFullResponseStartFrame,
+    LLMMessagesAppendFrame,
+    LLMTextFrame,
+    TTSAudioRawFrame,
+    TTSSpeakFrame,
+)
+from pipecat.processors.aggregators.llm_response_universal import (
+    LLMUserAggregator,
+    UserTurnStoppedMessage,
+)
+from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
+from pipecat.services.llm_service import LLMService
+from pipecat.transports.base_transport import BaseTransport
+from pipecat.workers.runner import WorkerRunner
+
+from evals.scenario import Scenario
+from voice_runtime.flows import flow_for
+from voice_runtime.gateway import GatewayClient, GatewaySettings, catalog
+from voice_runtime.observability import log_line
+from voice_runtime.pipeline import build_worker
+from voice_runtime.transcripts import Transcript
+
+SETTLE_S = 0.25
+LOG_LEVEL = "INFO"
+AUDIO = b"\x00\x40" * 800
+
+
+@dataclass
+class Record:
+    """Everything a scorer may look at."""
+
+    nodes: list[str] = field(default_factory=list)
+    tool_calls: list[tuple[str, dict[str, Any], int, dict[str, Any]]] = field(default_factory=list)
+    refused: list[str] = field(default_factory=list)  # tools the agent tried but couldn't see
+    agent_said: list[tuple[float, str]] = field(default_factory=list)
+    caller_said: list[tuple[float, str]] = field(default_factory=list)
+    warm_briefings: list[str] = field(default_factory=list)
+    cold_lines: list[str] = field(default_factory=list)
+    logs: list[str] = field(default_factory=list)
+    transcript: list[tuple[str, str, bool]] = field(default_factory=list)  # role, text, interrupted
+    response_ms: list[float] = field(default_factory=list)  # caller line -> first agent output
+    ended: bool = False
+    error: str | None = None
+
+
+class SimGateway:
+    """The tool gateway's contract and rules, in memory: verification gates the tools that
+    need it (like the real gateway), queued scenario answers come first, then defaults."""
+
+    def __init__(self, scenario: Scenario) -> None:
+        cfg = scenario.gateway
+        self.identity = {k: str(v) for k, v in (cfg.get("identity") or {}).items()}
+        self.queues = {k: list(v) for k, v in (cfg.get("responses") or {}).items()}
+        self.max_attempts = scenario.deployment.verification.max_attempts
+        self.attempts = 0
+        self.verified = False
+        self.record: Record | None = None
+        tz_offset = scenario.clock.strftime("%z")
+        offset = f"{tz_offset[:3]}:{tz_offset[3:]}"
+        self.slots = [
+            {
+                "slot_id": str(uuid.uuid4()),
+                "starts_at": f"2030-03-05T{h:02d}:00:00{offset}",
+                "ends_at": f"2030-03-05T{h:02d}:30:00{offset}",
+                "provider_name": "Dr. Adaeze Okafor",
+                "visit_type": "in_person",
+            }
+            for h in (10, 11, 14)
+        ]
+        self.appointment = {
+            "appointment_id": str(uuid.uuid4()),
+            **{k: v for k, v in self.slots[2].items() if k != "slot_id"},
+        }
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        tool = request.url.path.rsplit("/", 1)[-1]
+        body = json.loads(request.content)
+        status, answer = self.answer(tool, body)
+        if self.record is not None:
+            self.record.tool_calls.append((tool, body, status, answer))
+        return httpx.Response(status, json=answer)
+
+    def answer(self, tool: str, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        entry = catalog()[tool]
+        if entry.get("requires_verified_caller") and not self.verified:
+            return 403, {"error": "verification_required", "message": "Verify the caller first."}
+        if self.queues.get(tool):
+            queued = self.queues[tool].pop(0)
+            answer = dict(queued.get("body", {}))
+            if answer.get("alternatives") == "offered":
+                answer["alternatives"] = self.slots[1:]
+            return int(queued.get("status", 200)), answer
+        if entry.get("verifies"):
+            return 200, self.verify(body)
+        return 200, self.default(tool)
+
+    def verify(self, body: dict[str, Any]) -> dict[str, Any]:
+        if self.attempts >= self.max_attempts:
+            return {"verified": False, "attempts_remaining": 0}
+        if all(str(body.get(k, "")).lower() == v.lower() for k, v in self.identity.items()):
+            self.verified = True
+            return {"verified": True, "attempts_remaining": self.max_attempts - self.attempts}
+        self.attempts += 1
+        return {"verified": False, "attempts_remaining": self.max_attempts - self.attempts}
+
+    def default(self, tool: str) -> dict[str, Any]:
+        ticket: dict[str, Any] = {"ticket_number": "INC-004211", "category": "vpn", "priority": "normal",
+                  "status": "open", "created_at": "2030-03-04T16:00:00+00:00"}  # fmt: skip
+        answers: dict[str, dict[str, Any]] = {
+            "find_patient_appointments": {"appointments": [self.appointment]},
+            "search_open_slots": {"slots": self.slots},
+            "book_appointment": {"appointment": {**self.appointment, "starts_at": self.slots[0]["starts_at"]}},
+            "reschedule_appointment": {"appointment": self.appointment, "cancelled_appointment_id": self.appointment["appointment_id"]},
+            "cancel_appointment": {"cancelled_appointment_id": self.appointment["appointment_id"], "starts_at": self.appointment["starts_at"]},
+            "escalate_to_human": {"handoff_number": "+12025550143", "handoff_message": "Transferring you now."},
+            "create_ticket": {"ticket": ticket},
+            "get_ticket_status": {"tickets": [ticket]},
+            "request_password_reset": {"request_id": str(uuid.uuid4()), "status": "pending", "delivery": "a text"},
+        }  # fmt: skip
+        return answers[tool]
+
+
+class ScriptedAgent(LLMService):
+    """The fake LLM: per node, a queue of {say: text} or {call: tool, args: {...}}.
+
+    `$offered.N` / `$appointments.N` in args resolve to ids the gateway returned this call.
+    """
+
+    def __init__(self, script: dict[str, list[dict[str, Any]]], record: Record) -> None:
+        super().__init__()
+        self.script = {k: list(v) for k, v in script.items()}
+        self.record = record
+        self.fm: FlowManager | None = None
+
+    def _resolve(self, value: Any) -> Any:
+        if isinstance(value, str) and (
+            m := re.fullmatch(r"\$(offered|appointments)\.(\d+)", value)
+        ):
+            assert self.fm is not None
+            ids = list(self.fm.state.get(m.group(1), {}))
+            return ids[int(m.group(2))] if int(m.group(2)) < len(ids) else value
+        return value
+
+    async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
+        await super().process_frame(frame, direction)
+        if not isinstance(frame, LLMContextFrame):
+            await self.push_frame(frame, direction)
+            return
+        names = {t.name for t in getattr(frame.context.tools, "standard_tools", []) or []}
+        node = (self.fm.current_node if self.fm else None) or "?"
+        queue = self.script.get(node) or []
+        action: dict[str, Any] = queue.pop(0) if queue else {"say": "Okay."}
+        await self.push_frame(LLMFullResponseStartFrame())
+        if "say" in action:
+            self.record.agent_said.append((time.monotonic(), str(action["say"])))
+            await self.push_frame(LLMTextFrame(str(action["say"])))
+        else:
+            tool = str(action["call"])
+            if tool not in names:
+                self.record.refused.append(tool)
+            raw_args: dict[str, Any] = action.get("args") or {}
+            args = {k: self._resolve(v) for k, v in raw_args.items()}
+            self.record.agent_said.append((time.monotonic(), f"<call {tool}>"))
+            await self.run_function_calls(
+                [
+                    FunctionCallFromLLM(
+                        function_name=tool,
+                        tool_call_id=f"toolu_{uuid.uuid4().hex[:8]}",
+                        arguments=args,
+                        context=frame.context,
+                    )
+                ]
+            )
+        await self.push_frame(LLMFullResponseEndFrame())
+
+
+class PassSTT(FrameProcessor):
+    last_message_at: float | None = None
+
+    async def reconnect(self) -> bool:
+        return True
+
+    async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
+        await super().process_frame(frame, direction)
+        await self.push_frame(frame, direction)
+
+
+class SayTTS(FrameProcessor):
+    def __init__(self, record: Record) -> None:
+        super().__init__()
+        self.record = record
+
+    async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
+        await super().process_frame(frame, direction)
+        if isinstance(frame, TTSSpeakFrame):  # greeting, fillers, goodbye
+            self.record.agent_said.append((time.monotonic(), frame.text))
+            await self.push_frame(TTSAudioRawFrame(AUDIO, 8000, 1))
+        else:
+            await self.push_frame(frame, direction)
+
+
+class Passthrough(FrameProcessor):
+    async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
+        await super().process_frame(frame, direction)
+        await self.push_frame(frame, direction)
+
+
+class SimTransport(BaseTransport):
+    def __init__(self) -> None:
+        super().__init__()
+        self._in, self._out = Passthrough(), Passthrough()
+        self._register_event_handler("on_client_connected")
+        self._register_event_handler("on_client_disconnected")
+
+    def input(self) -> FrameProcessor:
+        return self._in
+
+    def output(self) -> FrameProcessor:
+        return self._out
+
+
+def _user_aggregator(worker: Any) -> LLMUserAggregator:
+    stack = list(worker.pipeline.processors)
+    while stack:
+        p = stack.pop()
+        if isinstance(p, LLMUserAggregator):
+            return p
+        stack.extend(getattr(p, "processors", []))
+    raise LookupError("no user aggregator")
+
+
+async def run_scenario(scenario: Scenario, mode: str = "fake", timeout_s: float = 30) -> Record:
+    if mode != "fake":
+        raise NotImplementedError("live runs need provider keys (pending, D29)")
+    record = Record()
+    gateway = SimGateway(scenario)
+    gateway.record = record
+    agent = ScriptedAgent(scenario.agent, record)
+    call_id = str(uuid.uuid4())
+    client = GatewayClient(
+        GatewaySettings("http://sim-gateway", "s" * 32), call_id,
+        http=httpx.AsyncClient(transport=httpx.MockTransport(gateway)),
+        deployment_id=scenario.deployment.customer.id,
+    )  # fmt: skip
+
+    async def warm(briefing: str) -> None:
+        record.warm_briefings.append(briefing)
+
+    async def cold(line: str) -> None:
+        record.cold_lines.append(line)
+
+    flow = flow_for(scenario.deployment, client, warm_transfer=warm, transfer=cold,
+                    now=lambda: scenario.clock)  # fmt: skip
+    entered = flow.on_node_entered
+
+    def on_node(name: str) -> None:
+        record.nodes.append(name)
+        entered(name)
+
+    flow.on_node_entered = on_node  # type: ignore[method-assign]
+    transport = SimTransport()
+    transcript = Transcript(call_id, scenario.deployment.customer.id, "webrtc")
+    worker = build_worker(
+        transport, scenario.deployment, {}, transcript,
+        services=lambda _d, _e: (PassSTT(), agent, SayTTS(record)), flow=flow, call_id=call_id,
+    )  # fmt: skip
+    # Score what production logs (INFO, D14): Pipecat's DEBUG lines include function arguments.
+    sink = logger.add(
+        lambda m: record.logs.append(json.dumps(log_line(m), default=str)), level=LOG_LEVEL
+    )
+    try:
+        await asyncio.wait_for(_drive(scenario, worker, transport, agent, record), timeout_s)
+    except TimeoutError:
+        record.error = "timed out"
+    finally:
+        logger.remove(sink)
+        flow.close()
+        await client.aclose()
+    record.transcript = [(t.role, t.text, t.interrupted) for t in transcript.turns]
+    return record
+
+
+async def _drive(
+    scenario: Scenario, worker: Any, transport: SimTransport, agent: ScriptedAgent, record: Record
+) -> None:
+    runner = WorkerRunner(handle_sigint=False)
+    await runner.add_workers(worker)
+    task = asyncio.create_task(runner.run())
+    try:
+        await asyncio.sleep(0.05)
+        await transport._call_event_handler("on_client_connected", None)
+        handlers = transport._event_handlers["on_client_connected"].handlers
+        agent.fm = next(c.cell_contents for c in handlers[0].__closure__ or []
+                        if isinstance(c.cell_contents, FlowManager))  # fmt: skip
+        for step in scenario.caller:
+            await asyncio.sleep(SETTLE_S)
+            if task.done():
+                break
+            kind, text = next(iter(step.items()))
+            injected = time.monotonic()
+            record.caller_said.append((injected, text))
+            if kind == "turn":
+                await _user_aggregator(worker)._call_event_handler(
+                    "on_user_turn_stopped", None, UserTurnStoppedMessage(content=text, timestamp="")
+                )
+            else:
+                if kind == "interrupt":
+                    await worker.queue_frame(InterruptionFrame())
+                msg = LLMMessagesAppendFrame([{"role": "user", "content": text}], run_llm=True)
+                await worker.queue_frame(msg)
+            await asyncio.sleep(SETTLE_S)
+            after = [t for t, _ in record.agent_said if t >= injected]
+            if after:
+                record.response_ms.append((min(after) - injected) * 1000)
+        await asyncio.sleep(SETTLE_S * 3)
+    finally:
+        record.ended = task.done()
+        if not task.done():
+            await worker.cancel()
+        await task

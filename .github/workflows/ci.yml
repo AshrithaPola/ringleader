@@ -60,3 +60,16 @@ jobs:
       - name: Gateway log
         if: failure()
         run: cat gateway.log || true
+
+  # Phase 3 eval gate (D29): every scenario through the real pipeline and conversation graph,
+  # with the scripted fake LLM and a simulated gateway. No database, no keys.
+  evals:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: astral-sh/setup-uv@v10.3.3
+        with:
+          enable-cache: true
+      - run: uv sync --locked
+      - name: Evals (fake LLM)
+        run: make evals
