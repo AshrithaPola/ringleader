@@ -232,3 +232,12 @@ plus: always wait for CI on the final commit before merging.
   was kept (checked one by one) or merged into a step; new items cover D31 (choices with picked
   ids), D32 (the large model) and token replacement. Step 3 says plainly that the live eval
   runner is code still to write.
+
+### Cleanup 4: merged
+- PR #13 merged after CI passed on its final commit (5658be0).
+
+### Cleanup summary
+- All four merged: #10 (clinic graph in config, D31), #11 (large spaCy model in production, D32),
+  #12 (CONTRIBUTING.md), #13 (one ordered live checklist). Each waited for CI on its final commit.
+- Tests on main: Python 381 (377 in CI, which skips the 4 large-model cases), gateway 92,
+  dashboard 9, evals 14/14 with the fake LLM; post-call 23/23 on the large model locally.
