@@ -70,8 +70,9 @@ business_hours:
 
 tools:
   enabled:
-    - find_available_slots
-    - lookup_appointments
+    - verify_caller
+    - find_patient_appointments
+    - search_open_slots
     - book_appointment
     - reschedule_appointment
     - cancel_appointment
@@ -79,8 +80,9 @@ tools:
 
 verification:
   required_fields: [full_name, date_of_birth]
-  # find_available_slots is public information; everything touching a patient record is gated.
-  required_for_tools: [lookup_appointments, book_appointment, reschedule_appointment, cancel_appointment]
+  # search_open_slots is public information; everything touching a patient record is gated.
+  # (The gateway gates those four in code regardless; this list can only add tools.)
+  required_for_tools: [find_patient_appointments, book_appointment, reschedule_appointment, cancel_appointment]
   max_attempts: 2
 
 # Speech-to-text mishears names ("Ashritha" -> "Ashita"), so names are spelled and key details

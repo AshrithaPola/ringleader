@@ -1,16 +1,34 @@
 # tool-gateway (Phase 2)
 
-TypeScript service that exposes typed, audited tools to the voice runtime:
-`find_available_slots`, `lookup_appointments`, `book_appointment`, `reschedule_appointment`,
-`cancel_appointment`, `escalate_to_human`.
+TypeScript (NestJS 12) service that gives the voice runtime typed, authenticated, audited tools
+over Postgres. It also owns the database schema (`migrations/`, D22).
 
-Planned shape:
+| Tool | Needs a verified caller | Changes bookings |
+|---|---|---|
+| `verify_caller` (full name + DOB) | | |
+| `find_patient_appointments` | yes | |
+| `search_open_slots` | | |
+| `book_appointment` | yes | yes (idempotency key) |
+| `reschedule_appointment` | yes | yes (idempotency key) |
+| `cancel_appointment` | yes | yes (idempotency key) |
+| `escalate_to_human` | | |
 
-- Tool input/output types generated from JSON Schema (same approach as `packages/deployment-schema`).
-- Per-deployment auth: the runtime calls with a service token scoped to one `customer_id`.
-- Verification gate: tools listed in `verification.required_for_tools` refuse to run until the
-  call session is marked verified.
-- Append-only audit log of every tool call (who, what, when, result), with PHI fields redacted.
-- Backed by the Postgres schema in `infra/db/schema.sql`.
+`POST /tools/{name}` with `Authorization: Bearer $TOOL_GATEWAY_TOKEN`, `X-Call-Id: <call uuid>`
+and a JSON body. Bodies and errors are defined once in
+[`packages/tool-schema/tools.schema.json`](../../packages/tool-schema/tools.schema.json).
+`GET /healthz` needs no token. Design and trade-offs: DECISIONS D23.
 
-Not built yet.
+```bash
+make up            # builds and starts it in Docker on localhost:8100 (applies migrations)
+make gateway-test  # unit + integration tests against the local Postgres
+make gateway       # or run it on the host instead of Docker
+```
+
+Settings: `DATABASE_URL`, `TOOL_GATEWAY_TOKEN` (32+ characters), optional `DEPLOYMENT`
+(default `deployments/clinic-demo/deployment.yaml`), `HOST` (default 127.0.0.1), `PORT`
+(default 8100). It refuses to start if one is missing or if the deployment enables a tool it
+doesn't have.
+
+Layout: `src/tools/handlers.ts` (the tools), `src/tools/tools.service.ts` (checks,
+transaction, idempotency, audit), `src/auth.guard.ts`, `src/hours.ts`, `src/redact.ts`,
+`src/generated/` (types from the JSON Schemas; `make codegen`).

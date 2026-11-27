@@ -1,0 +1,43 @@
+{
+  "name": "tool-gateway",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Ring Leader tool gateway: typed, authenticated, audited tools over Postgres",
+  "type": "module",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "start": "node dist/src/main.js",
+    "migrate": "node-pg-migrate up --migrations-dir migrations --migrations-table pgmigrations",
+    "migrate:down": "node-pg-migrate down --migrations-dir migrations --migrations-table pgmigrations",
+    "codegen": "node scripts/codegen.mjs",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run",
+    "test:unit": "vitest run --project unit"
+  },
+  "dependencies": {
+    "@nestjs/common": "12.6.3",
+    "@nestjs/core": "12.6.3",
+    "@nestjs/platform-express": "12.6.3",
+    "ajv": "8.20.0",
+    "ajv-formats": "3.0.1",
+    "node-pg-migrate": "9.0.0",
+    "pg": "8.23.1",
+    "reflect-metadata": "0.2.2",
+    "rxjs": "7.8.2",
+    "yaml": "2.9.1"
+  },
+  "devDependencies": {
+    "@nestjs/testing": "12.6.3",
+    "@types/express": "5.0.6",
+    "@types/node": "24.19.4",
+    "@types/pg": "8.23.1",
+    "@types/supertest": "7.2.1",
+    "json-schema-to-typescript": "16.0.0",
+    "supertest": "7.3.2",
+    "typescript": "6.0.3",
+    "vitest": "5.1.2"
+  }
+}

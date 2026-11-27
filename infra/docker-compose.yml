@@ -17,6 +17,26 @@ services:
       timeout: 3s
       retries: 30
 
+  # Owns the schema: applies migrations on start, then serves the tools on :8100.
+  tool-gateway:
+    build:
+      context: ..
+      dockerfile: apps/tool-gateway/Dockerfile
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      TOOL_GATEWAY_TOKEN: ${TOOL_GATEWAY_TOKEN:?set TOOL_GATEWAY_TOKEN in .env (openssl rand -hex 32)}
+      DEPLOYMENT: deployments/clinic-demo/deployment.yaml
+      HOST: 0.0.0.0
+      PORT: "8100"
+    ports: ["127.0.0.1:8100:8100"]  # the voice runtime runs on the host
+    depends_on:
+      postgres: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8100/healthz"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
   prometheus:
     image: prom/prometheus:v3.15.1
     volumes: [./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro]

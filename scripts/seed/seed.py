@@ -1,4 +1,7 @@
-"""Apply the DB schema and load synthetic clinic data. Idempotent: wipes the tenant's rows first.
+"""Load synthetic clinic data. Idempotent: wipes the tenant's rows first.
+
+The schema belongs to the tool gateway's migrations (apps/tool-gateway/migrations); run
+`make migrate` first (`make seed` does).
 
 All people are fictional: phone numbers use the reserved 555-01xx range, emails use
 example.com, MRNs are prefixed DEMO-. Data is deterministic for a given run date.
@@ -94,7 +97,9 @@ def slot_starts(d: Deployment, today: date, days: range) -> list[tuple[datetime,
 def seed(conn: psycopg.Connection, d: Deployment, today: date) -> dict[str, int]:
     rng = random.Random(42)
     cid = d.customer.id
-    conn.execute((REPO / "infra/db/schema.sql").read_text())
+    applied = conn.execute("select to_regclass('pgmigrations') is not null").fetchone()
+    if not applied or not applied[0]:
+        sys.exit("no schema: run `make migrate` first (apps/tool-gateway/migrations)")
     # Children first; providers cascade to slots, patients cascade to appointments.
     conn.execute("delete from appointments where customer_id = %s", (cid,))
     conn.execute("delete from appointment_slots where customer_id = %s", (cid,))

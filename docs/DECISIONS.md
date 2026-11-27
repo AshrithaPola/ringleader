@@ -57,6 +57,7 @@ Short entries: **decision**, alternatives considered, why. Newest last.
 
 ## D6. Plain idempotent SQL + seed script, no migration tool yet
 
+- **Superseded by D22** (Phase 2): the schema now lives in the tool gateway's migrations.
 - **Decision:** `infra/db/schema.sql` uses `create ... if not exists`; `make seed` applies it,
   then wipes and reloads the tenant's rows.
 - **Alternatives:** Alembic, Flyway, Prisma/Drizzle migrations.
@@ -304,7 +305,7 @@ All in `apps/voice-runtime/src/voice_runtime/redaction.py`; tests in `test_redac
   "March fifth nineteen ninety", "two oh two five five five...", "A-S-H-R-I-T-H-A". A cloud API
   sends the PHI to one more processor, which is the opposite of the point. Rules are
   deterministic, auditable, run in about a millisecond per call, and every failure becomes a
-  test case. Presidio is worth revisiting as an extra pass for names, which rules handle worst.
+  test case. Presidio is planned as a second, post-call pass in Phase 4 (D21).
 - **Whole call at once:** names are learned from cues ("my name is", "it's under", Mr./Mrs./
   Dr.) and from spellings, then removed from every turn. This catches the agent's read-back
   ("I have Ashritha Pola, is that right?") and the STT's misspelling of the same name.
@@ -358,9 +359,8 @@ All in `apps/voice-runtime/src/voice_runtime/{server,phone,session,browser}.py`.
   with a `/twilio/dial-result` action that apologizes if nobody answers. Replacing the TwiML
   ends our stream, so the AI drops out once the front desk is ringing.
   - This is a **cold transfer with a spoken handoff**, not a warm one in the strict sense
-    (agent briefs the human, then drops off). A real warm transfer needs a `<Conference>`
-    and a whisper or summary to the staff member; it's left for when the gateway can hand
-    over context.
+    (agent briefs the human, then drops off). The real warm transfer is planned for Phase 2
+    (D20).
   - Pipecat's `auto_hang_up` is off: it would hang up the call through the REST API as the
     pipeline ends, cutting off the transfer. With nothing after `<Connect>`, closing our
     stream ends an untransferred call instead.
@@ -374,3 +374,140 @@ All in `apps/voice-runtime/src/voice_runtime/{server,phone,session,browser}.py`.
 - **Verified only by tests so far.** Not yet tried against real Twilio: signature validation
   against Twilio's real signing, the stream start format, audio quality at 8 kHz, barge-in
   timing on a phone line, the transfer itself, and trial-account behaviour.
+
+## D20. Planned (Phase 2): true warm transfer through a Twilio conference
+
+- **Decision:** Replace D19's cold transfer with a warm one, built alongside Pipecat Flows:
+  the caller is moved into a Twilio `<Conference>` (hearing hold audio), Ava dials the front
+  desk into it and briefs them ("Jordan, verified, wants to move Thursday's 2 PM; booking failed
+  twice"), then the caller is joined and Ava leaves.
+- **Alternatives:** keep the cold transfer with a spoken handoff (D19); Twilio `<Dial>` with a
+  `url` whisper played to the callee before bridging (a canned recording, so no per-call
+  context); an SMS or dashboard note to staff.
+- **Why:** staff shouldn't have to re-ask what the caller already told Ava, and a caller in a
+  conference can be pulled back if nobody answers instead of being dropped. It needs Flows'
+  explicit states (a transfer is a state: dialing, briefing, connected, no answer) and the
+  gateway's verified session for the summary, so it lands in Phase 2 after the gateway.
+- **Constraint:** the briefing contains PHI, so it is spoken only to the staff leg, never logged
+  as text, and the summary is built from tool results (verified identity, appointment ids), not
+  free-form transcript.
+
+## D21. Planned (Phase 4): second redaction pass with Microsoft Presidio, post-call
+
+- **Decision:** Before any transcript leaves Postgres for Snowflake, a batch job in the post-call
+  plane runs Microsoft Presidio (spaCy NER plus custom recognizers) over text that D18's rules
+  already redacted.
+- **Targets:** what D18 knowingly misses: names said with no cue, dates read as bare digits
+  ("oh three oh five ninety"), and symptoms and medications (Presidio custom recognizers plus a
+  medical term list), which are PHI though not identifiers.
+- **Why post-call, not inline:** NER costs tens to hundreds of ms per turn and a model load at
+  startup, which doesn't belong next to a voice turn or in the transcript write after hang-up.
+  Post-call, it can be slow and can be re-run when the models improve. The rule pass stays
+  inline so Postgres never holds the easy cases in the clear.
+- **Gate:** the Snowflake export only reads rows the Presidio pass has marked done; a row it
+  fails on stays out of the warehouse.
+
+## D22. The tool gateway owns the schema; versioned SQL migrations with node-pg-migrate
+
+- **Decision:** `apps/tool-gateway/migrations/` holds numbered plain-SQL migrations, each with an
+  `-- Up Migration` and a `-- Down Migration` section, run by
+  [node-pg-migrate](https://salsita.github.io/node-pg-migrate/) 9.0.0 (`make migrate`; `make
+  seed` runs it first). The old `infra/db/schema.sql` became `1000000000001_baseline.sql`,
+  unchanged apart from its markers: it still uses `if not exists`, so a database created
+  from the old file adopts the baseline without a rebuild.
+- **Alternatives:** Prisma Migrate or Drizzle Kit (schema in a TypeScript DSL, generated SQL),
+  dbmate (single Go binary, SQL files), Flyway (JVM), Alembic (Python), TypeORM migrations.
+- **Why:**
+  - **Plain SQL.** The schema's value is in Postgres features: a gist exclusion constraint,
+    a partial unique index, `uuidv7()`, an append-only trigger. An ORM DSL either can't express
+    them or turns them into raw SQL anyway, and reviewers should read the SQL that runs.
+  - **Lives with the gateway,** which now owns writes (D6 deferred this until then), and
+    runs from the gateway's own `node_modules` and Docker image, with no extra binary or JVM.
+  - Records applied migrations in a `pgmigrations` table, takes an advisory lock so two
+    gateway replicas can't migrate at once, and runs each batch in one transaction.
+  - dbmate was the runner-up (language-neutral, also plain SQL); it loses only on needing a
+    separate binary in CI, Docker and dev machines.
+- **Rule:** never edit an applied migration; add a new one. The voice runtime and seed script
+  read and write tables but never create them.
+
+## D23. Tool gateway: one contract, rules in code, idempotent changes, redacted audit
+
+`apps/tool-gateway` (NestJS 12, Express adapter, TypeScript 6, Vitest); contract in
+`packages/tool-schema/tools.schema.json`.
+
+- **One schema, three consumers.** The JSON Schema defines every request, response and error
+  (D2's approach). TS types (json-schema-to-typescript) and Pydantic models
+  (datamodel-codegen) are generated and committed; `make lint` regenerates both and fails on
+  drift. The gateway validates request bodies against the raw schema with Ajv, the Python
+  client validates both directions with the generated models, and the LLM's tool definitions
+  are built from the same file. A contract test in CI runs the real client against the real
+  gateway. `x-tools` lists the tools and which need a verified caller; `x-phi` marks fields the
+  audit log must never store.
+  - *Alternatives:* NestJS DTOs with class-validator, exported to OpenAPI and generated into
+    Python (TS owns the contract); Zod with Nest 12's Standard Schema pipe (same problem); gRPC
+    (a second toolchain for seven calls).
+- **Rules in code, not the prompt.**
+  - The patient is never a request field: it's the `verified_patient_id` of the call's session
+    (`X-Call-Id`). The four tools that touch a patient's bookings are gated in the contract;
+    `verification.required_for_tools` can add tools (e.g. gate search), never remove one.
+  - `verify_caller` needs first name, last name and DOB to match exactly one patient (case,
+    accents and punctuation ignored); two matches is a failure, never a guess. Failures count
+    per call and lock at `verification.max_attempts`.
+  - Slots must start in the future and lie inside one opening range of a non-holiday day, judged
+    in the clinic's timezone (DST-safe, tested). `search_open_slots` applies the same filter, so
+    the LLM is never offered what booking would refuse.
+  - Someone else's appointment returns the same 404 as a missing one.
+- **Double-booking races** are decided by the existing partial unique index (D8), not by a
+  read-then-write check: the loser's insert fails with a unique violation inside a savepoint,
+  and gets `409 slot_unavailable` with up to three alternatives. Tested with 8 concurrent
+  callers on one slot. Reschedule cancels and rebooks in one transaction, so a failed move
+  leaves the original appointment untouched.
+- **Idempotency.** Every booking change requires an `idempotency_key`; the Python client derives
+  it from the call id and the LLM's `tool_call_id`, so any retry of the same LLM decision (the
+  client's own retry, or Pipecat re-running it) carries the same key. The key is claimed with
+  `insert ... on conflict do nothing` in the same transaction as the change, so a concurrent
+  duplicate blocks until the first commits, then replays its stored answer (5 concurrent
+  retries, one booking). A key reused with a different body, tool or call is
+  `409 idempotency_key_reused`. Refusals aren't stored: the transaction rolls back, so a retry
+  after the slot frees up can succeed.
+- **Natural-key idempotency (added in review).** The key only catches a retry of the *same* LLM
+  tool call. If the LLM decides again and issues a new tool call (new `tool_call_id`, new key)
+  for a change that already happened, the key can't help, and the unique index would make Ava
+  tell the caller their own slot is taken. So each change is also recognised by what it did, in
+  which call (`appointments.booked_call_id`, `cancelled_call_id`, `rescheduled_from`,
+  migration 3):
+  - **book:** on a slot conflict, if the slot's live booking is this verified patient's, made in
+    this call, return it as success.
+  - **reschedule:** if the appointment was already moved in this call to the requested slot,
+    return that move; on a conflict at the new slot, the same rule as book, but only for the
+    booking that replaced this appointment.
+  - **cancel:** if the appointment was cancelled by a cancel in this call, return the same answer.
+  - The audit row says `replayed = true`. Same patient in another call, or another patient,
+    is still a conflict; a move of an already-moved appointment to a *different* slot, or a
+    cancel of an appointment a reschedule replaced, is a different change and gets 404.
+  - *Why call-scoped:* "same patient" alone would turn a second call's real request into a
+    silent success; the call is the session the LLM's decisions belong to.
+- **Service-to-service auth: one shared bearer token for now.** `TOOL_GATEWAY_TOKEN` (32+
+  characters) on every route but `/healthz`, compared in constant time; the gateway serves one
+  deployment, so the customer id comes from its own config, never from the caller. The port is
+  bound to localhost in compose.
+  - *Limits:* one token for everything, no rotation without a restart, no per-deployment scope.
+    A leaked token can act as the voice runtime for any call id (though still only for verified
+    sessions). *Next:* per-deployment tokens with an overlap window for rotation, or mTLS once
+    the services run on separate hosts.
+- **Audit log.** One row per authenticated tool call (unauthenticated requests are logged as
+  warnings, not written, so they can't fill the table), written in the same transaction as a
+  successful change, or on its own after a refusal rolls back. Stored request = `x-phi` fields
+  replaced by placeholders (`[NAME]`, `[DOB]`, `[TEXT]`), other fields kept only if they are
+  valid for their schema (a name typed into `slot_id` becomes `[INVALID]`), unknown fields
+  dropped and counted. Responses aren't stored; the row keeps patient and appointment ids. An
+  append-only trigger refuses updates and deletes, except deletes in a transaction that sets
+  `ringleader.audit_purge = 'on'` (the future retention job; tests use it to clean up).
+- **Errors** are always the contract's `ToolError` (`{error, message, alternatives?}`), including
+  auth failures, malformed JSON and unknown routes; messages never contain request values.
+- **Nest specifics:** explicit `@Inject()` tokens everywhere, so dependency injection doesn't rely
+  on emitted decorator metadata (Vitest's transformer doesn't emit it). TypeScript 6, not 7,
+  because Nest 12's schematics require it as a peer.
+- **Not done yet:** per-deployment auth, rate limits, the gateway in more than one replica
+  (sessions and keys are in Postgres, so it should work), audit/idempotency retention jobs,
+  and metrics (tool latency and outcomes belong on the Grafana dashboard).

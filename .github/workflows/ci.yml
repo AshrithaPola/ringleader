@@ -10,7 +10,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  python:
+  # One job, because the Python contract tests need the gateway and both need the database.
+  test:
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -25,15 +26,34 @@ jobs:
           --health-interval 2s --health-timeout 3s --health-retries 30
     env:
       DATABASE_URL: postgresql://ringleader:ringleader-local-only@localhost:5433/ringleader
+      TOOL_GATEWAY_URL: http://127.0.0.1:8100
+      TOOL_GATEWAY_TOKEN: ci-only-token-not-a-secret-0123456789abcdef
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: astral-sh/setup-uv@v10.3.3
         with:
           enable-cache: true
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version-file: apps/tool-gateway/.nvmrc
+          cache: npm
+          cache-dependency-path: apps/tool-gateway/package-lock.json
       - run: uv sync --locked
-      - name: Lint, typecheck, codegen drift, validate deployments
+      - run: npm ci --prefix apps/tool-gateway --no-audit --no-fund
+      - name: Lint, typecheck, codegen drift (Python + TypeScript), validate deployments
         run: make lint
-      - name: Seed database
+      - name: Migrate and seed database
         run: make seed
-      - name: Test
+      - name: Tool gateway tests (unit + integration against Postgres)
+        run: npm --prefix apps/tool-gateway test
+      - name: Start the tool gateway
+        run: |
+          npm --prefix apps/tool-gateway run -s build
+          nohup node apps/tool-gateway/dist/src/main.js > gateway.log 2>&1 &
+          for i in $(seq 1 30); do curl -sf "$TOOL_GATEWAY_URL/healthz" && exit 0; sleep 1; done
+          cat gateway.log; exit 1
+      - name: Python tests (including the client-gateway contract tests)
         run: make test
+      - name: Gateway log
+        if: failure()
+        run: cat gateway.log || true
