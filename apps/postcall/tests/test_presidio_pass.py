@@ -8,8 +8,10 @@ from pathlib import Path
 
 import psycopg
 import pytest
+from spacy.util import is_package
 
-from postcall.presidio_pass import PresidioPass
+from postcall import presidio_pass
+from postcall.presidio_pass import PresidioPass, model_name
 from postcall.run import run
 from voice_runtime.config import load_deployment
 from voice_runtime.redaction import redactor_for
@@ -107,11 +109,51 @@ def test_only_what_the_deployment_lists() -> None:
 # -- limits (D28): each documented, each pinned by a test ----------------------------------------
 
 
-def test_limit_unusual_single_names_can_be_missed() -> None:
-    # The small spaCy model doesn't know every name; a single uncommon first name slips by.
-    assert PresidioPass(CLINIC).redact("Ashritha here, quick question.").text == (
-        "Ashritha here, quick question."
-    )
+LONE_NAMES = [
+    "Ashritha here, quick question.",
+    "Hi, Ashritha here.",
+    "This is Ashritha.",
+    "Ashritha calling about my appointment.",
+]
+
+
+def test_limit_the_small_model_misses_a_lone_uncommon_name() -> None:
+    # Why production uses the large model (D32): the small one (CI's) doesn't know every name.
+    said = "Ashritha here, quick question."
+    assert PresidioPass(CLINIC, model="en_core_web_sm").redact(said).text == said
+
+
+@pytest.mark.skipif(
+    not is_package("en_core_web_lg"),
+    reason="production's model isn't installed: make postcall-test-large (D32)",
+)
+@pytest.mark.parametrize("said", LONE_NAMES)
+def test_the_large_model_catches_a_lone_uncommon_name(said: str) -> None:
+    large = PresidioPass(CLINIC, model="en_core_web_lg")
+    assert large.version == "presidio-2.2.366+en_core_web_lg-3.8.0"
+    out = large.redact(said).text
+    assert "Ashritha" not in out and "[NAME]" in out
+
+
+def test_production_uses_the_large_model_and_ci_the_small_one() -> None:
+    assert model_name({}) == "en_core_web_lg"
+    assert model_name({"PRESIDIO_SPACY_MODEL": "en_core_web_sm"}) == "en_core_web_sm"
+    with pytest.raises(ValueError, match="en_core_web_lg"):
+        model_name({"PRESIDIO_SPACY_MODEL": "en_core_web_trf"})
+    example = (ROOT / ".env.example").read_text()
+    assert "PRESIDIO_SPACY_MODEL=en_core_web_lg" in example
+    ci = (ROOT / ".github/workflows/ci.yml").read_text()
+    assert "PRESIDIO_SPACY_MODEL: en_core_web_sm" in ci
+
+
+def test_a_missing_model_says_how_to_install_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(presidio_pass, "is_package", lambda _name: False)
+    presidio_pass.analyzer.cache_clear()
+    try:
+        with pytest.raises(RuntimeError, match="--extra large-model"):
+            PresidioPass(CLINIC, model="en_core_web_lg").redact("Jordan Testwell here")
+    finally:
+        presidio_pass.analyzer.cache_clear()
 
 
 def test_limit_medications_outside_the_list_are_missed() -> None:
@@ -160,7 +202,7 @@ def test_batch_job_writes_redacted_transcripts() -> None:
             (2, "caller", "[NAME] again."),
         ]
         assert rows[1][3] == {"[NAME]": 1, "[DOB]": 1}
-        assert rows[0][4].startswith("presidio-")
+        assert rows[0][4] == PresidioPass(CLINIC).version  # the model this run used
         # A second run does nothing for this call: it's done.
         again = run(dsn, limit=1000, customer="clinic-demo")
         assert again["failed"] == 0

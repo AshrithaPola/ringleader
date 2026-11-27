@@ -11,9 +11,15 @@ insert time, and catches what rules can't:
 Output uses the same typed placeholders as the rule pass ([NAME], [DOB], ...). Appointment
 times are kept on purpose: Presidio's generic DATE_TIME is not used (D18 keeps them too).
 The business's own public names (staff, FAQ facts) are allow-listed, as in the rule pass.
+
+The spaCy model is a setting (D32): `en_core_web_lg` in production (the default; catches uncommon
+single names the small one misses), `en_core_web_sm` in CI and the default test run
+(`PRESIDIO_SPACY_MODEL`), so CI doesn't download 380 MB.
 """
 
+import os
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from functools import cache
 
@@ -24,13 +30,30 @@ from presidio_analyzer import (
     RecognizerResult,
 )
 from presidio_analyzer.nlp_engine import NlpEngineProvider
+from spacy.util import is_package
 
 from voice_runtime.config import Deployment
 from voice_runtime.redaction import redactor_for
 
-MODEL = "en_core_web_sm"  # 3.8.0, pinned in apps/postcall/pyproject.toml
-VERSION = "presidio-2.2.366+en_core_web_sm-3.8.0"
+# spaCy model -> its version, both pinned by URL in apps/postcall/pyproject.toml.
+MODELS = {"en_core_web_lg": "3.8.0", "en_core_web_sm": "3.8.0"}
+PRODUCTION_MODEL = "en_core_web_lg"  # an extra: uv sync --package postcall --extra large-model
+MODEL_SETTING = "PRESIDIO_SPACY_MODEL"
 THRESHOLD = 0.5
+
+
+def model_name(env: Mapping[str, str] = os.environ) -> str:
+    """The configured model; production's when unset."""
+    name = env.get(MODEL_SETTING) or PRODUCTION_MODEL
+    if name not in MODELS:
+        raise ValueError(f"{MODEL_SETTING}={name!r}: use one of {', '.join(MODELS)}")
+    return name
+
+
+def version(model: str) -> str:
+    """Stored with each redacted turn, so a call can be re-run when the pass improves."""
+    return f"presidio-2.2.366+{model}-{MODELS[model]}"
+
 
 _DIGIT = r"(?:oh|o|zero|one|two|three|four|five|six|seven|eight|nine)"
 _TENS = r"(?:ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen"
@@ -106,12 +129,17 @@ def custom_recognizers() -> list[PatternRecognizer]:
 
 
 @cache
-def analyzer() -> AnalyzerEngine:
-    """Loaded once per process (~1 s): the spaCy model and the recognizers."""
+def analyzer(model: str) -> AnalyzerEngine:
+    """Loaded once per process and model (~1 s small, ~3 s large) with the recognizers."""
+    if not is_package(model):
+        extra = (
+            " (uv sync --package postcall --extra large-model)" if model == PRODUCTION_MODEL else ""
+        )
+        raise RuntimeError(f"spaCy model {model} is not installed{extra}")
     nlp = NlpEngineProvider(
         nlp_configuration={
             "nlp_engine_name": "spacy",
-            "models": [{"lang_code": "en", "model_name": MODEL}],
+            "models": [{"lang_code": "en", "model_name": model}],
         }
     ).create_engine()
     engine = AnalyzerEngine(nlp_engine=nlp, supported_languages=["en"])
@@ -129,7 +157,9 @@ class Result:
 class PresidioPass:
     """Per deployment: which entities to look for, and which public names to leave alone."""
 
-    def __init__(self, d: Deployment) -> None:
+    def __init__(self, d: Deployment, model: str | None = None) -> None:
+        self.model = model or model_name()
+        self.version = version(self.model)
         enabled = set(d.pii_redaction.entities) if d.pii_redaction.enabled else set()
         self.enabled = enabled
         self.entities = [
@@ -143,7 +173,7 @@ class PresidioPass:
     def redact(self, text: str) -> Result:
         if not self.entities or not text.strip():
             return Result(text)
-        results = analyzer().analyze(
+        results = analyzer(self.model).analyze(
             text=text, language="en", entities=self.entities, score_threshold=THRESHOLD
         )
         kept = [
