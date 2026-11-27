@@ -14,6 +14,7 @@ from voice_runtime.config import Deployment
 from voice_runtime.failures import Transfer, fallback_message, render_fallback_audio
 from voice_runtime.observability import ACTIVE_CALLS, CALLS, ERRORS
 from voice_runtime.pipeline import ServicesFactory, build_services, build_worker
+from voice_runtime.redaction import redactor_for
 from voice_runtime.transcripts import Transcript, Turn, save_transcript
 
 RENDER_TIMEOUT_S = 15  # off the call path, so generous; a render takes ~2 s
@@ -92,7 +93,7 @@ async def _save(transcript: Transcript, deployment: Deployment) -> None:
         logger.warning("DATABASE_URL not set; transcript not saved")
         return
     try:
-        await asyncio.to_thread(save_transcript, dsn, transcript, deployment.pii_redaction)
+        await asyncio.to_thread(save_transcript, dsn, transcript, redactor_for(deployment))
         logger.info("transcript saved", turns=len(transcript.turns))
     except Exception as e:  # the call is over; a lost transcript must not crash the server
         ERRORS.labels(deployment.customer.id, "transcript_store").inc()

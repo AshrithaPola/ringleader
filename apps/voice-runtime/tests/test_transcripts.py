@@ -14,7 +14,8 @@ from pipecat.processors.aggregators.llm_response_universal import (
 )
 
 from voice_runtime.config import load_deployment
-from voice_runtime.transcripts import Transcript, Turn, redact, save_transcript
+from voice_runtime.redaction import redactor_for
+from voice_runtime.transcripts import Transcript, Turn, save_transcript
 
 CLINIC = load_deployment(Path(__file__).parents[3] / "deployments/clinic-demo/deployment.yaml")
 TS = "2026-10-30T23:45:00.000+00:00"
@@ -54,10 +55,6 @@ def test_collects_caller_and_agent_turns_in_order() -> None:
     assert t.turns[0].spoken_at == datetime(2026, 10, 30, 23, 45, tzinfo=UTC)
 
 
-def test_redaction_hook_is_a_marked_noop() -> None:
-    assert redact("My DOB is March 3rd", CLINIC.pii_redaction) == ("My DOB is March 3rd", False)
-
-
 @pytest.mark.db
 def test_save_transcript_round_trip() -> None:
     dsn = os.environ.get("DATABASE_URL")
@@ -68,10 +65,10 @@ def test_save_transcript_round_trip() -> None:
     t = Transcript(call_id, "clinic-demo", "webrtc", started_at=now)
     t.turns = [
         Turn("agent", "Thanks for calling.", now),
-        Turn("caller", "What are your hours?", now),
-        Turn("agent", "We're open", now, interrupted=True),
+        Turn("caller", "My name is Jane Doe, born March 5th, 1990.", now),
+        Turn("agent", "Thanks, Jane, we're open", now, interrupted=True),
     ]
-    save_transcript(dsn, t, CLINIC.pii_redaction)
+    save_transcript(dsn, t, redactor_for(CLINIC))
     with psycopg.connect(dsn) as conn:
         try:
             rows = conn.execute(
@@ -80,9 +77,9 @@ def test_save_transcript_round_trip() -> None:
                 (call_id,),
             ).fetchall()
             assert rows == [
-                (0, "agent", "Thanks for calling.", False, False),
-                (1, "caller", "What are your hours?", False, False),
-                (2, "agent", "We're open", True, False),
+                (0, "agent", "Thanks for calling.", False, True),
+                (1, "caller", "My name is [NAME], born [DOB].", False, True),
+                (2, "agent", "Thanks, [NAME], we're open", True, True),
             ]
             channel = conn.execute("select channel from calls where id = %s", (call_id,)).fetchone()
             assert channel == ("webrtc",)
