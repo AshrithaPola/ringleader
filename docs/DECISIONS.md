@@ -57,6 +57,7 @@ Short entries: **decision**, alternatives considered, why. Newest last.
 
 ## D6. Plain idempotent SQL + seed script, no migration tool yet
 
+- **Superseded by D22** (Phase 2): the schema now lives in the tool gateway's migrations.
 - **Decision:** `infra/db/schema.sql` uses `create ... if not exists`; `make seed` applies it,
   then wipes and reloads the tenant's rows.
 - **Alternatives:** Alembic, Flyway, Prisma/Drizzle migrations.
@@ -405,3 +406,26 @@ All in `apps/voice-runtime/src/voice_runtime/{server,phone,session,browser}.py`.
   inline so Postgres never holds the easy cases in the clear.
 - **Gate:** the Snowflake export only reads rows the Presidio pass has marked done; a row it
   fails on stays out of the warehouse.
+
+## D22. The tool gateway owns the schema; versioned SQL migrations with node-pg-migrate
+
+- **Decision:** `apps/tool-gateway/migrations/` holds numbered plain-SQL migrations, each with an
+  `-- Up Migration` and a `-- Down Migration` section, run by
+  [node-pg-migrate](https://salsita.github.io/node-pg-migrate/) 9.0.0 (`make migrate`; `make
+  seed` runs it first). The old `infra/db/schema.sql` became `1000000000001_baseline.sql`,
+  unchanged apart from its markers: it still uses `if not exists`, so a database created
+  from the old file adopts the baseline without a rebuild.
+- **Alternatives:** Prisma Migrate or Drizzle Kit (schema in a TypeScript DSL, generated SQL),
+  dbmate (single Go binary, SQL files), Flyway (JVM), Alembic (Python), TypeORM migrations.
+- **Why:**
+  - **Plain SQL.** The schema's value is in Postgres features: a gist exclusion constraint,
+    a partial unique index, `uuidv7()`, an append-only trigger. An ORM DSL either can't express
+    them or turns them into raw SQL anyway, and reviewers should read the SQL that runs.
+  - **Lives with the gateway,** which now owns writes (D6 deferred this until then), and
+    runs from the gateway's own `node_modules` and Docker image, with no extra binary or JVM.
+  - Records applied migrations in a `pgmigrations` table, takes an advisory lock so two
+    gateway replicas can't migrate at once, and runs each batch in one transaction.
+  - dbmate was the runner-up (language-neutral, also plain SQL); it loses only on needing a
+    separate binary in CI, Docker and dev machines.
+- **Rule:** never edit an applied migration; add a new one. The voice runtime and seed script
+  read and write tables but never create them.

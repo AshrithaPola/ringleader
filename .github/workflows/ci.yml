@@ -30,10 +30,15 @@ jobs:
       - uses: astral-sh/setup-uv@v10.3.3
         with:
           enable-cache: true
+      - uses: actions/setup-node@v7.1.0  # migrations live in the tool gateway
+        with:
+          node-version-file: apps/tool-gateway/.nvmrc
+          cache: npm
+          cache-dependency-path: apps/tool-gateway/package-lock.json
       - run: uv sync --locked
       - name: Lint, typecheck, codegen drift, validate deployments
         run: make lint
-      - name: Seed database
+      - name: Migrate and seed database
         run: make seed
       - name: Test
         run: make test

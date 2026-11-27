@@ -1,7 +1,8 @@
-.PHONY: help up down seed test test-unit lint fmt codegen validate talk serve
+.PHONY: help up down migrate seed test test-unit lint fmt codegen validate talk serve
 
 SCHEMA := packages/deployment-schema/deployment.schema.json
 MODELS := apps/voice-runtime/src/voice_runtime/config/models.py
+GATEWAY := apps/tool-gateway
 COMPOSE := docker compose --env-file .env -f infra/docker-compose.yml
 
 help:
@@ -17,7 +18,11 @@ up: .env ## Start Postgres, Prometheus and Grafana; wait until Postgres is healt
 down: ## Stop local infra (keeps data volume)
 	$(COMPOSE) down
 
-seed: .env ## Apply DB schema and load synthetic data (idempotent)
+migrate: .env ## Apply database migrations (the tool gateway owns the schema)
+	npm --prefix $(GATEWAY) ci --no-audit --no-fund --silent
+	set -a && . ./.env && set +a && npm --prefix $(GATEWAY) run -s migrate
+
+seed: migrate ## Apply migrations and load synthetic data (idempotent)
 	uv run --env-file .env python scripts/seed/seed.py
 
 test: .env ## All tests, including DB tests (needs make up && make seed)
