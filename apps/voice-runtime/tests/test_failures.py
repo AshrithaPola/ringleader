@@ -1,4 +1,5 @@
 import asyncio
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -20,6 +21,7 @@ from pipecat.pipeline.worker import PipelineWorker
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 from pipecat.workers.runner import WorkerRunner
 
+from voice_runtime import failures
 from voice_runtime.config import Deployment, load_deployment
 from voice_runtime.failures import (
     APOLOGY,
@@ -27,14 +29,17 @@ from voice_runtime.failures import (
     FILLER,
     REPEAT,
     ProviderFailureHandler,
+    Transfer,
     fallback_message,
+    handoff_line,
 )
 from voice_runtime.pipeline import build_services
 
 CLINIC = Path(__file__).parents[3] / "deployments" / "clinic-demo" / "deployment.yaml"
 HANDOFF = "I'll connect you with our front desk team now. Please stay on the line."
 ANSWER = "We're open 9 to noon on Saturday."
-SORRY = f"{APOLOGY} {HANDOFF}"
+SORRY = f"{APOLOGY} {CALL_BACK}"  # no transfer possible, so no promise of one
+TRANSFER_LINE = f"{APOLOGY} {HANDOFF}"
 
 
 @pytest.fixture
@@ -120,6 +125,8 @@ def _call(
     tts: Stage | None = None,
     fallback_audio: bytes | None = None,
     hang_up_after: str | None = None,
+    transfer: Transfer | None = None,
+    on_handler: Callable[[ProviderFailureHandler], None] | None = None,
 ) -> tuple[str, bool]:
     """One call where the caller asks one question. Returns (audio played, escalated).
 
@@ -131,7 +138,11 @@ def _call(
     tts = tts or Stage("tts", tts=True)
     sink = Sink()
     worker = PipelineWorker(Pipeline([stt, llm, tts, sink]), idle_timeout_secs=None)
-    handler = ProviderFailureHandler(worker, clinic, stt=stt, llm=llm, tts=tts, output=sink)
+    handler = ProviderFailureHandler(
+        worker, clinic, stt=stt, llm=llm, tts=tts, output=sink, transfer=transfer
+    )
+    if on_handler:
+        on_handler(handler)
     handler.fallback_audio = fallback_audio
     tts.handler = handler
     worker.add_observer(handler)
@@ -290,12 +301,93 @@ def test_non_provider_errors_are_ignored(clinic: Deployment) -> None:
     assert not handler.escalated
 
 
-def test_no_transfer_promise_when_provider_failure_trigger_off(clinic: Deployment) -> None:
-    triggers = clinic.escalation.triggers.model_copy(update={"provider_failure": False})
-    off = clinic.model_copy(
-        update={"escalation": clinic.escalation.model_copy(update={"triggers": triggers})}
-    )
-    assert fallback_message(off) == f"{APOLOGY} {CALL_BACK}"
+# -- transfer ----------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def no_drain(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(failures, "TRANSFER_DRAIN_S", 0.05)
+
+
+class FakeTransfer:
+    def __init__(self, *, error: Exception | None = None, delay: float = 0) -> None:
+        self.lines: list[str] = []
+        self.error, self.delay = error, delay
+
+    async def __call__(self, line: str) -> None:
+        self.lines.append(line)
+        await asyncio.sleep(self.delay)
+        if self.error:
+            raise self.error
+
+
+@pytest.mark.usefixtures("no_drain")
+@pytest.mark.parametrize("broken", ["stt", "llm", "tts"])
+def test_escalation_transfers_the_call(clinic: Deployment, broken: str) -> None:
+    stage = Stage(broken, fails=1, permanent=True, llm=broken == "llm", tts=broken == "tts")
+    transfer = FakeTransfer()
+    played, escalated = _call(clinic, transfer=transfer, fallback_audio=b"clip", **{broken: stage})
+    assert escalated
+    assert transfer.lines == [TRANSFER_LINE]
+    assert played == ""  # the phone provider speaks the line; we say nothing over it
+
+
+def test_failed_transfer_apologizes_without_promising_a_person(clinic: Deployment) -> None:
+    transfer = FakeTransfer(error=RuntimeError("twilio 500"))
+    llm = Stage("llm", fails=1, permanent=True)
+    assert _call(clinic, llm=llm, transfer=transfer) == (SORRY, True)
+    assert transfer.lines == [TRANSFER_LINE]
+
+
+def test_hung_transfer_times_out_and_apologizes(
+    clinic: Deployment, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(failures, "TRANSFER_TIMEOUT_S", 0.1)
+    llm = Stage("llm", fails=1, permanent=True)
+    assert _call(clinic, llm=llm, transfer=FakeTransfer(delay=60)) == (SORRY, True)
+
+
+def test_failed_transfer_with_dead_tts_plays_the_clip(clinic: Deployment) -> None:
+    clip = "pre-rendered apology " * 50
+    tts = Stage("tts", fails=1, permanent=True, tts=True)
+    transfer = FakeTransfer(error=RuntimeError("twilio 500"))
+    result = _call(clinic, tts=tts, transfer=transfer, fallback_audio=clip.encode())
+    assert result == (clip, True)
+
+
+def test_stream_closing_does_not_cancel_a_transfer_in_flight(clinic: Deployment) -> None:
+    handlers: list[ProviderFailureHandler] = []
+    done: list[str] = []
+
+    async def transfer(line: str) -> None:
+        handlers[0].stop()  # what the transport's disconnect handler does
+        await asyncio.sleep(0.05)
+        done.append(line)
+        raise RuntimeError("end the test call")
+
+    # Escalate from the watchdog task, which stop() cancels.
+    stt = Stage("stt")
+    stt.last_message_at = 0.0
+    _call(clinic, stt=stt, transfer=transfer, on_handler=handlers.append)
+    assert done == [TRANSFER_LINE]
+
+
+def _trigger_off(d: Deployment) -> Deployment:
+    triggers = d.escalation.triggers.model_copy(update={"provider_failure": False})
+    escalation = d.escalation.model_copy(update={"triggers": triggers})
+    return d.model_copy(update={"escalation": escalation})
+
+
+def test_no_transfer_when_provider_failure_trigger_off(clinic: Deployment) -> None:
+    transfer = FakeTransfer()
+    llm = Stage("llm", fails=1, permanent=True)
+    assert _call(_trigger_off(clinic), llm=llm, transfer=transfer) == (SORRY, True)
+    assert transfer.lines == []
+
+
+def test_fallback_message_never_promises_a_transfer(clinic: Deployment) -> None:
+    assert fallback_message(clinic) == f"{APOLOGY} {CALL_BACK}"
+    assert handoff_line(clinic) == TRANSFER_LINE
 
 
 def test_llm_attempt_gets_the_whole_budget_and_no_sdk_retries() -> None:

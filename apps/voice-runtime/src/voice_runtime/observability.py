@@ -27,8 +27,6 @@ from pipecat.frames.frames import (
 from pipecat.observers.base_observer import BaseObserver, FramePushed
 from prometheus_client import Counter, Gauge, Histogram
 
-METRICS_PORT = 8000  # infra/prometheus/prometheus.yml scrapes host.docker.internal:8000
-
 TURN_LATENCY = Histogram(
     "ringleader_turn_latency_seconds",
     "Per-turn latency by stage; stage=ttfa is final transcript to first audio.",

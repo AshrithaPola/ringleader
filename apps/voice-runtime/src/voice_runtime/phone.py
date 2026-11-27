@@ -1,0 +1,225 @@
+"""Twilio phone calls: signed webhooks, the media stream and transfer to a person.
+
+Call flow:
+1. Twilio POSTs /twilio/voice (signature checked) and we answer with TwiML that connects the
+   call's audio to the /twilio/stream WebSocket.
+2. Twilio <Stream> URLs can't carry a query string, and the stream spends provider credits, so
+   the TwiML passes a short-lived token (HMAC of the call SID) that the stream must present.
+3. To transfer, we replace the live call's TwiML through the REST API: say the handoff line,
+   then dial the front desk. Twilio speaks the line, so it works even when our TTS is down.
+"""
+
+import asyncio
+import hmac
+import json
+import time
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from hashlib import sha256
+from typing import Any
+from urllib.parse import urlsplit
+
+from fastapi import APIRouter, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
+from loguru import logger
+from pipecat.serializers.twilio import TwilioFrameSerializer
+from pipecat.transports.websocket.fastapi import (
+    FastAPIWebsocketParams,
+    FastAPIWebsocketTransport,
+)
+from twilio.request_validator import RequestValidator
+from twilio.twiml.voice_response import Connect, Dial, VoiceResponse
+
+from voice_runtime.config import Deployment
+from voice_runtime.failures import APOLOGY, CALL_BACK, Transfer
+
+VOICE_PATH = "/twilio/voice"
+STREAM_PATH = "/twilio/stream"
+DIAL_RESULT_PATH = "/twilio/dial-result"
+SAMPLE_RATE = 8000  # Twilio media streams are 8 kHz mu-law
+TOKEN_TTL_S = 120  # Twilio opens the stream within seconds of fetching the TwiML
+START_TIMEOUT_S = 10
+DIAL_TIMEOUT_S = 25  # how long the front desk phone rings
+NO_ANSWER = f"Sorry, no one could take your call. {CALL_BACK}"
+
+
+@dataclass(frozen=True)
+class TwilioSettings:
+    account_sid: str
+    auth_token: str = field(repr=False)
+    public_url: str  # https://host, as Twilio reaches us; signatures are computed over it
+
+    @classmethod
+    def from_env(cls, env: Mapping[str, str]) -> "TwilioSettings":
+        names = ("TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN", "PUBLIC_BASE_URL")
+        missing = [n for n in names if not env.get(n, "").strip()]
+        if missing:
+            raise SettingsError(f"missing settings: {', '.join(missing)}")
+        sid, token, url = (env[n].strip() for n in names)
+        parts = urlsplit(url)
+        if parts.scheme != "https" or not parts.netloc or parts.path.strip("/") or parts.query:
+            raise SettingsError(
+                "PUBLIC_BASE_URL must be https://<host> with no path, e.g. "
+                "https://example.ngrok-free.app"
+            )
+        return cls(sid, token, f"https://{parts.netloc}")
+
+    @property
+    def stream_url(self) -> str:
+        return "wss://" + self.public_url.removeprefix("https://") + STREAM_PATH
+
+
+class SettingsError(ValueError):
+    pass
+
+
+def stream_token(secret: str, call_sid: str, expires: int) -> str:
+    mac = hmac.new(secret.encode(), f"{call_sid}:{expires}".encode(), sha256).hexdigest()
+    return f"{expires}.{mac}"
+
+
+def valid_stream_token(secret: str, call_sid: str, token: str, now: float) -> bool:
+    expires, _, _ = token.partition(".")
+    if not (expires.isascii() and expires.isdigit()) or int(expires) < now:
+        return False
+    expected = stream_token(secret, call_sid, int(expires))
+    return hmac.compare_digest(expected.encode(), token.encode())
+
+
+def voice_twiml(settings: TwilioSettings, call_sid: str, now: float) -> str:
+    connect = Connect()
+    stream = connect.stream(url=settings.stream_url)
+    token = stream_token(settings.auth_token, call_sid, int(now) + TOKEN_TTL_S)
+    stream.parameter(name="token", value=token)
+    response = VoiceResponse()
+    response.append(connect)
+    return str(response)
+
+
+def transfer_twiml(settings: TwilioSettings, d: Deployment, line: str) -> str:
+    response = VoiceResponse()
+    response.say(line, language=d.agent.language)
+    dial = Dial(
+        timeout=DIAL_TIMEOUT_S,
+        action=settings.public_url + DIAL_RESULT_PATH,
+        method="POST",
+    )
+    dial.number(d.escalation.handoff_number)
+    response.append(dial)
+    return str(response)
+
+
+def dial_result_twiml(d: Deployment, status: str) -> str:
+    response = VoiceResponse()
+    if status not in ("completed", "answered"):  # busy, no-answer, failed: don't just hang up
+        response.say(f"{APOLOGY} {NO_ANSWER}", language=d.agent.language)
+    response.hangup()
+    return str(response)
+
+
+def transfer_for(client: Any, settings: TwilioSettings, d: Deployment, call_sid: str) -> Transfer:
+    """client: a twilio.rest.Client with an async HTTP client."""
+
+    async def transfer(line: str) -> None:
+        await client.calls(call_sid).update_async(twiml=transfer_twiml(settings, d, line))
+
+    return transfer
+
+
+async def signed_form(request: Request, settings: TwilioSettings) -> dict[str, str]:
+    """The POST parameters, only if Twilio signed this request. 403 otherwise."""
+    form = await request.form()
+    # The URL Twilio called, not the one the proxy forwarded to us.
+    url = settings.public_url + request.url.path
+    if request.url.query:
+        url += f"?{request.url.query}"
+    signature = request.headers.get("x-twilio-signature", "")
+    if not RequestValidator(settings.auth_token).validate(url, form, signature):
+        logger.warning("rejected webhook: bad Twilio signature", path=request.url.path)
+        raise HTTPException(status_code=403, detail="invalid signature")
+    return {k: str(v) for k, v in form.items()}
+
+
+async def read_start(websocket: WebSocket) -> dict[str, Any]:
+    """Twilio sends `connected`, then `start` (which names the call), then audio."""
+    for _ in range(3):
+        message = json.loads(await websocket.receive_text())
+        if message.get("event") == "start":
+            start = message["start"]
+            if not isinstance(start, dict):
+                break
+            return start
+    raise ValueError("no start message")
+
+
+def authorized_stream(start: dict[str, Any], settings: TwilioSettings, now: float) -> bool:
+    call_sid = start.get("callSid")
+    params = start.get("customParameters")
+    if not isinstance(call_sid, str) or not isinstance(params, dict):
+        return False
+    return (
+        start.get("accountSid") == settings.account_sid
+        and isinstance(start.get("streamSid"), str)
+        and valid_stream_token(settings.auth_token, call_sid, str(params.get("token", "")), now)
+    )
+
+
+def media_transport(websocket: WebSocket, stream_sid: str) -> FastAPIWebsocketTransport:
+    serializer = TwilioFrameSerializer(
+        stream_sid=stream_sid,
+        # Off on purpose: it hangs up through the REST API when the pipeline ends, which would
+        # cut off a call we just transferred. Closing the stream ends an untransferred call,
+        # because nothing follows <Connect> in our TwiML.
+        params=TwilioFrameSerializer.InputParams(auto_hang_up=False),
+    )
+    return FastAPIWebsocketTransport(
+        websocket,
+        FastAPIWebsocketParams(
+            audio_in_enabled=True,
+            audio_out_enabled=True,
+            add_wav_header=False,
+            serializer=serializer,
+            allowed_origins=[],  # Twilio sends no Origin; the stream token authenticates
+        ),
+    )
+
+
+def twilio_router(
+    deployment: Deployment,
+    settings: TwilioSettings,
+    on_stream: Any,  # async (transport, call_sid) -> None
+) -> APIRouter:
+    router = APIRouter()
+
+    @router.post(VOICE_PATH)
+    async def voice(request: Request) -> Response:
+        form = await signed_form(request, settings)
+        call_sid = form.get("CallSid")
+        if not call_sid:
+            raise HTTPException(status_code=400, detail="CallSid missing")
+        logger.info("incoming call", call_sid=call_sid)  # never log From: it's PHI
+        return Response(voice_twiml(settings, call_sid, time.time()), media_type="text/xml")
+
+    @router.post(DIAL_RESULT_PATH)
+    async def dial_result(request: Request) -> Response:
+        form = await signed_form(request, settings)
+        status = form.get("DialCallStatus", "")
+        logger.info("transfer dial finished", call_sid=form.get("CallSid"), status=status)
+        return Response(dial_result_twiml(deployment, status), media_type="text/xml")
+
+    @router.websocket(STREAM_PATH)
+    async def stream(websocket: WebSocket) -> None:
+        await websocket.accept()
+        try:
+            start = await asyncio.wait_for(read_start(websocket), START_TIMEOUT_S)
+        except WebSocketDisconnect:
+            return
+        except (TimeoutError, ValueError, KeyError, TypeError, AttributeError):
+            start = {}
+        if not authorized_stream(start, settings, time.time()):
+            logger.warning("rejected media stream: no valid start message or token")
+            await websocket.close(code=1008)
+            return
+        transport = media_transport(websocket, start["streamSid"])
+        await on_stream(transport, start["callSid"])
+
+    return router

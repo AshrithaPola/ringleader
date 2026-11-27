@@ -4,12 +4,17 @@ version = "0.1.0"
 description = "Ring Leader voice runtime: FastAPI + Pipecat call handling, configured per deployment"
 requires-python = ">=3.12"
 dependencies = [
-    "pipecat-ai[anthropic,deepgram,runner,silero,webrtc]==1.15.0",
+    "fastapi==0.162.0",
+    "pipecat-ai[anthropic,deepgram,runner,silero,webrtc,websocket]==1.15.0",
     "prometheus-client==0.26.0",
     "psycopg[binary]==3.3.6",
     "pydantic==2.14.2",
+    "python-dotenv==1.2.4",
+    "python-multipart==0.0.32",
     "pyyaml==6.0.3",
+    "twilio==9.13.0",
     "tzdata==2026.6",
+    "uvicorn==0.54.0",
 ]
 
 [build-system]
