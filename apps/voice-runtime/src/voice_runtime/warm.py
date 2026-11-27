@@ -25,6 +25,7 @@ from twilio.twiml.voice_response import Dial, VoiceResponse
 
 from voice_runtime.config import Deployment
 from voice_runtime.flows import WarmTransfer
+from voice_runtime.observability import TRANSFERS
 from voice_runtime.phone import TwilioSettings, transfer_twiml
 
 ACCEPT_PATH = "/twilio/warm/accept"
@@ -283,6 +284,7 @@ class WarmTransfers:
             await self.store.delete(room.name)
             raise  # still on our stream: the flow tells the caller it couldn't connect them
         logger.info("caller on hold for warm transfer", room=room.name)
+        TRANSFERS.labels(self._d.customer.id, "warm", "started").inc()
         try:
             staff = await self.client.calls.create_async(
                 to=self._d.escalation.handoff_number,
@@ -312,6 +314,7 @@ class WarmTransfers:
             twiml = transfer_twiml(self._settings, self._d, FALLBACK_LINE)
             await self.client.calls(room.caller_sid).update_async(twiml=twiml)
             logger.info("warm transfer fell back to cold", room=name)
+            TRANSFERS.labels(self._d.customer.id, "warm", "fallback").inc()
         except Exception as e:  # the caller may have hung up at the same moment
             logger.error("cold fallback failed", room=name, error=type(e).__name__)
 
@@ -329,6 +332,7 @@ class WarmTransfers:
                 return goodbye_twiml(DISCONNECTED)
             return goodbye_twiml("The caller has already been sent to the front desk line.")
         logger.info("front desk accepted warm transfer", room=name)
+        TRANSFERS.labels(self._d.customer.id, "warm", "connected").inc()
         return staff_join_twiml(name)
 
     async def staff_call_event(self, name: str, status: str) -> None:
@@ -358,6 +362,7 @@ class WarmTransfers:
         if gone is None or gone.settled:
             return  # already handled, or staff joined (their TwiML says goodbye)
         logger.info("caller hung up on hold", room=name, staff_answered=gone.staff_answered)
+        TRANSFERS.labels(self._d.customer.id, "warm", "caller_gone").inc()
         await self._stop_staff_call(gone)
 
     async def _stop_staff_call(self, gone: Room) -> None:

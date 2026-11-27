@@ -73,3 +73,22 @@ review, next steps that need API keys).
   "id provenance" rule (D26). Worth doing before a third customer.
 - Note: docker compose and .env.example carry a local-only default helpdesk token; set your own
   `TOOL_GATEWAY_TOKEN_IT_HELPDESK_DEMO` in .env (I didn't add secrets to your .env).
+- Process note: PR #4 was merged while CI was still running for its last commit (a log-only
+  change); the code commit before it was green, and `main` went green after the merge.
+
+### Item 3: Observability: merged
+- Branch `observability`, PR https://github.com/AshrithaPola/ringleader/pull/5 (merged).
+- Found in self-review and fixed before merging: Pipecat's own spans record prompts, LLM
+  replies, TTS text and STT transcripts (no switch to turn it off). A DropContent span processor
+  now strips them from every exported span; tested with a real Anthropic service.
+- One OpenTelemetry trace per call across voice runtime and gateway (traceparent over HTTP):
+  call, Pipecat's conversation/turn/llm/tts, our stt per turn, flow.node per node, tool per
+  gateway call (continued in the gateway), transfers. Logs carry trace_id and go to Loki. Tempo
+  2.10.3 + Loki 3.7.11 in compose; Grafana datasources and a "calls, traces and tools"
+  dashboard. New metrics for tool calls and transfers. Decision D27.
+- Verified locally with no paid services: a span through the real gateway landed in Tempo as
+  one trace with spans from both services; logs from both reached Loki; Grafana loaded the
+  dashboard and both datasources were healthy.
+- Tests: Python 309, gateway 84 (in-memory exporters for spans and propagation).
+- Decision to review: Tempo 2.10.3 instead of the newest 3.1.1 (config format I couldn't
+  check offline).

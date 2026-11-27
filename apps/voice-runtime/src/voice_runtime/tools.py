@@ -9,9 +9,12 @@ import uuid
 from typing import Any
 
 from loguru import logger
+from opentelemetry.trace import SpanKind, Status, StatusCode
 from pydantic import ValidationError
 
 from voice_runtime.gateway import GatewayClient, GatewayUnavailable, ToolError, catalog, contract
+from voice_runtime.observability import TOOL_CALLS
+from voice_runtime.tracing import tracer
 
 UNAVAILABLE = (
     "The system behind this isn't responding. Apologize, don't promise anything was "
@@ -65,6 +68,22 @@ async def call_tool(client: GatewayClient, tool: str, args: dict[str, Any]) -> d
     """Run a gateway tool. Always returns: the response, or {"error", "message", ...}."""
     if catalog()[tool]["changes_records"]:
         args = {**args, "idempotency_key": idempotency_key(client, tool)}
+    attributes = {"tool.name": tool, "call.id": client.call_id}
+    with tracer().start_as_current_span(
+        f"tool {tool}", kind=SpanKind.CLIENT, attributes=attributes
+    ) as span:
+        result, outcome = await _call(client, tool, args)
+        span.set_attribute("tool.outcome", outcome)
+        if outcome == "unavailable":
+            span.set_status(Status(StatusCode.ERROR, "gateway unavailable"))
+    TOOL_CALLS.labels(client.deployment_id, tool, outcome).inc()
+    logger.info("tool call", tool=tool, outcome=outcome)  # never arguments or results: PHI
+    return result
+
+
+async def _call(
+    client: GatewayClient, tool: str, args: dict[str, Any]
+) -> tuple[dict[str, Any], str]:
     result: dict[str, Any]
     try:
         result = await client.call(tool, args)
@@ -82,5 +101,4 @@ async def call_tool(client: GatewayClient, tool: str, args: dict[str, Any]) -> d
     except GatewayUnavailable:
         result = {"error": "unavailable", "message": UNAVAILABLE}
         outcome = "unavailable"
-    logger.info("tool call", tool=tool, outcome=outcome)  # never arguments or results: PHI
-    return result
+    return result, outcome

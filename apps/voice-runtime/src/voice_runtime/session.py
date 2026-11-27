@@ -12,11 +12,12 @@ from pipecat.workers.runner import WorkerRunner
 
 from voice_runtime.config import Deployment
 from voice_runtime.failures import Transfer, fallback_message, render_fallback_audio
-from voice_runtime.flows import WarmTransfer, flow_for
+from voice_runtime.flows import BaseFlow, WarmTransfer, flow_for
 from voice_runtime.gateway import GatewayClient, GatewaySettings
 from voice_runtime.observability import ACTIVE_CALLS, CALLS, ERRORS
 from voice_runtime.pipeline import ServicesFactory, build_services, build_worker
 from voice_runtime.redaction import redactor_for
+from voice_runtime.tracing import tracer
 from voice_runtime.transcripts import Transcript, Turn, save_transcript
 
 RENDER_TIMEOUT_S = 15  # off the call path, so generous; a render takes ~2 s
@@ -61,7 +62,9 @@ async def run_call(
 ) -> None:
     """gateway: the tool gateway to use (a client is made per call); gateway_client: a ready one."""
     transcript = Transcript(call_id, deployment.customer.id, channel=channel)
-    client = gateway_client or (GatewayClient(gateway, call_id) if gateway else None)
+    client = gateway_client or (
+        GatewayClient(gateway, call_id, deployment_id=deployment.customer.id) if gateway else None
+    )
 
     async def transfer_and_record(line: str) -> None:
         assert transfer
@@ -69,7 +72,27 @@ async def run_call(
         # Spoken by the phone provider, not our TTS, so the aggregators never see it.
         transcript.turns.append(Turn("agent", line, datetime.now(UTC)))
 
-    with logger.contextualize(call_id=call_id, deployment=deployment.customer.id):
+    span_attributes = {
+        "call.id": call_id,
+        "customer.id": deployment.customer.id,
+        "call.channel": channel,
+    }
+    flow: BaseFlow | None = None
+    with (
+        tracer().start_as_current_span("call", attributes=span_attributes),
+        logger.contextualize(call_id=call_id, deployment=deployment.customer.id),
+    ):
+        # Built inside the call span, so its node spans are children of it.
+        flow = (
+            flow_for(
+                deployment,
+                client,
+                transfer=transfer_and_record if transfer else None,
+                warm_transfer=warm_transfer,
+            )
+            if client
+            else None
+        )
         worker = build_worker(
             transport,
             deployment,
@@ -79,14 +102,8 @@ async def run_call(
             transfer=transfer_and_record if transfer else None,
             sample_rate=sample_rate,
             services=services,
-            flow=flow_for(
-                deployment,
-                client,
-                transfer=transfer_and_record if transfer else None,
-                warm_transfer=warm_transfer,
-            )
-            if client
-            else None,
+            call_id=call_id,
+            flow=flow,
         )
         CALLS.labels(deployment.customer.id).inc()
         active = ACTIVE_CALLS.labels(deployment.customer.id)
@@ -100,6 +117,8 @@ async def run_call(
             active.dec()
             if client and not gateway_client:
                 await client.aclose()
+            if flow:
+                flow.close()
             logger.info("call ended", turns=len(transcript.turns))
             await _save(transcript, deployment)
 
