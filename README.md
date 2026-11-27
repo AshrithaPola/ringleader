@@ -21,7 +21,8 @@ flowchart LR
 The live path never touches the warehouse: a voice turn has ~300–800 ms, a warehouse query
 takes seconds. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and the reasoning behind each
 choice in [docs/DECISIONS.md](docs/DECISIONS.md). What has only been tested with mocks and still
-needs a live check is in [docs/LIVE_VERIFICATION.md](docs/LIVE_VERIFICATION.md).
+needs a live check is in [docs/LIVE_VERIFICATION.md](docs/LIVE_VERIFICATION.md). How changes get merged (including: wait for CI on the final
+commit) is in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Roadmap
 
