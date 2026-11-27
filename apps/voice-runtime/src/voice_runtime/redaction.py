@@ -344,6 +344,18 @@ NAME_STOPWORDS = (
             "mister",
             "missus",
             "miss",
+            # After "call me": "call me back", "call me later" (found by the Presidio work, D28).
+            "back",
+            "later",
+            "anytime",
+            "soon",
+            "again",
+            "after",
+            "before",
+            "tonight",
+            "tomorrow",
+            "whenever",
+            "around",
         ]
     )
     | frozenset(WEEKDAYS)
