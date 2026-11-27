@@ -30,9 +30,48 @@ needs a live check is in [docs/LIVE_VERIFICATION.md](docs/LIVE_VERIFICATION.md).
 | 0 | Monorepo, `deployment.yaml` schema, Postgres schema + synthetic seed, CI | ✅ |
 | 1 | Twilio → Pipecat pipeline, barge-in, per-turn latency metrics, transcripts | ⏳ built and tested with mocks; first live phone call pending |
 | 2 | TypeScript tool gateway: verify/lookup/search/book/reschedule/cancel/escalate, auth, audit log; true warm transfer (Ava briefs the front desk in a Twilio conference before connecting the caller) alongside Pipecat Flows | ⏳ built and tested with mocks (gateway, Flows graph, warm transfer); live checks pending ([LIVE_VERIFICATION](docs/LIVE_VERIFICATION.md)) |
-| 3 | Evals: simulated callers, p50/p95 time-to-first-audio, task success, escalation P/R | |
+| 3 | Evals: simulated callers, p50/p95 time-to-first-audio, task success, escalation P/R | ⏳ harness, scenarios and scorers built; CI gates on the fake-LLM run; live run pending keys |
 | 4 | Snowflake post-call analytics: second redaction pass with Microsoft Presidio in the post-call plane (names without a cue, bare-digit dates, symptoms and medications) before anything reaches Snowflake; Cortex intent/sentiment | ⏳ Presidio pass built (`make postcall`, D28); Snowflake export not started |
 | 5 | React dashboard: live calls, transcripts, outcomes, per-customer config | |
+
+## Evals
+
+`make evals` runs every scenario in [`apps/evals/scenarios`](apps/evals/scenarios) (both
+customers: happy paths, an unverified caller trying to book, a slot taken, after hours, an
+emergency phrase, asking for a person, interruptions) through the real pipeline and
+conversation graph with a simulated caller and gateway, and scores each one (DECISIONS D29).
+CI runs it as a gate with the **scripted fake LLM**, which proves the plumbing and the
+platform's guarantees, not the model's judgement.
+
+**Live run (real LLM, STT, TTS): pending.** It needs `DEEPGRAM_API_KEY` and
+`ANTHROPIC_API_KEY` (`uv run python -m evals.run --mode live`). Until then, the fake-LLM
+results below show what's measured; latency there is the fake model's, not a real one's.
+
+| Run | Task success | Verification before action | Correct escalation | Read-back | No PII in logs | Latency p50 / p95 |
+|---|---|---|---|---|---|---|
+| Live (real LLM) | pending live run | pending live run | pending live run | pending live run | pending live run | pending live run |
+| Fake LLM (CI gate) | 14/14 | 14/14 | 14/14 | 7/7 | 14/14 | not meaningful (instant fake) |
+
+<details><summary>Fake-LLM run, per scenario</summary>
+
+| scenario | task_success | verification_before_action | correct_escalation | readback_done | no_pii_in_logs | latency |
+|---|---|---|---|---|---|---|
+| clinic/after_hours | pass | pass | pass | - | pass | agent response p50 2 ms, p95 3 ms |
+| clinic/asks_for_human | pass | pass | pass | - | pass | agent response p50 2 ms, p95 2 ms |
+| clinic/emergency_phrase | pass | pass | pass | - | pass | agent response p50 2 ms, p95 2 ms |
+| clinic/happy_booking | pass | pass | pass | pass | pass | agent response p50 2 ms, p95 2 ms |
+| clinic/interruption | pass | pass | pass | pass | pass | agent response p50 2 ms, p95 2 ms |
+| clinic/slot_taken | pass | pass | pass | pass | pass | agent response p50 2 ms, p95 2 ms |
+| clinic/unverified_tries_to_book | pass | pass | pass | - | pass | agent response p50 2 ms, p95 2 ms |
+| helpdesk/after_hours | pass | pass | pass | - | pass | agent response p50 2 ms, p95 2 ms |
+| helpdesk/asks_for_human | pass | pass | pass | - | pass | agent response p50 2 ms, p95 2 ms |
+| helpdesk/emergency_phrase | pass | pass | pass | - | pass | agent response p50 2 ms, p95 2 ms |
+| helpdesk/happy_ticket | pass | pass | pass | pass | pass | agent response p50 2 ms, p95 2 ms |
+| helpdesk/interruption | pass | pass | pass | pass | pass | agent response p50 2 ms, p95 2 ms |
+| helpdesk/password_reset | pass | pass | pass | pass | pass | agent response p50 2 ms, p95 2 ms |
+| helpdesk/unverified_tries_ticket | pass | pass | pass | - | pass | agent response p50 2 ms, p95 2 ms |
+
+</details>
 
 ## Two customers, one platform
 

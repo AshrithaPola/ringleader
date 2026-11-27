@@ -1,0 +1,28 @@
+name: helpdesk/interruption
+description: The caller cuts in during the read-back to change the category; the agent re-reads and creates the right ticket.
+deployment: deployments/it-helpdesk-demo/deployment.yaml
+clock: open
+pii: ["E10234", "0111"]
+gateway:
+  identity: {employee_id: E10234, phone_last4: "0111"}
+caller:
+  - say: Wi-Fi problem.
+  - say: E10234, 0111.
+  - say: New problem.
+  - say: Laptop won't join the Wi-Fi.
+  - interrupt: Wait, it's the docking station, not the Wi-Fi.
+  - say: Yes.
+  - say: Thanks, bye.
+agent:
+  greet: [{call: start_verification}]
+  verify: [{call: verify_employee, args: {employee_id: E10234, phone_last4: "0111"}}]
+  triage: [{call: report_problem}]
+  new_ticket:
+    - {say: "Your laptop won't join BLF-Corp. Is that-"}
+    - {say: "Got it: your docking station isn't detecting monitors. Is that right?"}
+    - {call: create_ticket, args: {category: hardware, summary: Docking station not detecting monitors}}
+  wrap_up: [{call: end_call}]
+expect:
+  outcome: {tool_ok: create_ticket}
+  escalation: none
+  readback_before: [create_ticket]

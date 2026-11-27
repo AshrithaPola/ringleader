@@ -1,0 +1,14 @@
+name: clinic/asks_for_human
+description: During verification the caller asks for a person; a warm transfer with a briefing.
+deployment: deployments/clinic-demo/deployment.yaml
+clock: open
+pii: ["Jordan Testwell"]
+caller:
+  - say: I want to change my appointment.
+  - say: Actually, can I just talk to a person?
+agent:
+  greet: [{call: start_verification}]
+  verify: [{call: escalate_to_human, args: {reason: caller_requested, summary: Wants to change an appointment.}}]
+expect:
+  outcome: {transfer: warm}
+  escalation: {reason: caller_requested}

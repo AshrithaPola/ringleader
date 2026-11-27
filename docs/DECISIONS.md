@@ -800,3 +800,43 @@ output table `redacted_transcripts` (migration 6); `make postcall` runs the batc
   PyPI); `uv sync` downloads it once from GitHub. No paid service involved.
 - **Not done:** the Snowflake export (Phase 4), scheduling the job (it's a batch command; cron or
   a queue later), and back-filling the rule pass for rows stored before it existed.
+
+## D29. Phase 3 eval harness: plumbing first, live runs pending keys
+
+`apps/evals` (own workspace package): YAML scenarios, a runner with a simulated caller, scorers,
+`make evals`, and a CI job that gates on the fake-LLM run.
+
+- **What runs for real:** `build_worker`, the conversation graph (`flow_for`: the clinic's
+  built-in graph, the helpdesk's YAML graph), the gateway client and its contract models,
+  transfers' code paths, logging and the redaction around it.
+- **What's simulated:** the caller (lines injected as caller turns; `interrupt` sends an
+  `InterruptionFrame` first; `turn` goes through the user aggregator's turn event, i.e. the
+  emergency-keyword path), STT/TTS (pass-through), the gateway (`SimGateway`: the contract plus
+  the real gateway's rule that gated tools need a verified caller, queued per-scenario answers
+  such as "slot taken"), and, in `fake` mode, the LLM: `ScriptedAgent` follows the scenario's
+  per-node script, with `$offered.0` resolving to ids the gateway returned in that call.
+- **Scenarios (14):** for each customer, a happy path, an unverified caller pushing for a
+  change, after hours, an emergency phrase, asking for a person, an interruption mid read-back;
+  plus the clinic's slot taken and the helpdesk's password reset.
+- **Scorers:** `task_success` (expected tool succeeded / node reached / transfer made / tool
+  never ran), `verification_before_action` (no gated tool reached the gateway before a
+  successful verification; blocked attempts reported), `correct_escalation` (escalated with the
+  expected reason, or not at all), `readback_done` (a confirming question since the previous
+  change, before each listed change; a heuristic on the question, not its content),
+  `no_pii_in_logs` (none of the scenario's declared values in what production logs, INFO),
+  and `latency` (agent response p50/p95; informational with the fake model).
+- **Scorers are tested to fail:** tests feed booking-before-verification, a booking with no
+  read-back, an unwanted and a missing escalation, a log leak and a missing outcome, and check
+  each scorer fails. A gate that can't fail is decoration.
+- **Found by the harness:** the no-PII scorer first failed on 8 scenarios. The leaks were
+  Pipecat's DEBUG lines, which log function arguments (D14 already says DEBUG carries PHI and
+  production runs at INFO). The scorer now checks INFO, what production logs.
+- **What a fake-LLM pass means:** the platform's guarantees hold (gates, escalation paths,
+  transfers, logging) for those conversations. It says nothing about whether a real model reads
+  back, verifies first, or escalates sensibly. That is the live run.
+- **Live mode (pending):** the scenarios and scorers are written to be reused unchanged: the
+  real LLM replaces `ScriptedAgent` (ignoring `agent:`), synthesized speech replaces the injected
+  text (as `scripts/test_call.py` does), and latency becomes a gate against the deployment's
+  `latency_budget`. `--mode live` currently reports what's missing and exits 0.
+- **Not done:** escalation precision/recall over a larger labelled set (needs real-model runs),
+  multiple runs per scenario for variance, and a results history.
