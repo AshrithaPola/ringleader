@@ -3,6 +3,8 @@ import { NestFactory } from "@nestjs/core";
 import type { NestExpressApplication } from "@nestjs/platform-express";
 import { ConfigError, loadConfig } from "./config.js";
 import { AppModule } from "./app.module.js";
+import { JsonLogger } from "./logging.js";
+import { setupTracing } from "./tracing.js";
 
 async function bootstrap(): Promise<void> {
   let config;
@@ -15,8 +17,10 @@ async function bootstrap(): Promise<void> {
     }
     throw e;
   }
+  setupTracing(process.env);
   const app = await NestFactory.create<NestExpressApplication>(AppModule.forRoot(config), {
     bodyParser: false,
+    logger: new JsonLogger(),
   });
   app.useBodyParser("json", { limit: "16kb" });
   app.disable("x-powered-by");
