@@ -27,7 +27,7 @@ choice in [docs/DECISIONS.md](docs/DECISIONS.md).
 | Phase | Scope | Status |
 |---|---|---|
 | 0 | Monorepo, `deployment.yaml` schema, Postgres schema + synthetic seed, CI | ✅ |
-| 1 | Twilio → Pipecat pipeline, barge-in, per-turn latency metrics, transcripts | ⏳ |
+| 1 | Twilio → Pipecat pipeline, barge-in, per-turn latency metrics, transcripts | ⏳ built and tested with mocks; first live phone call pending |
 | 2 | TypeScript tool gateway: lookup/book/reschedule/cancel/escalate, auth, audit log | |
 | 3 | Evals: simulated callers, p50/p95 time-to-first-audio, task success, escalation P/R | |
 | 4 | Snowflake post-call analytics: redacted transcripts, Cortex intent/sentiment | |
@@ -48,7 +48,7 @@ Talk to the clinic agent from your browser (needs `DEEPGRAM_API_KEY` and `ANTHRO
 in `.env`; use headphones so the agent doesn't hear itself):
 
 ```bash
-make talk      # then open http://localhost:7860/client and click Connect
+make talk      # then open http://localhost:8000/client and click Connect
 ```
 
 While it runs, per-turn latency is logged as JSON (`"msg": "turn timing"` with `ttfa_ms`) and
@@ -59,7 +59,8 @@ active calls, errors). TTFA here starts at the caller's final transcript; see DE
 ### Latency
 
 Measured with `scripts/test_call.py` (scripted WebRTC calls with synthesized caller speech),
-10 calls / 50 turns, browser transport, home connection. Phone (Twilio) numbers come with step 7.
+10 calls / 50 turns, browser transport, home connection, on Pipecat's dev runner (since replaced
+by our own server; not re-measured). Phone (Twilio) numbers come with the first live call.
 
 | | p50 | p95 | Budget (p50 / p95) |
 |---|---|---|---|
@@ -77,6 +78,51 @@ remaining lever. Experiments and reasoning: DECISIONS D17.
 make talk                                                  # in one terminal
 uv run --env-file .env python scripts/test_call.py --calls 5   # in another
 ```
+
+### Phone calls (Twilio)
+
+> **Not yet verified on a live call.** Every step below is covered by tests with a mocked
+> Twilio client and fake speech providers, but no real phone call has gone through it yet.
+
+How it works: Twilio POSTs `/twilio/voice` when your number is called; the server checks the
+request signature and answers with TwiML that streams the call's audio to the `/twilio/stream`
+WebSocket, which runs the same pipeline as `make talk`. If a provider fails, Ava hands the call
+to `escalation.handoff_number`: Twilio says the handoff line and dials the front desk.
+
+1. **Accounts and tools** (one time):
+   - A Twilio account with a voice-capable phone number. On a trial account, Twilio plays a
+     notice before connecting, and can only dial verified numbers, so verify the number you'll
+     transfer to under *Phone Numbers > Verified Caller IDs*.
+   - An ngrok account, then `brew install ngrok` and
+     `ngrok config add-authtoken <token>` (token from https://dashboard.ngrok.com).
+2. **Point `deployment.yaml` at a real front desk.** The clinic demo's
+   `escalation.handoff_number` (+12025550143) is fictional; set it to a phone you can answer.
+3. **Start a tunnel** in its own terminal: `ngrok http 8000`. Copy the `https://…` forwarding
+   address (also at http://127.0.0.1:4040).
+4. **Fill in `.env`** (real environment variables take precedence over `.env`):
+   ```
+   DEEPGRAM_API_KEY=...
+   ANTHROPIC_API_KEY=...
+   TWILIO_ACCOUNT_SID=AC...          # Twilio console > Account info
+   TWILIO_AUTH_TOKEN=...             # same page; also signs Twilio's requests to us
+   PUBLIC_BASE_URL=https://<your-subdomain>.ngrok-free.app   # from step 3, no path
+   ```
+   On a free ngrok plan the address changes every time ngrok restarts; update
+   `PUBLIC_BASE_URL` and step 6 when it does, or requests fail the signature check (HTTP 403).
+5. **Start the server:** `make serve`. It exits with one line naming any missing setting.
+   Check `curl https://<your-subdomain>.ngrok-free.app/healthz`.
+6. **Connect the number:** Twilio console > *Phone Numbers > Manage > Active numbers* > your
+   number > *Voice configuration* > *A call comes in*: **Webhook**,
+   `https://<your-subdomain>.ngrok-free.app/twilio/voice`, **HTTP POST**. Save.
+7. **Call the number.** Ava greets you. Logs are JSON lines on the server's stdout; each call's
+   redacted transcript lands in Postgres (`calls`, `transcript_turns`) when you hang up.
+8. **Try a transfer** (optional, untried): run once with a broken LLM key,
+   `ANTHROPIC_API_KEY=bad make serve` (a real variable wins over `.env`), ask a question, and
+   the call should be handed to the front desk number.
+
+Troubleshooting: 403 on `/twilio/voice` means the signature didn't match, almost always a
+`PUBLIC_BASE_URL` that differs from the URL in the Twilio console. A stream closed with 1008
+means its start message failed the token check (usually TwiML from a different server).
 
 Validate a deployment config:
 
@@ -99,7 +145,8 @@ Postgres), Grafana http://localhost:3000 (admin / see `.env`), Prometheus http:/
 ## Layout
 
 ```
-apps/voice-runtime/           Python: config loader (Phase 0), call pipeline (Phase 1)
+apps/voice-runtime/           Python: config loader, call pipeline, web server (Twilio + browser),
+                              transcript redaction
 apps/tool-gateway/            TypeScript tools (Phase 2, placeholder)
 apps/dashboard/               React UI (Phase 5, placeholder)
 packages/deployment-schema/   JSON Schema: single source of truth for deployment.yaml
