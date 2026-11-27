@@ -241,3 +241,15 @@ plus: always wait for CI on the final commit before merging.
   #12 (CONTRIBUTING.md), #13 (one ordered live checklist). Each waited for CI on its final commit.
 - Tests on main: Python 381 (377 in CI, which skips the 4 large-model cases), gateway 92,
   dashboard 9, evals 14/14 with the fake LLM; post-call 23/23 on the large model locally.
+
+## Live eval runner (2026-11-27)
+
+- Branch `live-eval-runner`. `evals/live.py`: a scenario as a real call. Synthesized caller speech
+  (Deepgram Aura) streamed at real-time pace into the production pipeline (Flux, Claude, Aura),
+  the agent's audio played on a clock, latency gated on `latency_budget`, gateway simulated.
+  Provider seams are interfaces (`CallerVoice`, `ServicesFactory`), tested with fakes and the
+  real AnthropicLLMService on a mocked API. `--dry-run` prints the plan and the estimated cost
+  per scenario (about $0.49 per pass of all 14) and calls nothing; `make evals-plan`,
+  `make evals-live`. Decision D33.
+- Tests: Python 391 (10 new in `test_live.py`, stable over 4 runs; one old test that expected
+  "live run pending" narrowed), evals 14/14 fake. Not run against real providers (no keys).
