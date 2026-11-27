@@ -1,30 +1,26 @@
 """The call as a conversation graph (Pipecat Flows), built from deployment.yaml.
 
-Two graphs share one base (BaseFlow: escalation, transfers, briefing, keyword escalation, the
-verification gate):
-- ConfigFlow: the graph a deployment describes in its `flow:` section (D26). Any customer.
-- CallFlow: the built-in appointment-scheduling graph, for deployments without `flow:`:
+Every deployment describes its own graph in `flow:` (D26, D31); the runtime has no built-in
+one and no customer-specific code (a test fails if any appears). BaseFlow holds what every graph
+shares: escalation, transfers, the briefing, keyword escalation and the verification gate.
+ConfigFlow builds the deployment's nodes on top of it.
 
-    greet -> verify -> request -> offer_slots -> confirm -> wrap_up -> end
-                                \\-> confirm (cancel)
+In every graph: any node -> escalate_to_human -> transfer | after_hours | no_transfer, and any
+caller turn naming an escalation keyword -> transfer (emergency), in code.
 
-In both: any node -> escalate_to_human -> transfer | after_hours | no_transfer, and any caller
-turn naming an escalation keyword -> transfer (emergency), in code.
-
-Each node exposes only the tools it needs. The rules that matter are in code, matching the
+Each node exposes only the tools it lists. The rules that matter are in code, matching the
 gateway (D23), not only in prompts:
 - Nodes that need a verified caller can only be built once this call's state says so
   (`_require_verified` raises otherwise), and only a verification tool's handler sets that.
-- CallFlow: reschedule/cancel act only on an appointment the gateway listed for this caller; a
-  booking only on a slot the gateway offered in this call; booking tools take no ids from the
-  LLM at all (the handler fills them from state).
+- A choice can only pick an id the gateway offered in this call (`offers` + `pick`), and the
+  tools that change records take those ids from code (`fill`), never from the LLM.
 """
 
 import asyncio
 import re
 from collections.abc import Awaitable, Callable, Coroutine
 from datetime import datetime
-from typing import Any, Literal
+from typing import Any
 from zoneinfo import ZoneInfo
 
 from loguru import logger
@@ -33,17 +29,17 @@ from opentelemetry.trace import Span
 from pipecat.flows import FlowArgs, FlowManager, FlowsFunctionSchema, NodeConfig
 
 from voice_runtime.config import Deployment
+from voice_runtime.config.models import FlowNode, FlowOffer
 from voice_runtime.gateway import GatewayClient, catalog
 from voice_runtime.hours import is_open
 from voice_runtime.observability import TRANSFERS
 from voice_runtime.pipeline import system_prompt
 from voice_runtime.redaction import PLACEHOLDERS, redactor_for
-from voice_runtime.tools import call_tool, llm_parameters
+from voice_runtime.tools import call_tool, llm_parameters, name_fields
 from voice_runtime.tracing import tracer
 
 Transfer = Callable[[str], Awaitable[None]]  # cold: say this line, then dial the front desk
 WarmTransfer = Callable[[str], Awaitable[None]]  # warm: brief the front desk with this summary
-Request = Literal["book", "reschedule", "cancel"]
 
 GOODBYE = "Thanks for calling. Goodbye!"
 NO_TRANSFER = (
@@ -323,10 +319,6 @@ class BaseFlow:
             handler=handler,
         )
 
-    def _gateway_fn(self, tool: str, handler: Callable[..., Awaitable[Any]]) -> FlowsFunctionSchema:
-        description, properties, required = llm_parameters(tool)
-        return self._fn(tool, description, properties, required, handler)
-
     def _escalate_schema(self) -> FlowsFunctionSchema:
         description, properties, required = llm_parameters("escalate_to_human")
         return self._fn(
@@ -334,243 +326,36 @@ class BaseFlow:
         )
 
 
-class CallFlow(BaseFlow):
-    """The built-in appointment-scheduling graph (used when a deployment has no `flow:`)."""
+class ConfigFlow(BaseFlow):
+    """The graph a deployment describes in `flow:` (D26, D31). Nothing here knows any customer.
+
+    The constraints that keep the LLM honest are config, enforced here in code:
+    - offers: ids the gateway returned in this call (slots, appointments) are remembered, per list;
+    - pick: a choice's arguments must be one of those ids, or the choice is refused;
+    - fill: a tool's id fields are filled from picks, so the LLM never sees or sets them;
+    - on_error: a tool error code can route to another node (e.g. slot taken -> offer again).
+    """
+
+    def __init__(self, d: Deployment, client: GatewayClient, **kwargs: Any) -> None:
+        super().__init__(d, client, **kwargs)
+        self.flow = d.flow
 
     def initial_state(self, fm: FlowManager) -> None:
         super().initial_state(fm)
         fm.state.update(
-            request=None,
-            appointments={},  # appointment_id -> appointment, as the gateway listed them
-            offered={},  # slot_id -> slot, as the gateway offered them in this call
-            chosen_slot=None,
-            appointment_id=None,
+            offers={name: {} for name in self.flow.offers or {}},  # list -> id -> item
+            picked={},  # pick argument -> id, chosen by the caller from an offers list
         )
 
     def initial_node(self) -> NodeConfig:
-        return self.greet()
+        return self.node(self.flow.start, None)
 
-    def greet(self) -> NodeConfig:
-        return self._node(
-            "greet",
-            "You've greeted the caller. Answer questions about the clinic from the facts you "
-            "have. As soon as they want to book, reschedule or cancel an appointment, or ask "
-            "about their own appointments, call start_verification.",
-            [self._fn("start_verification", "The caller wants something that touches their "
-                      "appointments; identity must be checked first.", {}, [], self._start_verification)],
-            pre_actions=[{"type": "tts_say", "text": self.d.agent.greeting}],
-            respond_immediately=False,
-        )  # fmt: skip
-
-    def verify(self) -> NodeConfig:
-        return self._node(
-            "verify",
-            "Ask for the caller's full name (spelled letter by letter) and date of birth, read "
-            "them back, then call verify_caller. If it fails, ask them to check and try again.",
-            [self._gateway_fn("verify_caller", self._verify_caller)],
-        )
-
-    def request(self, fm: FlowManager) -> NodeConfig:
-        self._require_verified(fm)
-        fns = []
-        if "find_patient_appointments" in self._enabled:
-            fns.append(self._gateway_fn("find_patient_appointments", self._find_appointments))
-        actions = [a for a, t in (("book", "book_appointment"), ("reschedule",
-                   "reschedule_appointment"), ("cancel", "cancel_appointment")) if t in self._enabled]  # fmt: skip
-        fns.append(
-            self._fn(
-                "choose_request",
-                "Record what the caller wants. For reschedule or cancel, first look up their "
-                "appointments and pass the appointment_id of the one they mean.",
-                {
-                    "action": {"type": "string", "enum": actions},
-                    "appointment_id": {"type": "string", "description": "From find_patient_appointments."},
-                },
-                ["action"],
-                self._choose_request,
-            )
-        )  # fmt: skip
-        return self._node(
-            "request",
-            "The caller is verified. Find out whether they want to book a new appointment, "
-            "reschedule one or cancel one. Never read out ids.",
-            fns,
-        )
-
-    def offer_slots(self, fm: FlowManager, note: str = "") -> NodeConfig:
-        self._require_verified(fm)
-        return self._node(
-            "offer_slots",
-            f"{note}Ask when they'd like to come in, call search_open_slots, and offer two or "
-            "three of the times it returns. When they pick one, call choose_slot with its "
-            "slot_id. Only offer times the tool returned.",
-            [
-                self._gateway_fn("search_open_slots", self._search_slots),
-                self._fn(
-                    "choose_slot",
-                    "The caller picked one of the offered times.",
-                    {"slot_id": {"type": "string", "description": "From search_open_slots."}},
-                    ["slot_id"],
-                    self._choose_slot,
-                ),
-            ],
-        )
-
-    def confirm(self, fm: FlowManager) -> NodeConfig:
-        self._require_verified(fm)
-        request: Request = fm.state["request"]
-        tool = f"{request}_appointment"
-        what = {
-            "book": "the appointment time and, if they gave one, the reason",
-            "reschedule": "the old and the new appointment times",
-            "cancel": "the appointment they want to cancel",
-        }[request]
-        params: dict[str, Any] = (
-            {
-                "reason": {
-                    "type": "string",
-                    "maxLength": 200,
-                    "description": "Visit reason, if given.",
-                }
-            }
-            if request == "book"
-            else {}
-        )
-        return self._node(
-            "confirm",
-            f"Read back {what} and ask the caller to confirm. Only after a clear yes, call "
-            f"{tool}. If they want a different time call pick_other_time; if they want "
-            "something else entirely call change_request.",
-            [
-                self._fn(tool, "Do it: the caller said yes to the read-back.", params, [],
-                         self._commit),
-                self._fn("pick_other_time", "The caller wants a different time.", {}, [],
-                         self._pick_other_time),
-                self._fn("change_request", "The caller wants to do something else.", {}, [],
-                         self._change_request),
-            ],
-        )  # fmt: skip
-
-    def wrap_up(self, fm: FlowManager) -> NodeConfig:
-        self._require_verified(fm)
-        return self._node(
-            "wrap_up",
-            "Tell the caller it's done, in one sentence with the day and time. Ask if there's "
-            "anything else. If yes, call another_request; if not, call end_call.",
-            [
-                self._fn("another_request", "The caller wants something else.", {}, [],
-                         self._change_request),
-                self._fn("end_call", "The caller is done.", {}, [], self._end_call),
-            ],
-        )  # fmt: skip
-
-    async def _start_verification(self, _args: FlowArgs, fm: FlowManager) -> tuple[Any, NodeConfig]:
-        if fm.state.get("verified"):
-            return None, self.request(fm)
-        return None, self.verify()
-
-    async def _verify_caller(
-        self, args: FlowArgs, fm: FlowManager
-    ) -> tuple[Any, NodeConfig | None]:
-        if args.get("full_name"):
-            self._heard.append(f"My name is {args['full_name']}.")  # a cue the redactor learns from
-        result = await call_tool(self.client, "verify_caller", dict(args))
-        return await self._after_verification(fm, result, lambda: self.request(fm))
-
-    async def _find_appointments(self, args: FlowArgs, fm: FlowManager) -> tuple[Any, None]:
-        result = await call_tool(self.client, "find_patient_appointments", dict(args))
-        for a in result.get("appointments", []):
-            fm.state["appointments"][a["appointment_id"]] = a
-        return result, None
-
-    async def _choose_request(
-        self, args: FlowArgs, fm: FlowManager
-    ) -> tuple[Any, NodeConfig | None]:
-        action = args.get("action")
-        if action not in ("book", "reschedule", "cancel"):
-            return _result(error="Unknown action."), None
-        appointment_id = args.get("appointment_id")
-        if action != "book":
-            if appointment_id not in fm.state["appointments"]:
-                # The LLM can only act on an appointment the gateway listed for this caller.
-                return _result(
-                    error="Look up the caller's appointments first and use one of those ids."
-                ), None
-            fm.state["appointment_id"] = appointment_id
-        fm.state["request"] = action
-        fm.state["request_label"] = f"{action} an appointment"
-        if action == "cancel":
-            return None, self.confirm(fm)
-        return None, self.offer_slots(fm)
-
-    async def _search_slots(self, args: FlowArgs, fm: FlowManager) -> tuple[Any, None]:
-        result = await call_tool(self.client, "search_open_slots", dict(args))
-        for s in result.get("slots", []):
-            fm.state["offered"][s["slot_id"]] = s
-        return result, None
-
-    async def _choose_slot(self, args: FlowArgs, fm: FlowManager) -> tuple[Any, NodeConfig | None]:
-        slot_id = args.get("slot_id")
-        if slot_id not in fm.state["offered"]:
-            return _result(error="Only a slot_id from search_open_slots can be chosen."), None
-        fm.state["chosen_slot"] = slot_id
-        return None, self.confirm(fm)
-
-    async def _commit(self, args: FlowArgs, fm: FlowManager) -> tuple[Any, NodeConfig | None]:
-        self._require_verified(fm)
-        request: Request = fm.state["request"]
-        body: dict[str, Any]
-        if request == "book":
-            body = {"slot_id": fm.state["chosen_slot"]}
-            if args.get("reason"):
-                body["reason"] = args["reason"]
-        elif request == "reschedule":
-            body = {
-                "appointment_id": fm.state["appointment_id"],
-                "new_slot_id": fm.state["chosen_slot"],
-            }
-        else:
-            body = {"appointment_id": fm.state["appointment_id"]}
-        tool = f"{request}_appointment"
-        result = await call_tool(self.client, tool, body)
-        if "error" not in result:
-            return result, self.wrap_up(fm)
-        if result["error"] == "slot_unavailable":
-            fm.state["offered"] = {a["slot_id"]: a for a in result.get("alternatives", [])}
-            fm.state["chosen_slot"] = None
-            note = (
-                "That time was just taken. Apologize and offer the alternatives from the last "
-                "tool result (call search_open_slots if there are none). "
-            )
-            return result, self.offer_slots(fm, note)
-        if result["error"] in ("outside_business_hours", "slot_in_past"):
-            fm.state["chosen_slot"] = None
-            return result, self.offer_slots(fm, "That time can't be booked. ")
-        return result, None  # unavailable etc.: stay; the LLM can retry or offer a transfer
-
-    async def _pick_other_time(self, _args: FlowArgs, fm: FlowManager) -> tuple[Any, NodeConfig]:
-        fm.state["chosen_slot"] = None
-        if fm.state["request"] == "cancel":
-            return None, self.request(fm)
-        return None, self.offer_slots(fm)
-
-    async def _change_request(self, _args: FlowArgs, fm: FlowManager) -> tuple[Any, NodeConfig]:
-        fm.state.update(request=None, request_label=None, chosen_slot=None, appointment_id=None)
-        return None, self.request(fm)
-
-
-class ConfigFlow(BaseFlow):
-    """The graph a deployment describes in `flow:` (D26). Nothing here knows any customer."""
-
-    def initial_node(self) -> NodeConfig:
-        assert self.d.flow is not None
-        return self.node(self.d.flow.start, None)
-
-    def node(self, name: str, fm: FlowManager | None) -> NodeConfig:
-        assert self.d.flow is not None
-        spec = self.d.flow.nodes[name]
+    def node(self, name: str, fm: FlowManager | None, note: str | None = None) -> NodeConfig:
+        spec = self.flow.nodes[name]
         if spec.requires_verified:
             self._require_verified(fm)
+        if fm is not None:
+            self._forget_choices(spec, fm)
         if spec.end_call:
             node = self.end()
             node["name"] = name
@@ -583,34 +368,91 @@ class ConfigFlow(BaseFlow):
                 "pre_actions": [{"type": "tts_say", "text": self.d.agent.greeting}],
                 "respond_immediately": False,
             }
-        return self._node(name, spec.task, functions, **extra)
+        task = f"{note.strip()} {spec.task}" if note else spec.task
+        return self._node(name, task, functions, **extra)
+
+    def _forget_choices(self, spec: FlowNode, fm: FlowManager) -> None:
+        """Entering a node undoes what its choices would set: the caller is choosing again."""
+        for choice in spec.choices or []:
+            for arg in choice.pick or {}:
+                fm.state["picked"].pop(arg, None)
+            if choice.label:
+                fm.state["request_label"] = None
+
+    def _remember(self, tool: str, result: dict[str, Any], fm: FlowManager) -> None:
+        for name, offer in (self.flow.offers or {}).items():
+            for source in offer.from_:
+                items = result.get(source.field) if source.tool == tool else None
+                if not isinstance(items, list):
+                    continue
+                known = fm.state["offers"].setdefault(name, {})
+                if source.replace:
+                    known.clear()
+                for item in items:
+                    if isinstance(item, dict) and item.get(offer.id):
+                        known[str(item[offer.id])] = item
 
     def _tool(self, node_name: str, tool: str) -> FlowsFunctionSchema:
-        assert self.d.flow is not None
-        spec = self.d.flow.nodes[node_name]
-        verifies = bool(catalog()[tool].get("verifies"))
+        spec = self.flow.nodes[node_name]
+        entry = catalog()[tool]
+        fills = (spec.fill or {}).get(tool, {})
+        names = name_fields(tool)
+        description, properties, required = llm_parameters(tool)
+        properties = {k: v for k, v in properties.items() if k not in fills}
+        required = [r for r in required if r not in fills]
 
         async def handle(args: FlowArgs, fm: FlowManager) -> tuple[Any, NodeConfig | None]:
-            result = await call_tool(self.client, tool, dict(args))
-            if verifies:
+            if entry.get("requires_verified_caller") and not fm.state.get("verified"):
+                return _result(error="Verify the caller first."), None  # also refused upstream
+            body = {k: v for k, v in args.items() if k not in fills}
+            for field, pick in fills.items():
+                if pick not in fm.state["picked"]:
+                    return _result(error=f"Nothing has been chosen for {field} yet."), None
+                body[field] = fm.state["picked"][pick]
+            for field in names:  # a cue the briefing's redactor learns the name from
+                if body.get(field):
+                    self._heard.append(f"My name is {body[field]}.")
+            result = await call_tool(self.client, tool, body)
+            self._remember(tool, result, fm)
+            if entry.get("verifies"):
                 target = spec.on_verified
                 return await self._after_verification(
                     fm, result, lambda: self.node(target, fm) if target else None
                 )
             if "error" in result:
+                route = (spec.on_error or {}).get(result["error"])
+                if route is not None:
+                    return result, self.node(route.to, fm, route.note)
                 return result, None  # stay: the LLM explains, retries or offers a transfer
             target = (spec.next or {}).get(tool)
             return result, self.node(target, fm) if target else None
 
-        return self._gateway_fn(tool, handle)
+        return self._fn(tool, description, properties, required, handle)
 
     def _choice(self, choice: Any) -> FlowsFunctionSchema:
-        async def handle(_args: FlowArgs, fm: FlowManager) -> tuple[Any, NodeConfig]:
+        picks: dict[str, str] = choice.pick or {}
+        properties = {
+            arg: {"type": "string", "description": f"One of the {offer} offered in this call: "
+                  f"its {self._offer(offer).id}, exactly as given."}
+            for arg, offer in picks.items()
+        }  # fmt: skip
+
+        async def handle(args: FlowArgs, fm: FlowManager) -> tuple[Any, NodeConfig | None]:
+            for arg, offer in picks.items():
+                if str(args.get(arg)) not in fm.state["offers"].get(offer, {}):
+                    # The LLM can only choose what the gateway offered in this call.
+                    message = f"Only one of the {offer} offered in this call can be chosen."
+                    return _result(error=message), None
+            for arg in picks:
+                fm.state["picked"][arg] = str(args[arg])
             if choice.label:
                 fm.state["request_label"] = choice.label
             return None, self.node(choice.to, fm)
 
-        return self._fn(choice.name, choice.description, {}, [], handle)
+        return self._fn(choice.name, choice.description, properties, list(picks), handle)
+
+    def _offer(self, name: str) -> FlowOffer:
+        return (self.flow.offers or {})[name]
 
 
 def flow_for(
@@ -621,6 +463,5 @@ def flow_for(
     warm_transfer: WarmTransfer | None = None,
     now: Callable[[], datetime] | None = None,
 ) -> BaseFlow:
-    """The deployment's own graph if it has one, else the built-in scheduling graph."""
-    cls: type[BaseFlow] = ConfigFlow if d.flow is not None else CallFlow
-    return cls(d, client, transfer=transfer, warm_transfer=warm_transfer, now=now)
+    """The deployment's graph. Every deployment describes its own; there is no built-in one."""
+    return ConfigFlow(d, client, transfer=transfer, warm_transfer=warm_transfer, now=now)

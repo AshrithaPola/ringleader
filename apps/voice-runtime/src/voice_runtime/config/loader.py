@@ -25,8 +25,13 @@ GLOBAL_FUNCTIONS = {"escalate_to_human"}  # available in every node
 
 
 @cache
+def _tool_contract() -> dict[str, Any]:
+    contract: dict[str, Any] = json.loads(TOOL_SCHEMA.read_text())
+    return contract
+
+
 def _tool_catalog() -> dict[str, dict[str, Any]]:
-    catalog: dict[str, dict[str, Any]] = json.loads(TOOL_SCHEMA.read_text())["x-tools"]
+    catalog: dict[str, dict[str, Any]] = _tool_contract()["x-tools"]
     return catalog
 
 
@@ -38,6 +43,13 @@ class DeploymentConfigError(Exception):
         super().__init__(
             f"{path}: invalid deployment config\n" + "\n".join(f"  - {p}" for p in problems)
         )
+
+
+def _request_fields(tool: str) -> set[str]:
+    entry = _tool_catalog().get(tool)
+    if entry is None:
+        return set()
+    return set(_tool_contract()["$defs"][entry["request"]].get("properties", {}))
 
 
 def load_deployment(path: Path) -> Deployment:
@@ -122,17 +134,17 @@ def _semantic_problems(d: Deployment) -> list[str]:
 
 
 def _flow_problems(d: Deployment) -> list[str]:
-    """A YAML conversation graph (D26) must be closed, use enabled tools, and keep every tool
-    that needs a verified caller behind verification."""
+    """A YAML conversation graph (D26, D31) must be closed, use enabled tools, keep every tool
+    that needs a verified caller behind verification, and only pick or fill from what exists."""
     flow = d.flow
-    if flow is None:
-        return []
     problems = []
     catalog = _tool_catalog()
     enabled = set(d.tools.enabled)
     gated = {t for t, e in catalog.items() if e["requires_verified_caller"]}
     gated |= set(d.verification.required_for_tools)
     nodes = flow.nodes
+    offers = flow.offers or {}
+    picks = {arg for n in nodes.values() for c in n.choices or [] for arg in c.pick or {}}
     if flow.start not in nodes:
         problems.append(f"flow.start: no node named {flow.start!r}")
     elif nodes[flow.start].requires_verified:
@@ -165,4 +177,28 @@ def _flow_problems(d: Deployment) -> list[str]:
             seen.add(choice.name)
             if choice.to not in nodes:
                 problems.append(f"{where}.choices.{i}: no node named {choice.to!r}")
+            for arg, wanted in (choice.pick or {}).items():
+                if wanted not in offers:
+                    problems.append(f"{where}.choices.{i}.pick.{arg}: no offers list {wanted!r}")
+        for tool, fields in (node.fill or {}).items():
+            if tool not in tools:
+                problems.append(f"{where}.fill: {tool!r} is not one of this node's tools")
+                continue
+            request = _request_fields(tool)
+            for field, pick in fields.items():
+                if field not in request:
+                    problems.append(f"{where}.fill.{tool}: {tool} has no field {field!r}")
+                if pick not in picks:
+                    problems.append(f"{where}.fill.{tool}.{field}: no choice picks {pick!r}")
+        for code, route in (node.on_error or {}).items():
+            if not tools:
+                problems.append(f"{where}.on_error: the node has no tools")
+            if route.to not in nodes:
+                problems.append(f"{where}.on_error.{code}: no node named {route.to!r}")
+    for name, offer in offers.items():
+        for i, source in enumerate(offer.from_):
+            if source.tool not in enabled:
+                problems.append(
+                    f"flow.offers.{name}.from.{i}: {source.tool!r} is not in tools.enabled"
+                )
     return problems
