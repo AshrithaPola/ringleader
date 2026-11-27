@@ -38,7 +38,7 @@ from pipecat.workers.runner import WorkerRunner
 
 from voice_runtime import flows as flows_module
 from voice_runtime.config import Deployment, load_deployment
-from voice_runtime.flows import CallFlow, FlowGateError
+from voice_runtime.flows import CallFlow, FlowGateError, flow_for
 from voice_runtime.gateway import GatewayClient, GatewaySettings
 from voice_runtime.pipeline import build_worker
 
@@ -61,6 +61,13 @@ def _slot(hour: int) -> dict[str, Any]:
 
 
 SLOTS = [_slot(10), _slot(11), _slot(14)]
+TICKET = {
+    "ticket_number": "INC-004211",
+    "category": "vpn",
+    "priority": "normal",
+    "status": "open",
+    "created_at": "2030-03-04T15:00:00+00:00",
+}
 APPT = {
     **{k: v for k, v in SLOTS[2].items() if k != "slot_id"},
     "appointment_id": str(uuid.uuid4()),
@@ -91,6 +98,10 @@ class FakeGateway:
             "reschedule_appointment": {"appointment": APPT, "cancelled_appointment_id": APPT["appointment_id"]},
             "cancel_appointment": {"cancelled_appointment_id": APPT["appointment_id"], "starts_at": APPT["starts_at"]},
             "escalate_to_human": {"handoff_number": "+12025550143", "handoff_message": CLINIC.escalation.handoff_message},
+            "verify_employee": {"verified": True, "attempts_remaining": 3},
+            "create_ticket": {"ticket": TICKET},
+            "get_ticket_status": {"tickets": [TICKET]},
+            "request_password_reset": {"request_id": str(uuid.uuid4()), "status": "pending", "delivery": "a text"},
         }  # fmt: skip
         return httpx.Response(200, json=defaults[tool])
 
@@ -194,7 +205,7 @@ class Call:
         async def cold_transfer(line: str) -> None:
             self.cold_lines.append(line)
 
-        self.flow = CallFlow(
+        self.flow = flow_for(
             d, client,
             warm_transfer=warm_transfer if warm else None,
             transfer=cold_transfer if cold else None,
@@ -465,7 +476,7 @@ def test_llm_can_escalate_an_emergency_from_any_node(node: str) -> None:
         assert call.tools_at("transfer") == {"escalate_to_human"}  # nothing else, and it no-ops
     assert call.gateway.calls[-1][0] == "escalate_to_human"
     [briefing] = call.briefings
-    assert "may be having a medical emergency" in briefing
+    assert "reported an emergency" in briefing
     assert "Caller has chest pain" in briefing
 
 
@@ -527,7 +538,9 @@ def test_escalating_twice_transfers_once() -> None:
 
 def test_briefing_is_built_from_state_and_redacted() -> None:
     flow = CallFlow(CLINIC, GatewayClient(GatewaySettings("http://x", "t" * 32), "c"))
-    fm = SimpleNamespace(state={"verified": True, "request": "reschedule", "escalated": True})
+    fm = SimpleNamespace(
+        state={"verified": True, "request_label": "reschedule an appointment", "escalated": True}
+    )
     asyncio.run(flow.on_caller_turn(fm, "Hi, my name is Jordan Testwell."))  # type: ignore[arg-type]
 
     text = flow.briefing(

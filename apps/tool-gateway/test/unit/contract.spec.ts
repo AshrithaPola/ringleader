@@ -7,7 +7,7 @@ describe("contract", () => {
   it("has a catalog entry for every tool, with booking changes always gated", () => {
     expect(Object.keys(CATALOG).sort()).toEqual([...TOOL_NAMES].sort());
     for (const [name, entry] of Object.entries(CATALOG)) {
-      if (entry.changes_bookings) expect(entry.requires_verified_caller, name).toBe(true);
+      if (entry.changes_records) expect(entry.requires_verified_caller, name).toBe(true);
     }
   });
 

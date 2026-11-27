@@ -154,7 +154,13 @@ class Verification(BaseModel):
     required_fields: Annotated[
         list[
             Literal[
-                "full_name", "date_of_birth", "phone_number", "member_id", "employee_id", "email"
+                "full_name",
+                "date_of_birth",
+                "phone_number",
+                "member_id",
+                "employee_id",
+                "email",
+                "phone_last4",
             ]
         ],
         Field(min_length=1),
@@ -199,10 +205,18 @@ class Confirmation(BaseModel):
     Fields the caller is asked to spell letter by letter. Empty disables spelling.
     """
     read_back_fields: list[
-        Literal["full_name", "date_of_birth", "phone_number", "email", "requested_time"]
+        Literal[
+            "full_name",
+            "date_of_birth",
+            "phone_number",
+            "email",
+            "requested_time",
+            "employee_id",
+            "ticket_details",
+        ]
     ]
     """
-    Fields read back for a yes before any booking tool is called. Empty disables read-back.
+    Fields read back for a yes before any tool that changes something is called. Empty disables read-back.
     """
 
 
@@ -230,6 +244,10 @@ class Escalation(BaseModel):
     """
     handoff_message: Annotated[str, Field(max_length=300, min_length=1)]
     triggers: Triggers
+    emergency_instruction: Annotated[str | None, Field(max_length=400, min_length=10)] = None
+    """
+    What to tell a caller who reports an emergency when nobody can take the call (after hours). Default: hang up and call 911.
+    """
 
 
 class PiiRedaction(BaseModel):
@@ -248,6 +266,7 @@ class PiiRedaction(BaseModel):
             "medical_record_number",
             "insurance_id",
             "credit_card",
+            "employee_id",
         ]
     ]
     strategy: Literal["mask", "hash", "remove"]
@@ -285,6 +304,25 @@ class Knowledge(BaseModel):
     faqs: list[Faq] | None = None
 
 
+type NodeName = Annotated[str, Field(pattern="^[a-z][a-z0-9_]{1,40}$")]
+
+
+class FlowChoice(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    name: Annotated[str, Field(pattern="^[a-z][a-z0-9_]{2,63}$")]
+    """
+    snake_case tool id; must exist in the tool gateway registry (checked at startup, not here).
+    """
+    description: Annotated[str, Field(min_length=5)]
+    to: Annotated[str, Field(pattern="^[a-z][a-z0-9_]{1,40}$")]
+    label: str | None = None
+    """
+    What the caller wants, in a few words, for the transfer briefing (e.g. "report a problem").
+    """
+
+
 class Providers(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -292,6 +330,56 @@ class Providers(BaseModel):
     stt: SttProvider
     llm: LlmProvider
     tts: TtsProvider
+
+
+class FlowNode(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    task: Annotated[str, Field(min_length=10)]
+    """
+    What the agent does in this node (developer instruction).
+    """
+    speak_greeting: bool | None = False
+    """
+    Say agent.greeting on entry and wait for the caller (the start node).
+    """
+    requires_verified: bool | None = False
+    """
+    The node can only be entered once the caller is verified (enforced in code).
+    """
+    tools: list[ToolName] | None = None
+    """
+    Gateway tools the node exposes.
+    """
+    next: dict[ToolName, NodeName] | None = None
+    """
+    Where to go after a tool succeeds; a tool not listed stays in the node.
+    """
+    on_verified: Annotated[str | None, Field(pattern="^[a-z][a-z0-9_]{1,40}$")] = None
+    """
+    For a verification tool: where to go once the caller is verified.
+    """
+    choices: list[FlowChoice] | None = None
+    """
+    Transitions the agent picks from (no arguments).
+    """
+    end_call: bool | None = False
+    """
+    Say goodbye and end the call on entry.
+    """
+
+
+class Flow(BaseModel):
+    """
+    The conversation graph (D26). Optional: without it the runtime uses its built-in appointment-scheduling graph. Escalation to a person is available from every node; tools a node lists must be enabled, and a node that lists a tool needing a verified caller must set requires_verified.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    start: Annotated[str, Field(pattern="^[a-z][a-z0-9_]{1,40}$")]
+    nodes: Annotated[dict[NodeName, FlowNode], Field(min_length=1)]
 
 
 class Deployment(BaseModel):
@@ -315,3 +403,4 @@ class Deployment(BaseModel):
     pii_redaction: PiiRedaction
     latency_budget: LatencyBudget
     knowledge: Knowledge | None = None
+    flow: Flow | None = None

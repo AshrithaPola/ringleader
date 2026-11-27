@@ -35,7 +35,7 @@ describe("service auth", () => {
   it("leaves /healthz open", async () => {
     const { default: request } = await import("supertest");
     const res = await request(f.app.getHttpServer()).get("/healthz");
-    expect(res.body).toEqual({ status: "ok", deployment: f.customerId });
+    expect(res.body).toEqual({ status: "ok", deployments: [f.customerId] });
   });
 });
 
