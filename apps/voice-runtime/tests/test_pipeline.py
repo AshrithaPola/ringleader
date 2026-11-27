@@ -20,7 +20,6 @@ from voice_runtime.pipeline import (
     confirmation_rules,
     system_prompt,
 )
-from voice_runtime.tools import tools_for
 
 CLINIC = Path(__file__).parents[3] / "deployments" / "clinic-demo" / "deployment.yaml"
 KEYS = {"DEEPGRAM_API_KEY": "dg-test", "ANTHROPIC_API_KEY": "sk-test"}
@@ -129,14 +128,6 @@ def test_prompt_confirmation_rules_follow_config(clinic: Deployment) -> None:
     )
     assert confirmation_rules(off) == ""
     assert "Getting details right" not in system_prompt(off, NOW)
-
-
-def test_booking_stub_registered_only_when_booking_enabled(clinic: Deployment) -> None:
-    assert [t.name for t in tools_for(clinic)] == ["record_appointment_request"]
-    no_booking = clinic.model_copy(
-        update={"tools": clinic.tools.model_copy(update={"enabled": ["escalate_to_human"]})}
-    )
-    assert tools_for(no_booking) == []
 
 
 def test_build_worker(clinic: Deployment) -> None:

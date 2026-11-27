@@ -13,6 +13,7 @@ from zoneinfo import ZoneInfo
 
 from anthropic import AsyncAnthropic
 from loguru import logger
+from pipecat.adapters.llm.schemas.function_schema import FunctionSchema
 from pipecat.adapters.llm.schemas.tools_schema import ToolsSchema
 from pipecat.frames.frames import Frame, TTSSpeakFrame
 from pipecat.pipeline.pipeline import Pipeline
@@ -35,7 +36,6 @@ from voice_runtime.config import Deployment
 from voice_runtime.failures import ProviderFailureHandler, Transfer
 from voice_runtime.hours import describe_hours, describe_now
 from voice_runtime.observability import TurnLatencyObserver
-from voice_runtime.tools import tools_for
 from voice_runtime.transcripts import Transcript
 from voice_runtime.tts_text import ClauseFirstTextAggregator
 from voice_runtime.turn_taking import InterruptWordsUserTurnStartStrategy
@@ -78,8 +78,8 @@ def confirmation_rules(d: Deployment) -> str:
         fields = _spoken_list([FIELD_NAMES[f] for f in c.read_back_fields])
         rules.append(
             f"- Before booking, rescheduling or cancelling, read back the {fields} and ask the "
-            "caller to confirm. Only record the request after they say yes. If they correct "
-            "anything, read the corrected details back again."
+            "caller to confirm. Only book, reschedule or cancel after they say yes. If they "
+            "correct anything, read the corrected details back again."
         )
     return "\n".join(rules)
 
@@ -91,6 +91,12 @@ def system_prompt(d: Deployment, now: datetime) -> str:
     rules = confirmation_rules(d)
     if rules:
         prompt += f"\n\nGetting details right:\n{rules}"
+    if d.tools.enabled:
+        prompt += (
+            "\n\nUsing tools:\n- Only say an appointment is booked, moved or cancelled after "
+            "the tool confirms it. If a tool returns an error, explain it simply and offer "
+            "what you can (other times, or a transfer). Never read out ids."
+        )
     faqs = d.knowledge.faqs if d.knowledge else None
     if faqs:
         facts = "\n".join(f"Q: {f.question}\nA: {f.answer}" for f in faqs)
@@ -256,10 +262,11 @@ def build_worker(
     transfer: Transfer | None = None,
     sample_rate: int | None = None,
     services: ServicesFactory = build_services,
+    tools: list[FunctionSchema] | None = None,
 ) -> PipelineWorker:
-    """sample_rate: set for a phone line (8 kHz). services: replaced by fakes in tests."""
+    """sample_rate: set for a phone line (8 kHz). services: replaced by fakes in tests.
+    tools: from tools.tools_for (gateway-backed); none means the agent can only talk."""
     stt, llm, tts = services(d, env)
-    tools = tools_for(d)
     context = LLMContext(tools=ToolsSchema(standard_tools=tools)) if tools else LLMContext()
     aggregators = LLMContextAggregatorPair(context, user_params=user_turn_params(d))
     if transcript:

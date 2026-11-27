@@ -3768,6 +3768,7 @@ version = "0.1.0"
 source = { editable = "apps/voice-runtime" }
 dependencies = [
     { name = "fastapi" },
+    { name = "httpx" },
     { name = "pipecat-ai", extra = ["anthropic", "deepgram", "runner", "webrtc", "websocket"] },
     { name = "prometheus-client" },
     { name = "psycopg", extra = ["binary"] },
@@ -3783,6 +3784,7 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "fastapi", specifier = "==0.162.0" },
+    { name = "httpx", specifier = "==0.28.1" },
     { name = "pipecat-ai", extras = ["anthropic", "deepgram", "runner", "silero", "webrtc", "websocket"], specifier = "==1.15.0" },
     { name = "prometheus-client", specifier = "==0.26.0" },
     { name = "psycopg", extras = ["binary"], specifier = "==3.3.6" },

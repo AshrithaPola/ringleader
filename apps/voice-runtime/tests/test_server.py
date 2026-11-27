@@ -21,10 +21,12 @@ from voice_runtime.session import FallbackClip
 ROOT = Path(__file__).parents[3]
 CLINIC = load_deployment(ROOT / "deployments/clinic-demo/deployment.yaml")
 KEYS = {"DEEPGRAM_API_KEY": "dg-test", "ANTHROPIC_API_KEY": "sk-test"}
+GATEWAY = {"TOOL_GATEWAY_URL": "http://gateway.test", "TOOL_GATEWAY_TOKEN": "t" * 32}
 
 
 def _run_server(cwd: Path, env: dict[str, str], *args: str) -> subprocess.CompletedProcess[str]:
-    clean = {"PATH": os.environ["PATH"], "DEPLOYMENT": "does-not-exist.yaml", **env}
+    clinic = str(ROOT / "deployments/clinic-demo/deployment.yaml")
+    clean = {"PATH": os.environ["PATH"], "DEPLOYMENT": clinic, **env}
     return subprocess.run(
         [sys.executable, "-m", "voice_runtime.server", *args],
         cwd=cwd,
@@ -38,20 +40,22 @@ def _run_server(cwd: Path, env: dict[str, str], *args: str) -> subprocess.Comple
 def test_startup_names_missing_provider_keys(tmp_path: Path) -> None:
     result = _run_server(tmp_path, {}, "--browser")
     assert result.returncode == 1
-    assert "missing settings: DEEPGRAM_API_KEY, ANTHROPIC_API_KEY" in result.stderr
+    missing = "DEEPGRAM_API_KEY, ANTHROPIC_API_KEY, TOOL_GATEWAY_URL, TOOL_GATEWAY_TOKEN"
+    assert f"missing settings: {missing}" in result.stderr
     assert "Traceback" not in result.stderr
 
 
 def test_startup_names_missing_twilio_settings(tmp_path: Path) -> None:
     result = _run_server(tmp_path, KEYS)
     assert result.returncode == 1
-    assert "TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, PUBLIC_BASE_URL" in result.stderr
+    expected = "TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, PUBLIC_BASE_URL, TOOL_GATEWAY_URL"
+    assert expected in result.stderr
     assert "Traceback" not in result.stderr
 
 
 def test_real_environment_wins_over_dotenv(tmp_path: Path) -> None:
     # .env supplies the keys we lack, but must not override PUBLIC_BASE_URL, which is set.
-    dotenv = {**KEYS, "TWILIO_ACCOUNT_SID": "AC1", "TWILIO_AUTH_TOKEN": "t"}
+    dotenv = {**KEYS, **GATEWAY, "TWILIO_ACCOUNT_SID": "AC1", "TWILIO_AUTH_TOKEN": "t"}
     dotenv["PUBLIC_BASE_URL"] = "https://from-dotenv.example.test"
     (tmp_path / ".env").write_text("".join(f"{k}={v}\n" for k, v in dotenv.items()))
     result = _run_server(tmp_path, {"PUBLIC_BASE_URL": "http://from-real-env"})

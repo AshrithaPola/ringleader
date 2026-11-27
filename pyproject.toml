@@ -41,7 +41,10 @@ ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 testpaths = ["apps/voice-runtime/tests"]
-markers = ["db: needs a running, seeded Postgres (make up && make seed)"]
+markers = [
+    "db: needs a running, seeded Postgres (make up && make seed)",
+    "gateway: needs the tool gateway running against that database (make up)",
+]
 
 [dependency-groups]
 dev = [
