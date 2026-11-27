@@ -52,6 +52,7 @@ export interface Fixture {
 export async function setup(
   overrides: (d: Deployment) => Deployment = (d) => d,
   others: DeploymentContext[] = [], // more deployments served by the same gateway
+  extra: Partial<GatewayConfig> = {},
 ): Promise<Fixture> {
   const url = process.env.DATABASE_URL;
   if (!url) throw new Error("DATABASE_URL not set; run via `make gateway-test` after `make up`");
@@ -67,6 +68,7 @@ export async function setup(
     host: "127.0.0.1",
     databaseUrl: url,
     deployments: [deploymentContext(deployment, TOKEN), ...others],
+    ...extra,
   };
   const db = new pg.Pool({ connectionString: url, max: 4 });
 

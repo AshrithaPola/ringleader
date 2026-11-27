@@ -5,6 +5,9 @@ import type { GatewayConfig } from "./config.js";
 import { ServiceTokenGuard } from "./auth.guard.js";
 import { ToolErrorFilter } from "./http-error.filter.js";
 import { CLOCK, CONFIG, POOL, type Clock } from "./tokens.js";
+import { AdminController } from "./admin/admin.controller.js";
+import { AdminTokenGuard } from "./admin/admin.guard.js";
+import { AdminService } from "./admin/admin.service.js";
 import { ToolsController } from "./tools/tools.controller.js";
 import { ToolsService } from "./tools/tools.service.js";
 
@@ -20,7 +23,7 @@ export class AppModule {
   static forRoot(config: GatewayConfig, clock: Clock = () => new Date()): DynamicModule {
     return {
       module: AppModule,
-      controllers: [ToolsController],
+      controllers: [ToolsController, AdminController],
       providers: [
         { provide: CONFIG, useValue: config },
         { provide: CLOCK, useValue: clock },
@@ -31,6 +34,8 @@ export class AppModule {
         },
         PoolCloser,
         ToolsService,
+        AdminService,
+        AdminTokenGuard,
         { provide: APP_GUARD, useClass: ServiceTokenGuard },
         { provide: APP_FILTER, useClass: ToolErrorFilter },
       ],
