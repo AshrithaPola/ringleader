@@ -16,7 +16,7 @@ the step where it would be checked, until it has been checked live (CONTRIBUTING
 | 0 | Setup | Deepgram + Anthropic keys | 10 min |
 | 1 | Browser test, both customers | step 0 | 30 min |
 | 2 | Traces and logs check | step 1's calls | 15 min |
-| 3 | Live evals | step 0; the live runner (code, see step 3) | 45 min+ |
+| 3 | Live evals | step 0 (about $1.50 for 3 runs of all 14) | 45 min |
 | 4 | Phone and warm transfer | Twilio number + auth token, ngrok, a second phone | 60 min |
 | 5 | Redaction on real transcripts | steps 1 and 4's calls | 20 min |
 | 6 | Re-measure latency | steps 1 and 4 working | 30 min |
@@ -117,14 +117,20 @@ real call.
 
 ## Step 3: live evals
 
-Only the fake-LLM run exists (D29); it proves the plumbing, not the model. `uv run python -m
-evals.run --mode live` currently prints "pending". **Building the live runner is code work.** Do it first (or ask
-Claude to), then come back here:
+The live runner is built and tested with fakes (D33); only the keys are missing. It streams
+synthesized caller speech into the real pipeline (Flux, Claude, Aura) and scores each run like
+the fake one, with latency gated on `latency_budget`. The gateway stays simulated.
 
-- [ ] Live runner built: the real LLM in place of `ScriptedAgent`, synthesized caller speech
-      through Flux (as `scripts/test_call.py` does), latency gated on each deployment's
-      `latency_budget`.
-- [ ] All 14 scenarios, several runs each. Fill in the README's "Live (real LLM)" row.
+- [ ] `make evals-plan`: check the plan and the estimated cost (prices in
+      `apps/evals/src/evals/cost.py` are list prices as of 2026-11-27; check them first).
+- [ ] One scenario first:
+      `uv run --env-file .env python -m evals.run --mode live --scenario clinic/after_hours`.
+      Check that the caller's speech is heard (the transcript in `--json` output) and that
+      timings look sane. Tune `QUIET_S` / `REPLY_TIMEOUT_S` in `evals/live.py` if the caller
+      talks over Ava or waits too long.
+- [ ] `make evals-live` (all 14 scenarios, 3 runs each). Compare the printed actual cost with
+      the estimate and adjust the heuristics in `cost.py` if they are far off. Fill in the
+      README's "Live (real LLM)" row from `evals-live.json`.
 - [ ] Look at every `readback_done` and `correct_escalation` failure by hand: is the scorer
       wrong, or the model?
 - [ ] Note whether the clinic's three-choice `request` node (D31) is picked correctly.
