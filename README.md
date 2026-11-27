@@ -20,7 +20,8 @@ flowchart LR
 
 The live path never touches the warehouse: a voice turn has ~300–800 ms, a warehouse query
 takes seconds. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and the reasoning behind each
-choice in [docs/DECISIONS.md](docs/DECISIONS.md).
+choice in [docs/DECISIONS.md](docs/DECISIONS.md). What has only been tested with mocks and still
+needs a live check is in [docs/LIVE_VERIFICATION.md](docs/LIVE_VERIFICATION.md).
 
 ## Roadmap
 
@@ -28,9 +29,9 @@ choice in [docs/DECISIONS.md](docs/DECISIONS.md).
 |---|---|---|
 | 0 | Monorepo, `deployment.yaml` schema, Postgres schema + synthetic seed, CI | ✅ |
 | 1 | Twilio → Pipecat pipeline, barge-in, per-turn latency metrics, transcripts | ⏳ built and tested with mocks; first live phone call pending |
-| 2 | TypeScript tool gateway: lookup/book/reschedule/cancel/escalate, auth, audit log | |
+| 2 | TypeScript tool gateway: verify/lookup/search/book/reschedule/cancel/escalate, auth, audit log; true warm transfer (Ava briefs the front desk in a Twilio conference before connecting the caller) alongside Pipecat Flows | |
 | 3 | Evals: simulated callers, p50/p95 time-to-first-audio, task success, escalation P/R | |
-| 4 | Snowflake post-call analytics: redacted transcripts, Cortex intent/sentiment | |
+| 4 | Snowflake post-call analytics: second redaction pass with Microsoft Presidio in the post-call plane (names without a cue, bare-digit dates, symptoms and medications) before anything reaches Snowflake; Cortex intent/sentiment | |
 | 5 | React dashboard: live calls, transcripts, outcomes, per-customer config | |
 
 ## Quickstart
