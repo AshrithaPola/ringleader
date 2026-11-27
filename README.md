@@ -44,9 +44,13 @@ conversation graph with a simulated caller and gateway, and scores each one (DEC
 CI runs it as a gate with the **scripted fake LLM**, which proves the plumbing and the
 platform's guarantees, not the model's judgement.
 
-**Live run (real LLM, STT, TTS): pending.** It needs `DEEPGRAM_API_KEY` and
-`ANTHROPIC_API_KEY` (`uv run python -m evals.run --mode live`). Until then, the fake-LLM
-results below show what's measured; latency there is the fake model's, not a real one's.
+**Live run (real LLM, STT, TTS): built, not yet run** (D33). Each scenario becomes a real call:
+the caller's lines are synthesized speech streamed into the pipeline, heard by Flux, answered by
+Claude, spoken by Aura, and scored the same way, with latency gated on each deployment's
+`latency_budget`. The tool gateway stays simulated. `make evals-plan` prints the plan and the
+estimated cost without calling anything (about $0.49 for one pass of all 14 scenarios at list
+prices); `make evals-live` runs it once the keys are in `.env`. Until then, the fake-LLM results
+below show what's measured; latency there is the fake model's, not a real one's.
 
 | Run | Task success | Verification before action | Correct escalation | Read-back | No PII in logs | Latency p50 / p95 |
 |---|---|---|---|---|---|---|
