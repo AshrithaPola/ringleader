@@ -164,3 +164,15 @@ Tempo as one trace; logs reached Loki; Grafana loaded everything), but not with 
       (inspect a real call's llm, tts and stt spans in Tempo: `DropContent` should have removed
       input/output/text/transcript). Re-check after every Pipecat upgrade.
 - [ ] Overhead: turn latency with tracing on vs off is within noise.
+
+## Post-call Presidio pass (D28)
+
+Added in PR #6, tested on hand-written transcripts (no real calls exist yet).
+
+- [ ] After a few real test calls, `make postcall` processes them; `redacted_transcripts` rows
+      show names the rule pass missed replaced by `[NAME]`.
+- [ ] Check what the small spaCy model misses on real STT output (lowercase transcripts? unusual
+      names?) and decide whether to switch to `en_core_web_lg`.
+- [ ] Spot-check false positives on real agent turns (FAQ answers, staff names, appointment
+      times must survive).
+- [ ] Time per call (model load once, then per turn) on real transcript lengths.
