@@ -12,7 +12,7 @@ appointment line. The second, an IT helpdesk, ships with **no runtime code chang
 flowchart LR
     caller((Caller)) -->|phone| twilio[Twilio] <-->|audio WS| rt[voice-runtime<br/>FastAPI + Pipecat]
     rt <--> ai[STT · LLM · TTS]
-    rt <-->|typed tools| gw[tool-gateway] <--> pg[(Postgres)]
+    rt <-->|typed tools| gw[tool-gateway<br/>NestJS] <--> pg[(Postgres)]
     cfg[/deployment.yaml/] --> rt & gw
     rt --> prom[Prometheus/Grafana]
     pg -.->|post-call, redacted| sf[(Snowflake Cortex)]
@@ -29,7 +29,7 @@ needs a live check is in [docs/LIVE_VERIFICATION.md](docs/LIVE_VERIFICATION.md).
 |---|---|---|
 | 0 | Monorepo, `deployment.yaml` schema, Postgres schema + synthetic seed, CI | ✅ |
 | 1 | Twilio → Pipecat pipeline, barge-in, per-turn latency metrics, transcripts | ⏳ built and tested with mocks; first live phone call pending |
-| 2 | TypeScript tool gateway: verify/lookup/search/book/reschedule/cancel/escalate, auth, audit log; true warm transfer (Ava briefs the front desk in a Twilio conference before connecting the caller) alongside Pipecat Flows | |
+| 2 | TypeScript tool gateway: verify/lookup/search/book/reschedule/cancel/escalate, auth, audit log; true warm transfer (Ava briefs the front desk in a Twilio conference before connecting the caller) alongside Pipecat Flows | ⏳ gateway built and tested; Flows and warm transfer next |
 | 3 | Evals: simulated callers, p50/p95 time-to-first-audio, task success, escalation P/R | |
 | 4 | Snowflake post-call analytics: second redaction pass with Microsoft Presidio in the post-call plane (names without a cue, bare-digit dates, symptoms and medications) before anything reaches Snowflake; Cortex intent/sentiment | |
 | 5 | React dashboard: live calls, transcripts, outcomes, per-customer config | |
@@ -39,14 +39,19 @@ needs a live check is in [docs/LIVE_VERIFICATION.md](docs/LIVE_VERIFICATION.md).
 Requires [uv](https://docs.astral.sh/uv/), Node.js 24+, Docker, and `make` (Windows: `winget install ezwinports.make`).
 
 ```bash
-make up        # copies .env.example → .env, installs deps, starts Postgres/Prometheus/Grafana
+make up        # copies .env.example → .env, installs deps, starts Postgres, the tool gateway,
+               # Prometheus and Grafana
 make seed      # applies migrations (apps/tool-gateway/migrations), loads synthetic clinic data
-make test      # unit + DB tests
-make lint      # ruff, mypy, schema→model drift check, validates every deployment
+make test      # Python unit + DB tests + client/gateway contract tests
+make gateway-test  # tool gateway unit + integration tests
+make lint      # ruff, mypy, gateway typecheck, schema→code drift check, validates deployments
 ```
 
+An existing `.env` from before Phase 2 needs `TOOL_GATEWAY_TOKEN` (e.g. `openssl rand -hex 32`)
+and `TOOL_GATEWAY_URL=http://localhost:8100`; see `.env.example`.
+
 Talk to the clinic agent from your browser (needs `DEEPGRAM_API_KEY` and `ANTHROPIC_API_KEY`
-in `.env`; use headphones so the agent doesn't hear itself):
+in `.env`, and the gateway from `make up`; use headphones so the agent doesn't hear itself):
 
 ```bash
 make talk      # then open http://localhost:8000/client and click Connect
@@ -148,9 +153,10 @@ Postgres), Grafana http://localhost:3000 (admin / see `.env`), Prometheus http:/
 ```
 apps/voice-runtime/           Python: config loader, call pipeline, web server (Twilio + browser),
                               transcript redaction
-apps/tool-gateway/            TypeScript tools (Phase 2, placeholder)
+apps/tool-gateway/            TypeScript (NestJS) tools over Postgres; owns the DB migrations
 apps/dashboard/               React UI (Phase 5, placeholder)
 packages/deployment-schema/   JSON Schema: single source of truth for deployment.yaml
+packages/tool-schema/         JSON Schema: single source of truth for the tool gateway's API
 deployments/clinic-demo/      First customer
 infra/                        docker-compose, Prometheus, Grafana
 scripts/seed/                 Synthetic data generator

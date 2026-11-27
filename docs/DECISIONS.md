@@ -429,3 +429,68 @@ All in `apps/voice-runtime/src/voice_runtime/{server,phone,session,browser}.py`.
     separate binary in CI, Docker and dev machines.
 - **Rule:** never edit an applied migration; add a new one. The voice runtime and seed script
   read and write tables but never create them.
+
+## D23. Tool gateway: one contract, rules in code, idempotent changes, redacted audit
+
+`apps/tool-gateway` (NestJS 12, Express adapter, TypeScript 6, Vitest); contract in
+`packages/tool-schema/tools.schema.json`.
+
+- **One schema, three consumers.** The JSON Schema defines every request, response and error
+  (D2's approach). TS types (json-schema-to-typescript) and Pydantic models
+  (datamodel-codegen) are generated and committed; `make lint` regenerates both and fails on
+  drift. The gateway validates request bodies against the raw schema with Ajv, the Python
+  client validates both directions with the generated models, and the LLM's tool definitions
+  are built from the same file. A contract test in CI runs the real client against the real
+  gateway. `x-tools` lists the tools and which need a verified caller; `x-phi` marks fields the
+  audit log must never store.
+  - *Alternatives:* NestJS DTOs with class-validator, exported to OpenAPI and generated into
+    Python (TS owns the contract); Zod with Nest 12's Standard Schema pipe (same problem); gRPC
+    (a second toolchain for seven calls).
+- **Rules in code, not the prompt.**
+  - The patient is never a request field: it's the `verified_patient_id` of the call's session
+    (`X-Call-Id`). The four tools that touch a patient's bookings are gated in the contract;
+    `verification.required_for_tools` can add tools (e.g. gate search), never remove one.
+  - `verify_caller` needs first name, last name and DOB to match exactly one patient (case,
+    accents and punctuation ignored); two matches is a failure, never a guess. Failures count
+    per call and lock at `verification.max_attempts`.
+  - Slots must start in the future and lie inside one opening range of a non-holiday day, judged
+    in the clinic's timezone (DST-safe, tested). `search_open_slots` applies the same filter, so
+    the LLM is never offered what booking would refuse.
+  - Someone else's appointment returns the same 404 as a missing one.
+- **Double-booking races** are decided by the existing partial unique index (D8), not by a
+  read-then-write check: the loser's insert fails with a unique violation inside a savepoint,
+  and gets `409 slot_unavailable` with up to three alternatives. Tested with 8 concurrent
+  callers on one slot. Reschedule cancels and rebooks in one transaction, so a failed move
+  leaves the original appointment untouched.
+- **Idempotency.** Every booking change requires an `idempotency_key`; the Python client derives
+  it from the call id and the LLM's `tool_call_id`, so any retry of the same LLM decision (the
+  client's own retry, or Pipecat re-running it) carries the same key. The key is claimed with
+  `insert ... on conflict do nothing` in the same transaction as the change, so a concurrent
+  duplicate blocks until the first commits, then replays its stored answer (5 concurrent
+  retries, one booking). A key reused with a different body, tool or call is
+  `409 idempotency_key_reused`. Refusals aren't stored: the transaction rolls back, so a retry
+  after the slot frees up can succeed.
+- **Service-to-service auth: one shared bearer token for now.** `TOOL_GATEWAY_TOKEN` (32+
+  characters) on every route but `/healthz`, compared in constant time; the gateway serves one
+  deployment, so the customer id comes from its own config, never from the caller. The port is
+  bound to localhost in compose.
+  - *Limits:* one token for everything, no rotation without a restart, no per-deployment scope.
+    A leaked token can act as the voice runtime for any call id (though still only for verified
+    sessions). *Next:* per-deployment tokens with an overlap window for rotation, or mTLS once
+    the services run on separate hosts.
+- **Audit log.** One row per authenticated tool call (unauthenticated requests are logged as
+  warnings, not written, so they can't fill the table), written in the same transaction as a
+  successful change, or on its own after a refusal rolls back. Stored request = `x-phi` fields
+  replaced by placeholders (`[NAME]`, `[DOB]`, `[TEXT]`), other fields kept only if they are
+  valid for their schema (a name typed into `slot_id` becomes `[INVALID]`), unknown fields
+  dropped and counted. Responses aren't stored; the row keeps patient and appointment ids. An
+  append-only trigger refuses updates and deletes, except deletes in a transaction that sets
+  `ringleader.audit_purge = 'on'` (the future retention job; tests use it to clean up).
+- **Errors** are always the contract's `ToolError` (`{error, message, alternatives?}`), including
+  auth failures, malformed JSON and unknown routes; messages never contain request values.
+- **Nest specifics:** explicit `@Inject()` tokens everywhere, so dependency injection doesn't rely
+  on emitted decorator metadata (Vitest's transformer doesn't emit it). TypeScript 6, not 7,
+  because Nest 12's schematics require it as a peer.
+- **Not done yet:** per-deployment auth, rate limits, the gateway in more than one replica
+  (sessions and keys are in Postgres, so it should work), audit/idempotency retention jobs,
+  and metrics (tool latency and outcomes belong on the Grafana dashboard).

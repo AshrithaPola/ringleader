@@ -64,3 +64,28 @@ Added in PR #1, tested on hand-written transcripts.
 - [ ] Check how Flux actually writes dates, numbers and spellings (capitalized? digits or
       words?) and add any form the rules miss to `test_redaction.py`.
 - [ ] No transcript text appears in the server logs at the default `LOG_LEVEL=INFO`.
+
+## Phase 2: tool gateway with a real LLM
+
+Added in PR #2. The gateway itself is tested against real Postgres (integration tests and a
+contract test with the real Python client), so these rows are about the parts only a live
+model and live call exercise.
+
+- [ ] `make up` builds and starts the gateway; `curl localhost:8100/healthz` answers.
+- [ ] In `make talk`, Claude asks for name and DOB and calls `verify_caller` before anything
+      that touches appointments (check the `tool call` log lines).
+- [ ] Claude converts a spoken DOB ("March fifth nineteen ninety") to `1990-03-05`.
+- [ ] Book a seeded patient into an open slot: Claude reads back and waits for a yes before
+      `book_appointment`; the booking appears in `appointments` with `booked_via = 'phone_agent'`.
+- [ ] Ask for a time that's just been taken (book it from another call first): Claude offers
+      the alternatives instead of claiming success.
+- [ ] Ask for a holiday or after-hours time: Claude explains the clinic is closed then.
+- [ ] Give a wrong DOB twice: verification locks and Claude offers a transfer.
+- [ ] Reschedule and cancel by voice; Claude never reads out ids.
+- [ ] Stop the gateway mid-call (`docker compose stop tool-gateway`): Claude apologizes, doesn't
+      claim anything changed, and offers a transfer.
+- [ ] On a phone call, "I want to talk to a person" triggers `escalate_to_human` and the
+      transfer; Claude doesn't talk over the handoff line.
+- [ ] `tool_audit_log` rows for the test calls hold placeholders, never names or DOBs.
+- [ ] Tool latency: note how long a tool turn takes end to end (filler should cover gaps
+      over ~1.5 s).
