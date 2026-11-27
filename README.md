@@ -31,7 +31,7 @@ needs a live check is in [docs/LIVE_VERIFICATION.md](docs/LIVE_VERIFICATION.md).
 | 1 | Twilio → Pipecat pipeline, barge-in, per-turn latency metrics, transcripts | ⏳ built and tested with mocks; first live phone call pending |
 | 2 | TypeScript tool gateway: verify/lookup/search/book/reschedule/cancel/escalate, auth, audit log; true warm transfer (Ava briefs the front desk in a Twilio conference before connecting the caller) alongside Pipecat Flows | ⏳ built and tested with mocks (gateway, Flows graph, warm transfer); live checks pending ([LIVE_VERIFICATION](docs/LIVE_VERIFICATION.md)) |
 | 3 | Evals: simulated callers, p50/p95 time-to-first-audio, task success, escalation P/R | |
-| 4 | Snowflake post-call analytics: second redaction pass with Microsoft Presidio in the post-call plane (names without a cue, bare-digit dates, symptoms and medications) before anything reaches Snowflake; Cortex intent/sentiment | |
+| 4 | Snowflake post-call analytics: second redaction pass with Microsoft Presidio in the post-call plane (names without a cue, bare-digit dates, symptoms and medications) before anything reaches Snowflake; Cortex intent/sentiment | ⏳ Presidio pass built (`make postcall`, D28); Snowflake export not started |
 | 5 | React dashboard: live calls, transcripts, outcomes, per-customer config | |
 
 ## Two customers, one platform
@@ -195,6 +195,7 @@ Postgres), Grafana http://localhost:3000 (admin / see `.env`), Prometheus http:/
 apps/voice-runtime/           Python: config loader, call pipeline, web server (Twilio + browser),
                               transcript redaction
 apps/tool-gateway/            TypeScript (NestJS) tools over Postgres; owns the DB migrations
+apps/postcall/                Post-call plane: Presidio redaction pass -> redacted_transcripts
 apps/dashboard/               React UI (Phase 5, placeholder)
 packages/deployment-schema/   JSON Schema: single source of truth for deployment.yaml
 packages/tool-schema/         JSON Schema: single source of truth for the tool gateway's API
