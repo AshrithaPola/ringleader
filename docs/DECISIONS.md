@@ -377,6 +377,9 @@ All in `apps/voice-runtime/src/voice_runtime/{server,phone,session,browser}.py`.
 
 ## D20. Planned (Phase 2): true warm transfer through a Twilio conference
 
+**Status:** built in Phase 2 (D24), with one change to this plan: Ava's own voice leaves when the
+caller goes on hold, and the briefing is spoken by Twilio's text-to-speech. See D24.
+
 - **Decision:** Replace D19's cold transfer with a warm one, built alongside Pipecat Flows:
   the caller is moved into a Twilio `<Conference>` (hearing hold audio), Ava dials the front
   desk into it and briefs them ("Jordan, verified, wants to move Thursday's 2 PM; booking failed
@@ -511,3 +514,89 @@ All in `apps/voice-runtime/src/voice_runtime/{server,phone,session,browser}.py`.
 - **Not done yet:** per-deployment auth, rate limits, the gateway in more than one replica
   (sessions and keys are in Postgres, so it should work), audit/idempotency retention jobs,
   and metrics (tool latency and outcomes belong on the Grafana dashboard).
+
+## D24. Conversation graph with Pipecat Flows; warm transfer via a conference
+
+All in `apps/voice-runtime/src/voice_runtime/{flows,warm}.py`; tests in `test_flows.py` and
+`test_warm.py`.
+
+### The graph
+
+```
+greet -> verify -> request -> offer_slots -> confirm -> wrap_up -> end
+                         \-> confirm (cancel)
+any node: escalate_to_human -> transfer | after_hours | no_transfer
+any caller turn naming an escalation keyword -> transfer, in code
+```
+
+- **Flows is in core.** `pipecat.flows` ships in `pipecat-ai` 1.15.0 (already pinned); the old
+  `pipecat-ai-flows` package stops at `pipecat-ai<1.5`. The graph is built in code from
+  deployment.yaml (persona, hours, FAQ and confirmation rules are every node's role message;
+  enabled tools decide which choices exist), not from a YAML flow config, because the gates
+  below are code.
+- **Each node exposes only its tools.** greet: `start_verification`; verify: `verify_caller`;
+  request: `find_patient_appointments`, `choose_request`; offer_slots: `search_open_slots`,
+  `choose_slot`; confirm: the one change tool for the request plus `pick_other_time`,
+  `change_request`; wrap_up: `another_request`, `end_call`. `escalate_to_human` is global.
+- **Gates in code, matching the gateway (D23):**
+  - The nodes after verification can only be *built* once the call's flow state is verified
+    (`FlowGateError` otherwise), and only `verify_caller`'s handler sets that, on the gateway's
+    answer. So booking tools are unreachable before verification even if a prompt is ignored;
+    the gateway refuses them anyway.
+  - The LLM never supplies ids for changes: `choose_slot` accepts only a slot the gateway
+    offered in this call, `choose_request` only an appointment the gateway listed for this
+    caller, and the change tools take no ids at all (the handler fills them from state).
+  - A locked verification escalates (`triggers.verification_failed`), or tells the caller to
+    call the front desk if that trigger is off.
+- **Retries.** Slot taken: back to offer_slots with the gateway's alternatives. Hours/past: back
+  to offer_slots. Gateway down: stay; the LLM may retry or offer a transfer. Flows handlers don't
+  get the LLM's `tool_call_id`, so each decision gets a fresh idempotency key: the client's own
+  HTTP retry reuses it, and an LLM retry is caught by the gateway's natural-key rule (D23), which
+  the PR #2 review asked for exactly this reason.
+- **Emergencies.** `escalation.triggers.keywords` ("chest pain", ...) are checked in code on every
+  finished caller turn and go to a transfer from any node, whether or not the LLM escalates.
+  The LLM can also escalate with `reason: emergency` from any node.
+- **After hours** (computed from the deployment's hours, D12): escalation goes to the
+  after_hours node instead of ringing an empty front desk: "call 911" for an emergency,
+  otherwise when the clinic opens and an offer to keep helping.
+- **Transfers run outside the pipeline.** The transfer and the keyword escalation are tasks the
+  flow owns, not Flows node actions. Flows waits for a node's function actions to cross the
+  pipeline, and starting a transfer ends the pipeline. This is a precaution: no deadlock was
+  observed. (An apparent hang during development turned out to be the test harness, which is
+  fixed and now always cancels the pipeline; pytest fails any test stuck for 60 s with a stack
+  dump.)
+
+### Warm transfer (D20, built)
+
+1. The caller's call is redirected (REST call update) to `<Say>please hold</Say>` +
+   `<Dial><Conference startConferenceOnEnter="false" endConferenceOnExit="true">rl-{CallSid}`:
+   Twilio's default hold music. This ends our media stream: Ava's part is over.
+2. Twilio calls `escalation.handoff_number` from `TWILIO_PHONE_NUMBER` with inline TwiML: a
+   `<Gather numDigits=1>` around `<Say>` of the briefing + "Press 1 to take the call", twice.
+3. **1** joins the conference and the caller is connected. **No answer, busy, failed, any other
+   key, or no key** (the staff call's `completed` status callback without an accept) moves the
+   caller out of hold into the D19 cold transfer, once. If the staff call can't even be created,
+   the cold transfer happens immediately; if the caller can't be moved to hold, the flow tells
+   them it couldn't connect them.
+- **Why a key press, not "answered":** voicemail answers too. Requiring 1 means a person heard
+  the briefing.
+- **Deviation from D20:** D20 had Ava stay on the line to brief the person live, then leave.
+  Twilio's docs don't show a Media Streams leg joining a conference, so Ava's live voice ends
+  when hold starts and the briefing is Twilio's TTS reading her summary. To keep Ava live, she'd
+  need her own call leg (e.g. a SIP or `<Connect><Stream>` participant); revisit if staff find
+  the TTS briefing too robotic.
+- **The briefing is redacted where possible.** It is built from flow state (verified or not,
+  what they asked for, the escalation reason) plus the LLM's one-line summary passed through the
+  D18 redactor, which here also learns the caller's name from everything they said and the name
+  they verified with. Placeholders are spoken as "the caller", "their date of birth", "a phone
+  number". The tool asks the LLM not to include names or numbers. Limit: a name never said with
+  a cue, never verified, and still put in the summary gets through (test documents it). Staff
+  confirm identity with the caller themselves.
+- **State is in memory** (`WarmTransfers.rooms`, one server process). A restart mid-transfer
+  leaves the caller on hold with no fallback; the conference still connects if staff press 1.
+  Postgres-backed state is the fix when the runtime runs more than one replica.
+- **Provider failures keep the cold transfer** (D16/D19): with STT or the LLM down there's no
+  reliable summary, and the cold path needs one REST call instead of two.
+- **Not handled:** the caller hanging up while on hold before staff answer (staff then join an
+  empty conference and hear silence until they hang up), a second escalation during hold, and
+  call recording of the briefing.
