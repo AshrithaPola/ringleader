@@ -640,3 +640,55 @@ Fixes from the PR #3 review. Code in `voice_runtime/warm.py`; migration
   `conference-end`) come from Twilio's docs, not a real call. Listed in LIVE_VERIFICATION.
 - **Not done:** cleaning up old `warm_transfers` rows (they're small; a retention job with the
   audit log purge, D23).
+
+## D26. Second customer: an IT helpdesk with no customer-specific runtime code
+
+`deployments/it-helpdesk-demo` (Brightline Freight IT Service Desk, fictional). The test of the
+platform claim in the README: a different business, a different conversation, its own tools,
+and no `if customer == ...` anywhere. Where the clinic had baked something in, the platform got
+more configurable instead. Each change:
+
+1. **Conversation graphs in YAML (`flow:`).** Nodes with a `task`, the gateway `tools` they
+   expose, `choices` (transitions with a description and an optional briefing `label`),
+   `on_verified` for a verification tool, `next` for where a tool's success leads,
+   `speak_greeting`, `end_call`, and `requires_verified`. `ConfigFlow` builds it; escalation,
+   transfers, keyword escalation and the briefing come from the same `BaseFlow` the clinic uses.
+   The loader rejects graphs that are open (dangling nodes, unknown tools, `next` for a tool the
+   node doesn't have, name clashes), start behind verification, or expose a tool that needs a
+   verified caller in a node without `requires_verified`.
+   - *The clinic keeps its built-in graph* (`CallFlow`), used when a deployment has no `flow:`.
+     Its extra gates (book only offered slots, act only on listed appointments, no LLM-supplied
+     ids) aren't expressible in YAML yet. Porting it needs an "id provenance" rule (a parameter
+     must come from an earlier tool result in this call). Next step, not done.
+2. **Tools say what they work on.** The tool catalog (`x-tools`) gained `subject`
+   (patient | employee) and `verifies`. A call verifies as a patient or an employee
+   (`call_sessions.verified_employee_id`, migration 5), and the gateway's gate checks the kind the
+   tool needs. New generic tools: `verify_employee` (employee ID + last four digits of the phone
+   on file), `create_ticket`, `get_ticket_status`, `request_password_reset`. Same rules as
+   scheduling: identity from the verified session only, idempotency keys plus natural keys
+   (same problem in the same call is the same ticket; one reset per system per call), redacted
+   audit (`[EMPLOYEE_ID]`, `[PHONE]`, `[TEXT]`), someone else's ticket is not found.
+   `changes_bookings` became `changes_records`.
+3. **One gateway, many deployments, one token each.** `DEPLOYMENTS=a.yaml,b.yaml` with
+   `TOOL_GATEWAY_TOKEN_<CUSTOMER_ID>`; the token decides which deployment a request acts for
+   (constant-time compare against all of them). Tokens must differ. A call whose session belongs
+   to another deployment gets `403 wrong_deployment`, so a clinic call id can't be replayed
+   through the helpdesk's token or the other way round. `DEPLOYMENT` + `TOOL_GATEWAY_TOKEN` still
+   works for one deployment. This was D23's "per-deployment tokens" next step.
+4. **Config instead of clinic wording:** `escalation.emergency_instruction` (what to say after
+   hours in an emergency; default "call 911", the helpdesk sends callers to a security
+   hotline); confirmation read-back fields `employee_id` and `ticket_details`; verification field
+   `phone_last4`; PII entity `employee_id`. Shared prompts now say "Opening hours", "FAQ facts",
+   "local time" and "before any tool that changes something", and the briefing uses the
+   choice's label ("report a new problem") instead of "an appointment".
+5. **Redaction:** employee IDs, cued (employee/staff/badge) or as the first id type a deployment
+   lists, so an uncued "E10234" in a helpdesk transcript becomes `[EMPLOYEE_ID]`, not `[MRN]`.
+6. **Seed:** every deployment, generator chosen by `customer.vertical` (tooling, not runtime).
+
+**Isolation, tested both ways:** each customer's tools are `tool_not_enabled` for the other;
+sessions can't cross; rows are scoped by `customer_id` even when a ticket number exists in the
+other tenant; audit rows land under the caller's tenant; neither LLM ever sees the other's
+tools. In CI and docker compose, one gateway serves both.
+
+**Not done:** porting the clinic to YAML (above); per-deployment voice runtimes are still one
+process per deployment (`DEPLOYMENT=...`), which is fine: the runtime is stateless per call.

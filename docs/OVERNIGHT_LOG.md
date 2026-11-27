@@ -52,10 +52,24 @@ review, next steps that need API keys).
 
 ## Progress
 
-### Item 1: PR #3 fixes
-- Branch `phase-2-flows`, PR https://github.com/AshrithaPola/ringleader/pull/3
+### Item 1: PR #3 fixes: merged
+- Branch `phase-2-flows`, PR https://github.com/AshrithaPola/ringleader/pull/3 (merged)
 - Done: caller hang-up on hold (ringing / hearing the briefing / joined), the race where the
   caller leaves before the staff call id is known, warm-transfer state in Postgres (migration 4,
   FK to call_sessions; the gateway now creates a session row on every tool call), restart tests
   against real Postgres. Decision D25.
 - Tests: warm 25 (3 against real Postgres), gateway 63.
+
+### Item 2: IT helpdesk deployment (second customer)
+- Branch `it-helpdesk`, PR #4 (see below for status).
+- deployments/it-helpdesk-demo (Brightline Freight IT Service Desk, fictional) with its own
+  conversation graph in YAML; gateway tools verify_employee, create_ticket, get_ticket_status,
+  request_password_reset (migration 5); one gateway serves both customers with a token each;
+  seed for both; README "Two customers, one platform". Decision D26 lists every platform change.
+- Tests: gateway 80 (ticketing + two-customer isolation), Python 299 (incl. the helpdesk graph
+  with the scripted fake LLM, isolation both ways, and contract tests against the real gateway
+  serving both customers).
+- Open question for you: the clinic still uses its built-in graph; porting it to YAML needs an
+  "id provenance" rule (D26). Worth doing before a third customer.
+- Note: docker compose and .env.example carry a local-only default helpdesk token; set your own
+  `TOOL_GATEWAY_TOKEN_IT_HELPDESK_DEMO` in .env (I didn't add secrets to your .env).

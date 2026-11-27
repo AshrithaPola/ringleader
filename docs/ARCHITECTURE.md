@@ -42,6 +42,7 @@ flowchart LR
 | `infra/` | 0 | Postgres, Prometheus, Grafana via Docker Compose |
 | `apps/tool-gateway` | 2 | Typed, authenticated, audited tools over Postgres; owns the schema (migrations) |
 | `packages/tool-schema` | 2 | JSON Schema for every tool's request/response; source for TS types and Python models |
+| `deployments/it-helpdesk-demo` | 2 | Second customer: ticketing tools, conversation graph in YAML (D26) |
 | evals | 3 | Simulated callers; latency, task success, escalation precision/recall |
 | Snowflake | 4 | Post-call analytics only |
 | `apps/dashboard` | 5 | Operator UI |
