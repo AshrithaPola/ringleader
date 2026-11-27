@@ -60,3 +60,22 @@ describe("requestHash", () => {
     expect(requestHash("cancel_appointment", { slot_id: "s", reason: "r" })).not.toBe(a);
   });
 });
+
+describe("JsonLogger", () => {
+  it("adds the active trace id to log lines", async () => {
+    const { JsonLogger } = await import("../../src/logging.js");
+    const { trace, context, ROOT_CONTEXT } = await import("@opentelemetry/api");
+    const { AsyncLocalStorageContextManager } = await import("@opentelemetry/context-async-hooks");
+    context.setGlobalContextManager(new AsyncLocalStorageContextManager().enable());
+    const logger = new JsonLogger(undefined, "tool-gateway");
+    expect(logger.line("info", "no span").trace_id).toBeUndefined();
+    const span = trace.wrapSpanContext({
+      traceId: "4bf92f3577b34da6a3ce929d0e0e4736",
+      spanId: "00f067aa0ba902b7",
+      traceFlags: 1,
+    });
+    const line = context.with(trace.setSpan(ROOT_CONTEXT, span), () => logger.line("warn", "x", "auth"));
+    expect(line.trace_id).toBe("4bf92f3577b34da6a3ce929d0e0e4736");
+    expect(line).toMatchObject({ level: "WARN", logger: "auth", msg: "x", service: "tool-gateway" });
+  });
+});

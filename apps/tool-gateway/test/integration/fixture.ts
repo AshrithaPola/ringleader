@@ -42,7 +42,7 @@ export interface Fixture {
     tool: ToolName | string,
     body: unknown,
     opts?: { callId?: string; token?: string | null },
-  ) => Promise<request.Response>;
+  ) => request.Test;
   verifiedCall: (who: keyof Fixture["patients"]) => Promise<string>;
   /** Another open in-hours slot, e.g. "2030-03-07T09:00" (a Thursday). */
   addSlot: (wall: string) => Promise<string>;

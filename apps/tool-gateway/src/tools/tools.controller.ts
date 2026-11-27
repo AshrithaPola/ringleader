@@ -3,6 +3,7 @@ import type { Response } from "express";
 import type { GatewayConfig } from "../config.js";
 import { Public, type ScopedRequest } from "../auth.guard.js";
 import { CONFIG } from "../tokens.js";
+import { contextFrom, SpanStatusCode, withToolSpan } from "../tracing.js";
 import { ToolsService } from "./tools.service.js";
 
 @Controller()
@@ -27,7 +28,21 @@ export class ToolsController {
     @Req() req: ScopedRequest,
     @Res({ passthrough: true }) res: Response,
   ): Promise<unknown> {
-    const result = await this.tools.run(req.deployment!, name, callId, body);
+    const dep = req.deployment!;
+    const parent = contextFrom(req.headers);
+    const result = await withToolSpan(
+      parent,
+      name.slice(0, 64),
+      { "customer.id": dep.customerId, "call.id": typeof callId === "string" ? callId : "" },
+      async (span) => {
+        const r = await this.tools.run(dep, name, callId, body);
+        const outcome = r.status === 200 ? "ok" : String((r.body as { error?: string }).error);
+        span.setAttribute("tool.outcome", outcome);
+        span.setAttribute("http.response.status_code", r.status);
+        if (r.status >= 500) span.setStatus({ code: SpanStatusCode.ERROR });
+        return r;
+      },
+    );
     res.status(result.status);
     return result.body;
   }
