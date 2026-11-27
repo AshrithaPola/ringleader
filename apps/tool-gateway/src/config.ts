@@ -23,14 +23,33 @@ export function repoRoot(from = dirname(fileURLToPath(import.meta.url))): string
 
 export class ConfigError extends Error {}
 
+/** One customer deployment served by this gateway, and the token its voice runtime uses. */
+export interface DeploymentContext {
+  token: string;
+  deployment: Deployment;
+  customerId: string;
+  enabledTools: ReadonlySet<ToolName>;
+}
+
 export interface GatewayConfig {
   port: number;
   host: string;
   databaseUrl: string;
-  token: string;
-  deployment: Deployment;
-  enabledTools: ReadonlySet<ToolName>;
+  deployments: DeploymentContext[];
 }
+
+export function deploymentContext(deployment: Deployment, token: string): DeploymentContext {
+  return {
+    token,
+    deployment,
+    customerId: deployment.customer.id,
+    enabledTools: new Set(deployment.tools.enabled as ToolName[]),
+  };
+}
+
+/** TOOL_GATEWAY_TOKEN_<CUSTOMER_ID>, e.g. TOOL_GATEWAY_TOKEN_IT_HELPDESK_DEMO. */
+export const tokenSetting = (customerId: string) =>
+  `TOOL_GATEWAY_TOKEN_${customerId.toUpperCase().replace(/-/g, "_")}`;
 
 /** Shape-check against the same JSON Schema the voice runtime uses, then the gateway's own rules. */
 export function loadDeployment(path: string): Deployment {
@@ -56,26 +75,46 @@ export function loadDeployment(path: string): Deployment {
   return deployment;
 }
 
+/**
+ * DEPLOYMENTS=a.yaml,b.yaml serves several customers, each with its own token
+ * (TOOL_GATEWAY_TOKEN_<CUSTOMER_ID>). Without it: DEPLOYMENT (default the clinic demo) with
+ * TOOL_GATEWAY_TOKEN, as before (D26).
+ */
 export function loadConfig(env: NodeJS.ProcessEnv): GatewayConfig {
-  const missing = ["DATABASE_URL", "TOOL_GATEWAY_TOKEN"].filter((k) => !env[k]?.trim());
-  if (missing.length) throw new ConfigError(`missing settings: ${missing.join(", ")}`);
-  const token = env.TOOL_GATEWAY_TOKEN!.trim();
-  if (token.length < MIN_TOKEN_LENGTH) {
-    throw new ConfigError(
-      `TOOL_GATEWAY_TOKEN must be at least ${MIN_TOKEN_LENGTH} characters (openssl rand -hex 32)`,
-    );
+  if (!env.DATABASE_URL?.trim()) throw new ConfigError("missing settings: DATABASE_URL");
+  const multi = Boolean(env.DEPLOYMENTS?.trim());
+  const paths = multi
+    ? env.DEPLOYMENTS!.split(",").map((p) => p.trim()).filter(Boolean)
+    : [env.DEPLOYMENT?.trim() || "deployments/clinic-demo/deployment.yaml"];
+  if (!multi && !env.TOOL_GATEWAY_TOKEN?.trim()) {
+    throw new ConfigError("missing settings: TOOL_GATEWAY_TOKEN");
   }
-  const path = resolve(
-    repoRoot(),
-    env.DEPLOYMENT?.trim() || "deployments/clinic-demo/deployment.yaml",
-  );
-  const deployment = loadDeployment(path);
+  const deployments = paths.map((p) => loadDeployment(resolve(repoRoot(), p)));
+  const missing: string[] = [];
+  const contexts = deployments.map((d) => {
+    const name = multi ? tokenSetting(d.customer.id) : "TOOL_GATEWAY_TOKEN";
+    const token = env[name]?.trim() ?? "";
+    if (!token) missing.push(name);
+    return { name, ctx: deploymentContext(d, token) };
+  });
+  if (missing.length) throw new ConfigError(`missing settings: ${missing.join(", ")}`);
+  for (const { name, ctx } of contexts) {
+    if (ctx.token.length < MIN_TOKEN_LENGTH) {
+      throw new ConfigError(
+        `${name} must be at least ${MIN_TOKEN_LENGTH} characters (openssl rand -hex 32)`,
+      );
+    }
+  }
+  const ids = contexts.map((c) => c.ctx.customerId);
+  if (new Set(ids).size !== ids.length) throw new ConfigError("two deployments share a customer id");
+  const tokens = contexts.map((c) => c.ctx.token);
+  if (new Set(tokens).size !== tokens.length) {
+    throw new ConfigError("each deployment needs its own token, so one can't act as another");
+  }
   return {
     port: Number(env.PORT ?? 8100),
     host: env.HOST ?? "127.0.0.1",
-    databaseUrl: env.DATABASE_URL!.trim(),
-    token,
-    deployment,
-    enabledTools: new Set(deployment.tools.enabled as ToolName[]),
+    databaseUrl: env.DATABASE_URL.trim(),
+    deployments: contexts.map((c) => c.ctx),
   };
 }

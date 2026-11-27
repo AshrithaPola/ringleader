@@ -32,6 +32,7 @@ export type ErrorCode =
   | "invalid_request"
   | "unauthorized"
   | "tool_not_enabled"
+  | "wrong_deployment"
   | "verification_required"
   | "verification_locked"
   | "not_found"
@@ -40,6 +41,11 @@ export type ErrorCode =
   | "slot_in_past"
   | "idempotency_key_reused"
   | "internal";
+/**
+ * This interface was referenced by `ToolContract`'s JSON-Schema
+ * via the `definition` "TicketCategory".
+ */
+export type TicketCategory = "vpn" | "password" | "wifi" | "email" | "hardware" | "software" | "access" | "other";
 
 /**
  * Request and response bodies of the tool gateway's endpoints (POST /tools/{name}). Single source of truth: TypeScript types and Python models are generated from this file. Fields marked x-phi are never written to the audit log.
@@ -60,6 +66,14 @@ export interface ToolContract {
   escalate_to_human?: EscalateToHumanRequest;
   escalate_to_human_response?: EscalateToHumanResponse;
   error?: ToolError;
+  verify_employee?: VerifyEmployeeRequest;
+  verify_employee_response?: VerifyEmployeeResponse;
+  create_ticket?: CreateTicketRequest;
+  create_ticket_response?: CreateTicketResponse;
+  get_ticket_status?: GetTicketStatusRequest;
+  get_ticket_status_response?: GetTicketStatusResponse;
+  request_password_reset?: RequestPasswordResetRequest;
+  request_password_reset_response?: RequestPasswordResetResponse;
 }
 /**
  * Check the caller's identity against the clinic's records. Ask for their full name and date of birth first; convert the date to YYYY-MM-DD. Call this before anything that touches their appointments.
@@ -252,4 +266,108 @@ export interface ToolError {
    * Other open slots, with slot_unavailable.
    */
   alternatives?: Slot[];
+}
+/**
+ * Check the caller is an employee. Ask for their employee ID and the last four digits of the phone number on file, read them back, then call this.
+ *
+ * This interface was referenced by `ToolContract`'s JSON-Schema
+ * via the `definition` "VerifyEmployeeRequest".
+ */
+export interface VerifyEmployeeRequest {
+  /**
+   * As printed on their badge, e.g. E10234.
+   */
+  employee_id: string;
+  phone_last4: string;
+}
+/**
+ * This interface was referenced by `ToolContract`'s JSON-Schema
+ * via the `definition` "VerifyEmployeeResponse".
+ */
+export interface VerifyEmployeeResponse {
+  verified: boolean;
+  /**
+   * 0 means verification is locked for this call; offer a transfer.
+   */
+  attempts_remaining: number;
+}
+/**
+ * Open a support ticket for the verified employee, after reading the problem back and getting a yes.
+ *
+ * This interface was referenced by `ToolContract`'s JSON-Schema
+ * via the `definition` "CreateTicketRequest".
+ */
+export interface CreateTicketRequest {
+  category: TicketCategory;
+  /**
+   * The problem in the caller's words: what, since when, what they tried.
+   */
+  summary: string;
+  /**
+   * high only if they can't work at all.
+   */
+  priority?: "low" | "normal" | "high";
+  idempotency_key: IdempotencyKey;
+}
+/**
+ * This interface was referenced by `ToolContract`'s JSON-Schema
+ * via the `definition` "CreateTicketResponse".
+ */
+export interface CreateTicketResponse {
+  ticket: Ticket;
+}
+/**
+ * This interface was referenced by `ToolContract`'s JSON-Schema
+ * via the `definition` "Ticket".
+ */
+export interface Ticket {
+  /**
+   * Human-readable, e.g. INC-004211. Fine to read aloud.
+   */
+  ticket_number: string;
+  category: TicketCategory;
+  priority: "low" | "normal" | "high";
+  status: "open" | "in_progress" | "waiting_on_user" | "resolved" | "closed";
+  created_at: string;
+}
+/**
+ * Look up the verified employee's tickets: one by number, or their open ones.
+ *
+ * This interface was referenced by `ToolContract`'s JSON-Schema
+ * via the `definition` "GetTicketStatusRequest".
+ */
+export interface GetTicketStatusRequest {
+  /**
+   * If they gave one, e.g. INC-004211.
+   */
+  ticket_number?: string;
+}
+/**
+ * This interface was referenced by `ToolContract`'s JSON-Schema
+ * via the `definition` "GetTicketStatusResponse".
+ */
+export interface GetTicketStatusResponse {
+  tickets: Ticket[];
+}
+/**
+ * Request a password reset for the verified employee. The reset link goes to their phone on file; never read or set a password on the call.
+ *
+ * This interface was referenced by `ToolContract`'s JSON-Schema
+ * via the `definition` "RequestPasswordResetRequest".
+ */
+export interface RequestPasswordResetRequest {
+  system: "sso" | "email" | "vpn" | "laptop";
+  idempotency_key: IdempotencyKey;
+}
+/**
+ * This interface was referenced by `ToolContract`'s JSON-Schema
+ * via the `definition` "RequestPasswordResetResponse".
+ */
+export interface RequestPasswordResetResponse {
+  request_id: Uuid;
+  status: "pending";
+  /**
+   * Where the link goes, safe to say, e.g. "a text to your phone ending in the digits you gave".
+   */
+  delivery: string;
 }

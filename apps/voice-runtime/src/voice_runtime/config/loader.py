@@ -4,6 +4,8 @@ Shape is enforced by the generated models (JSON Schema is the source of truth).
 Rules JSON Schema cannot express are checked here, after the shape is known to be valid.
 """
 
+import json
+from functools import cache
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -18,6 +20,14 @@ from voice_runtime.config.models import Deployment
 AURA_SPEED_RANGE = (0.7, 1.5)
 # Anthropic 400s on these for current Claude models (and on every model from API 2026-10-21).
 ANTHROPIC_UNSUPPORTED_PARAMS = {"temperature", "top_p", "top_k"}
+TOOL_SCHEMA = Path(__file__).resolve().parents[5] / "packages/tool-schema/tools.schema.json"
+GLOBAL_FUNCTIONS = {"escalate_to_human"}  # available in every node
+
+
+@cache
+def _tool_catalog() -> dict[str, dict[str, Any]]:
+    catalog: dict[str, dict[str, Any]] = json.loads(TOOL_SCHEMA.read_text())["x-tools"]
+    return catalog
 
 
 class DeploymentConfigError(Exception):
@@ -108,4 +118,49 @@ def _semantic_problems(d: Deployment) -> list[str]:
         problems.append(
             "pii_redaction.strategy: 'hash' is not supported by this runtime yet; use mask or remove"
         )
-    return problems + _provider_problems(d)
+    return problems + _provider_problems(d) + _flow_problems(d)
+
+
+def _flow_problems(d: Deployment) -> list[str]:
+    """A YAML conversation graph (D26) must be closed, use enabled tools, and keep every tool
+    that needs a verified caller behind verification."""
+    flow = d.flow
+    if flow is None:
+        return []
+    problems = []
+    catalog = _tool_catalog()
+    enabled = set(d.tools.enabled)
+    gated = {t for t, e in catalog.items() if e["requires_verified_caller"]}
+    gated |= set(d.verification.required_for_tools)
+    nodes = flow.nodes
+    if flow.start not in nodes:
+        problems.append(f"flow.start: no node named {flow.start!r}")
+    for name, node in nodes.items():
+        where = f"flow.nodes.{name}"
+        tools = node.tools or []
+        for tool in tools:
+            if tool not in enabled:
+                problems.append(f"{where}.tools: {tool!r} is not in tools.enabled")
+            if tool in gated and not node.requires_verified:
+                problems.append(
+                    f"{where}: exposes {tool!r}, which needs a verified caller; "
+                    "set requires_verified: true"
+                )
+        for tool, target in (node.next or {}).items():
+            if tool not in tools:
+                problems.append(f"{where}.next: {tool!r} is not one of this node's tools")
+            if target not in nodes:
+                problems.append(f"{where}.next.{tool}: no node named {target!r}")
+        if node.on_verified is not None:
+            if not any(catalog.get(t, {}).get("verifies") for t in tools):
+                problems.append(f"{where}.on_verified: the node has no verification tool")
+            if node.on_verified not in nodes:
+                problems.append(f"{where}.on_verified: no node named {node.on_verified!r}")
+        seen = set(tools) | GLOBAL_FUNCTIONS
+        for i, choice in enumerate(node.choices or []):
+            if choice.name in seen:
+                problems.append(f"{where}.choices.{i}: name {choice.name!r} is already used here")
+            seen.add(choice.name)
+            if choice.to not in nodes:
+                problems.append(f"{where}.choices.{i}: no node named {choice.to!r}")
+    return problems

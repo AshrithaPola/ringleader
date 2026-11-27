@@ -22,7 +22,8 @@ async function bootstrap(): Promise<void> {
   app.disable("x-powered-by");
   app.enableShutdownHooks();
   await app.listen(config.port, config.host);
-  console.log(`tool-gateway: ${config.deployment.customer.id} on ${config.host}:${config.port}`);
+  const ids = config.deployments.map((d) => d.customerId).join(", ");
+  console.log(`tool-gateway: ${ids} on ${config.host}:${config.port}`);
 }
 
 await bootstrap();
