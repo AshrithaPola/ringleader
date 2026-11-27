@@ -1,4 +1,4 @@
-.PHONY: help up down migrate seed postcall evals test test-unit lint fmt codegen validate talk serve gateway gateway-lint gateway-test
+.PHONY: help up down migrate seed postcall evals dashboard dashboard-test test test-unit lint fmt codegen validate talk serve gateway gateway-lint gateway-test
 
 SCHEMA := packages/deployment-schema/deployment.schema.json
 MODELS := apps/voice-runtime/src/voice_runtime/config/models.py
@@ -76,6 +76,14 @@ evals: ## Phase 3 evals with the scripted fake LLM (the CI gate; live runs pendi
 
 postcall: .env ## Post-call redaction pass (Presidio) over finished calls -> redacted_transcripts
 	uv run --env-file .env python -m postcall.run
+
+dashboard: .env ## Operator dashboard dev server: http://127.0.0.1:5173 (needs make up)
+	npm --prefix apps/dashboard ci --no-audit --no-fund --silent
+	$(WITH_ENV) npm --prefix apps/dashboard run dev
+
+dashboard-test: ## Dashboard typecheck + component tests
+	npm --prefix apps/dashboard run -s typecheck
+	npm --prefix apps/dashboard test
 
 gateway: .env ## Run the tool gateway on the host (port 8100) instead of in Docker
 	npm --prefix $(GATEWAY) run -s build

@@ -111,3 +111,15 @@ review, next steps that need API keys).
 - The harness found that Pipecat's DEBUG logs contain tool arguments (known, D14); the PII
   scorer checks INFO, what production logs.
 - Tests: 11 for the harness itself, incl. each scorer failing on bad behaviour.
+
+### Item 6: Phase 5 dashboard
+- Branch `dashboard`, PR #8.
+- apps/dashboard (React 19 + TypeScript + Vite 8): calls list, call detail (redacted transcript,
+  outcome, transfers, trace link), per-customer config viewer. Read-only admin API in the
+  gateway with its own ADMIN_TOKEN; transcripts only ever leave redacted. Calls now store their
+  trace id (migration 7). Seeded demo calls for both customers. `make dashboard`. Decision D30.
+- Verified locally against the real gateway in docker compose with the seeded demo calls.
+- Tests: dashboard 9 (component), gateway 92 (incl. the admin API: auth both ways, raw text never
+  returned, tenant scoping), Python 339.
+- Found and fixed: .env.example had lost the observability settings in PR #5 (a blocked command's
+  edit that I didn't re-apply); restored here.

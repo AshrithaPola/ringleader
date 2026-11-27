@@ -73,3 +73,17 @@ jobs:
       - run: uv sync --locked
       - name: Evals (fake LLM)
         run: make evals
+
+  # Operator dashboard (D30): typecheck, component tests, production build. No backend needed.
+  dashboard:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version-file: apps/dashboard/.nvmrc
+          cache: npm
+          cache-dependency-path: apps/dashboard/package-lock.json
+      - run: npm ci --prefix apps/dashboard --no-audit --no-fund
+      - run: npm --prefix apps/dashboard test
+      - run: npm --prefix apps/dashboard run build

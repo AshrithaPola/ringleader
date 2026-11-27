@@ -21,7 +21,9 @@ export class ToolErrorFilter implements ExceptionFilter {
   catch(exception: unknown, host: ArgumentsHost): void {
     const res = host.switchToHttp().getResponse<Response>();
     let failure: ToolFailure;
-    if (exception instanceof HttpError) {
+    if (exception instanceof ToolFailure) {
+      failure = exception; // thrown by a handler or service
+    } else if (exception instanceof HttpError) {
       failure = exception.failure;
     } else if (exception instanceof HttpException) {
       const status = exception.getStatus();
