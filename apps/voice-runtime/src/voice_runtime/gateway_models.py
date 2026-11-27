@@ -198,7 +198,7 @@ class EscalateToHumanRequest(BaseModel):
     reason: Literal["caller_requested", "verification_failed", "emergency", "cannot_help", "other"]
     summary: Annotated[str | None, Field(max_length=300)] = None
     """
-    One sentence for the staff member.
+    One sentence for the staff member about what the caller needs. No names, dates of birth or phone numbers.
     """
 
 

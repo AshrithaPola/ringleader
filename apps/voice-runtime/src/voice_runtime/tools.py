@@ -1,34 +1,26 @@
-"""LLM tools for a deployment, backed by the tool gateway.
+"""The tool gateway's tools as the LLM sees them, and one call to the gateway as the LLM hears it.
 
-Each tool the deployment enables becomes a Pipecat FunctionSchema whose parameters come from
-the shared contract (packages/tool-schema). The handler adds what the LLM must never choose
-(the idempotency key; the caller's identity lives in the gateway's verified session), calls
-the gateway, and hands the LLM either the result or a refusal it can explain to the caller.
+Parameters come from the shared contract (packages/tool-schema). The conversation graph
+(flows.py) decides which tools a node exposes; this module only builds their schemas and turns
+gateway outcomes into results the LLM can relay to the caller.
 """
 
-import re
-from collections.abc import Awaitable, Callable
+import uuid
 from typing import Any
 
 from loguru import logger
-from pipecat.adapters.llm.schemas.function_schema import FunctionSchema
-from pipecat.frames.frames import FunctionCallResultProperties
-from pipecat.services.llm_service import FunctionCallParams
 from pydantic import ValidationError
 
-from voice_runtime.config import Deployment
 from voice_runtime.gateway import GatewayClient, GatewayUnavailable, ToolError, catalog, contract
 
 UNAVAILABLE = (
     "The clinic's booking system isn't responding. Apologize, don't promise anything was "
     "changed, and offer to transfer the caller to the front desk."
 )
-# Keys the LLM never sees: set by code, or PHI-only bookkeeping for the audit log.
+# Keys the LLM never sees: set by code.
 HIDDEN = {"idempotency_key"}
 SCHEMA_KEYS = {"type", "description", "enum", "format", "minimum", "maximum", "minLength",
                "maxLength", "default", "items", "properties", "required"}  # fmt: skip
-
-Transfer = Callable[[str], Awaitable[None]]
 
 
 def _inline(schema: dict[str, Any]) -> dict[str, Any]:
@@ -52,81 +44,43 @@ def _inline(schema: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def llm_schema(
-    tool: str, handler: Callable[[FunctionCallParams], Awaitable[None]] | None = None
-) -> FunctionSchema:
+def llm_parameters(tool: str) -> tuple[str, dict[str, Any], list[str]]:
+    """(description, properties, required) for a contract tool, self-contained for the LLM."""
     request = contract()["$defs"][catalog()[tool]["request"]]
     params = _inline(request)
-    return FunctionSchema(
-        name=tool,
-        description=request.get("description", tool),
-        properties=params.get("properties", {}),
-        required=params.get("required", []),
-        handler=handler,
+    return (
+        request.get("description", tool),
+        params.get("properties", {}),
+        params.get("required", []),
     )
 
 
-def _idempotency_key(client: GatewayClient, tool_call_id: str) -> str:
-    # Same LLM tool call -> same key, so a retry (ours or the LLM's re-run) can't book twice.
-    return re.sub(r"[^A-Za-z0-9:_.-]", "-", f"{client.call_id}:{tool_call_id}")[:200]
+def idempotency_key(client: GatewayClient, tool: str) -> str:
+    """A fresh key per decision. Our own HTTP retry reuses it (same body); if the LLM decides the
+    same change again, the gateway recognises it by what it did in this call (D23)."""
+    return f"{client.call_id}:{tool}:{uuid.uuid4().hex}"
 
 
-def _handler(
-    tool: str, client: GatewayClient, transfer: Transfer | None
-) -> Callable[[FunctionCallParams], Awaitable[None]]:
-    changes = catalog()[tool]["changes_bookings"]
-
-    async def handle(params: FunctionCallParams) -> None:
-        args = dict(params.arguments)
-        if changes:
-            args["idempotency_key"] = _idempotency_key(client, params.tool_call_id)
-        result: dict[str, Any]
-        try:
-            result = await client.call(tool, args)
-            outcome = "ok"
-        except ValidationError as e:
-            # Field names only: the rejected values are what the caller said.
-            fields = sorted({".".join(str(p) for p in err["loc"]) for err in e.errors()})
-            result = {"error": "invalid_request", "message": f"Fix these fields: {fields}"}
-            outcome = "invalid_request"
-        except ToolError as e:
-            result = {"error": e.code, "message": e.message}
-            if e.alternatives:
-                result["alternatives"] = e.alternatives
-            outcome = e.code
-        except GatewayUnavailable:
-            result = {"error": "unavailable", "message": UNAVAILABLE}
-            outcome = "unavailable"
-        logger.info("tool call", tool=tool, outcome=outcome)  # never arguments or results: PHI
-
-        if tool == "escalate_to_human" and outcome == "ok" and transfer:
-            # The phone provider speaks the handoff line; the LLM shouldn't talk over it.
-            await params.result_callback(
-                {**result, "status": "transferring"},
-                properties=FunctionCallResultProperties(run_llm=False),
-            )
-            try:
-                await transfer(result["handoff_message"])
-            except Exception as e:
-                logger.error("transfer from tool failed", error=type(e).__name__)
-            return
-        await params.result_callback(result)
-
-    return handle
-
-
-def tools_for(
-    d: Deployment, client: GatewayClient | None, transfer: Transfer | None = None
-) -> list[FunctionSchema]:
-    """The deployment's enabled tools, in contract order. None without a gateway."""
-    if client is None:
-        return []
-    enabled = set(d.tools.enabled)
-    unknown = enabled - catalog().keys()
-    if unknown:
-        raise ValueError(f"tools.enabled has tools the gateway doesn't: {sorted(unknown)}")
-    schemas = []
-    for tool in catalog():
-        if tool in enabled:
-            schemas.append(llm_schema(tool, _handler(tool, client, transfer)))
-    return schemas
+async def call_tool(client: GatewayClient, tool: str, args: dict[str, Any]) -> dict[str, Any]:
+    """Run a gateway tool. Always returns: the response, or {"error", "message", ...}."""
+    if catalog()[tool]["changes_bookings"]:
+        args = {**args, "idempotency_key": idempotency_key(client, tool)}
+    result: dict[str, Any]
+    try:
+        result = await client.call(tool, args)
+        outcome = "ok"
+    except ValidationError as e:
+        # Field names only: the rejected values are what the caller said.
+        fields = sorted({".".join(str(p) for p in err["loc"]) for err in e.errors()})
+        result = {"error": "invalid_request", "message": f"Fix these fields: {fields}"}
+        outcome = "invalid_request"
+    except ToolError as e:
+        result = {"error": e.code, "message": e.message}
+        if e.alternatives:
+            result["alternatives"] = e.alternatives
+        outcome = e.code
+    except GatewayUnavailable:
+        result = {"error": "unavailable", "message": UNAVAILABLE}
+        outcome = "unavailable"
+    logger.info("tool call", tool=tool, outcome=outcome)  # never arguments or results: PHI
+    return result

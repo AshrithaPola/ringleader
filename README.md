@@ -29,7 +29,7 @@ needs a live check is in [docs/LIVE_VERIFICATION.md](docs/LIVE_VERIFICATION.md).
 |---|---|---|
 | 0 | Monorepo, `deployment.yaml` schema, Postgres schema + synthetic seed, CI | ✅ |
 | 1 | Twilio → Pipecat pipeline, barge-in, per-turn latency metrics, transcripts | ⏳ built and tested with mocks; first live phone call pending |
-| 2 | TypeScript tool gateway: verify/lookup/search/book/reschedule/cancel/escalate, auth, audit log; true warm transfer (Ava briefs the front desk in a Twilio conference before connecting the caller) alongside Pipecat Flows | ⏳ gateway built and tested; Flows and warm transfer next |
+| 2 | TypeScript tool gateway: verify/lookup/search/book/reschedule/cancel/escalate, auth, audit log; true warm transfer (Ava briefs the front desk in a Twilio conference before connecting the caller) alongside Pipecat Flows | ⏳ built and tested with mocks (gateway, Flows graph, warm transfer); live checks pending ([LIVE_VERIFICATION](docs/LIVE_VERIFICATION.md)) |
 | 3 | Evals: simulated callers, p50/p95 time-to-first-audio, task success, escalation P/R | |
 | 4 | Snowflake post-call analytics: second redaction pass with Microsoft Presidio in the post-call plane (names without a cue, bare-digit dates, symptoms and medications) before anything reaches Snowflake; Cortex intent/sentiment | |
 | 5 | React dashboard: live calls, transcripts, outcomes, per-customer config | |
@@ -92,8 +92,11 @@ uv run --env-file .env python scripts/test_call.py --calls 5   # in another
 
 How it works: Twilio POSTs `/twilio/voice` when your number is called; the server checks the
 request signature and answers with TwiML that streams the call's audio to the `/twilio/stream`
-WebSocket, which runs the same pipeline as `make talk`. If a provider fails, Ava hands the call
-to `escalation.handoff_number`: Twilio says the handoff line and dials the front desk.
+WebSocket, which runs the same pipeline as `make talk`. When the caller needs a person, Ava
+does a warm transfer: the caller waits on hold music while Twilio calls the front desk, reads
+Ava's briefing and asks them to press 1; if nobody does, the call goes straight through to the
+front desk number instead (DECISIONS D24). If a provider fails, Ava hands the call over with
+that direct (cold) transfer.
 
 1. **Accounts and tools** (one time):
    - A Twilio account with a voice-capable phone number. On a trial account, Twilio plays a
@@ -112,6 +115,7 @@ to `escalation.handoff_number`: Twilio says the handoff line and dials the front
    TWILIO_ACCOUNT_SID=AC...          # Twilio console > Account info
    TWILIO_AUTH_TOKEN=...             # same page; also signs Twilio's requests to us
    PUBLIC_BASE_URL=https://<your-subdomain>.ngrok-free.app   # from step 3, no path
+   TWILIO_PHONE_NUMBER=+1...         # your Twilio number: caller ID for the warm transfer
    ```
    On a free ngrok plan the address changes every time ngrok restarts; update
    `PUBLIC_BASE_URL` and step 6 when it does, or requests fail the signature check (HTTP 403).

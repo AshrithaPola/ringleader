@@ -224,7 +224,7 @@ export interface CancelAppointmentResponse {
 export interface EscalateToHumanRequest {
   reason: "caller_requested" | "verification_failed" | "emergency" | "cannot_help" | "other";
   /**
-   * One sentence for the staff member.
+   * One sentence for the staff member about what the caller needs. No names, dates of birth or phone numbers.
    */
   summary?: string;
 }
