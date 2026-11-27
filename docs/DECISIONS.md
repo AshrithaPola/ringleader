@@ -470,6 +470,23 @@ All in `apps/voice-runtime/src/voice_runtime/{server,phone,session,browser}.py`.
   retries, one booking). A key reused with a different body, tool or call is
   `409 idempotency_key_reused`. Refusals aren't stored: the transaction rolls back, so a retry
   after the slot frees up can succeed.
+- **Natural-key idempotency (added in review).** The key only catches a retry of the *same* LLM
+  tool call. If the LLM decides again and issues a new tool call (new `tool_call_id`, new key)
+  for a change that already happened, the key can't help, and the unique index would make Ava
+  tell the caller their own slot is taken. So each change is also recognised by what it did, in
+  which call (`appointments.booked_call_id`, `cancelled_call_id`, `rescheduled_from`,
+  migration 3):
+  - **book:** on a slot conflict, if the slot's live booking is this verified patient's, made in
+    this call, return it as success.
+  - **reschedule:** if the appointment was already moved in this call to the requested slot,
+    return that move; on a conflict at the new slot, the same rule as book, but only for the
+    booking that replaced this appointment.
+  - **cancel:** if the appointment was cancelled by a cancel in this call, return the same answer.
+  - The audit row says `replayed = true`. Same patient in another call, or another patient,
+    is still a conflict; a move of an already-moved appointment to a *different* slot, or a
+    cancel of an appointment a reschedule replaced, is a different change and gets 404.
+  - *Why call-scoped:* "same patient" alone would turn a second call's real request into a
+    silent success; the call is the session the LLM's decisions belong to.
 - **Service-to-service auth: one shared bearer token for now.** `TOOL_GATEWAY_TOKEN` (32+
   characters) on every route but `/healthz`, compared in constant time; the gateway serves one
   deployment, so the customer id comes from its own config, never from the caller. The port is

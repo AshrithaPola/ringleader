@@ -4,6 +4,8 @@
  * - Patient identity comes only from the call's verified session, never from the request.
  * - Slots must be in the future, inside business hours, and not on a holiday.
  * - Postgres's partial unique index decides double-booking races; we translate the loser.
+ * - Natural-key idempotency: a change already made by this verified patient in this call is
+ *   success, even when the LLM retries it under a new idempotency key (D23).
  */
 import { createHash } from "node:crypto";
 import type { PoolClient } from "pg";
@@ -22,7 +24,7 @@ export interface ToolContext {
   /** Set by ToolsService from call_sessions before the handler runs. */
   patientId: string | null;
   /** Filled in by handlers for the audit row. */
-  audit: { patientId?: string | null; appointmentId?: string };
+  audit: { patientId?: string | null; appointmentId?: string; replayed?: boolean };
 }
 
 type Handler = (ctx: ToolContext, req: never) => Promise<unknown>;
@@ -148,30 +150,77 @@ async function alternativesFor(ctx: ToolContext, slot: SlotRow): Promise<T.Slot[
   });
 }
 
-/** Insert a booking; the partial unique index makes the second of two racing inserts fail. */
+/**
+ * Insert a booking; the partial unique index makes the second of two racing inserts fail.
+ *
+ * If the slot's live booking is this patient's, made in this call (and, for a reschedule, made
+ * from the same appointment), it's our own earlier attempt: return it, don't refuse it.
+ */
 async function insertBooking(
   ctx: ToolContext,
   slot: SlotRow,
   reason: string | null,
+  rescheduledFrom: string | null = null,
 ): Promise<string> {
   await ctx.db.query("savepoint book");
   try {
     const { rows } = await ctx.db.query<{ id: string }>(
-      `insert into appointments (customer_id, patient_id, slot_id, status, reason, booked_via)
-       values ($1, $2, $3, 'booked', $4, 'phone_agent') returning id`,
-      [ctx.customerId, ctx.patientId, slot.slot_id, reason],
+      `insert into appointments
+         (customer_id, patient_id, slot_id, status, reason, booked_via, booked_call_id,
+          rescheduled_from)
+       values ($1, $2, $3, 'booked', $4, 'phone_agent', $5, $6) returning id`,
+      [ctx.customerId, ctx.patientId, slot.slot_id, reason, ctx.callId, rescheduledFrom],
     );
     await ctx.db.query("release savepoint book");
     return rows[0]!.id;
   } catch (e) {
     if ((e as { code?: string }).code !== UNIQUE_VIOLATION) throw e;
     await ctx.db.query("rollback to savepoint book");
+    const mine = await ownEarlierBooking(ctx, slot.slot_id, rescheduledFrom);
+    if (mine) {
+      ctx.audit.replayed = true;
+      return mine;
+    }
     throw new ToolFailure(
       "slot_unavailable",
       "That time was just taken.",
       await alternativesFor(ctx, slot),
     );
   }
+}
+
+/** The slot's live booking, if this verified patient made it in this call (else null). */
+async function ownEarlierBooking(
+  ctx: ToolContext,
+  slotId: string,
+  rescheduledFrom: string | null,
+): Promise<string | null> {
+  const { rows } = await ctx.db.query<{ id: string }>(
+    `select id from appointments
+      where slot_id = $1 and customer_id = $2 and status = 'booked'
+        and patient_id = $3 and booked_call_id = $4
+        and ($5::uuid is null or rescheduled_from = $5)`,
+    [slotId, ctx.customerId, ctx.patientId, ctx.callId, rescheduledFrom],
+  );
+  return rows[0]?.id ?? null;
+}
+
+/** This patient's appointment, cancelled in this call: by a cancel, or by a reschedule. */
+async function cancelledInThisCall(ctx: ToolContext, id: string) {
+  const { rows } = await ctx.db.query<{
+    starts_at: Date;
+    replaced_by: string | null;
+    replacement_slot: string | null;
+  }>(
+    `select s.starts_at, r.id as replaced_by, r.slot_id as replacement_slot
+       from appointments a
+       join appointment_slots s on s.id = a.slot_id
+       left join appointments r on r.rescheduled_from = a.id and r.status = 'booked'
+      where a.id = $1 and a.customer_id = $2 and a.patient_id = $3
+        and a.status = 'cancelled' and a.cancelled_call_id = $4`,
+    [id, ctx.customerId, ctx.patientId, ctx.callId],
+  );
+  return rows[0] ?? null;
 }
 
 async function ownAppointment(ctx: ToolContext, id: string) {
@@ -296,17 +345,38 @@ export const HANDLERS: Record<ToolName, Handler> = {
     ctx,
     req: T.RescheduleAppointmentRequest,
   ): Promise<T.RescheduleAppointmentResponse> {
+    const done = await cancelledInThisCall(ctx, req.appointment_id);
+    if (done?.replaced_by && done.replacement_slot === req.new_slot_id) {
+      // Already moved there in this call (a retry under a new key): report the same move.
+      const { rows } = await ctx.db.query<SlotRow>(
+        `select s.id as slot_id, s.starts_at, s.ends_at, p.full_name as provider_name,
+                s.visit_type
+           from appointment_slots s join providers p on p.id = s.provider_id where s.id = $1`,
+        [req.new_slot_id],
+      );
+      ctx.audit.appointmentId = done.replaced_by;
+      ctx.audit.replayed = true;
+      return {
+        appointment: appointmentOut(
+          done.replaced_by,
+          rows[0]!,
+          ctx.deployment.business_hours.timezone,
+        ),
+        cancelled_appointment_id: req.appointment_id,
+      };
+    }
     const old = await ownAppointment(ctx, req.appointment_id);
     const slot = await bookableSlot(ctx, req.new_slot_id);
     if (slot.slot_id === old.slot_id) {
       throw new ToolFailure("invalid_request", "That's the time the appointment already has.");
     }
     await ctx.db.query(
-      `update appointments set status = 'cancelled', cancelled_at = $2, updated_at = $2
+      `update appointments set status = 'cancelled', cancelled_at = $2, updated_at = $2,
+              cancelled_call_id = $3
         where id = $1`,
-      [old.id, ctx.now],
+      [old.id, ctx.now, ctx.callId],
     );
-    const id = await insertBooking(ctx, slot, old.reason);
+    const id = await insertBooking(ctx, slot, old.reason, old.id);
     ctx.audit.appointmentId = id;
     return {
       appointment: appointmentOut(id, slot, ctx.deployment.business_hours.timezone),
@@ -318,11 +388,22 @@ export const HANDLERS: Record<ToolName, Handler> = {
     ctx,
     req: T.CancelAppointmentRequest,
   ): Promise<T.CancelAppointmentResponse> {
+    const done = await cancelledInThisCall(ctx, req.appointment_id);
+    if (done && !done.replaced_by) {
+      // Already cancelled in this call (a retry under a new key): same answer, nothing changes.
+      ctx.audit.appointmentId = req.appointment_id;
+      ctx.audit.replayed = true;
+      return {
+        cancelled_appointment_id: req.appointment_id,
+        starts_at: isoInZone(done.starts_at, ctx.deployment.business_hours.timezone),
+      };
+    }
     const appt = await ownAppointment(ctx, req.appointment_id);
     await ctx.db.query(
-      `update appointments set status = 'cancelled', cancelled_at = $2, updated_at = $2
+      `update appointments set status = 'cancelled', cancelled_at = $2, updated_at = $2,
+              cancelled_call_id = $3
         where id = $1`,
-      [appt.id, ctx.now],
+      [appt.id, ctx.now, ctx.callId],
     );
     ctx.audit.appointmentId = appt.id;
     return {

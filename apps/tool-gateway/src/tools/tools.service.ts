@@ -126,6 +126,7 @@ export class ToolsService {
           status: 200,
           patientId: ctx.audit.patientId,
           appointmentId: ctx.audit.appointmentId,
+          replayed: ctx.audit.replayed,
         },
         client,
       );
