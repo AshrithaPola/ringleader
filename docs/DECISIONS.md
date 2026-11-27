@@ -692,3 +692,59 @@ tools. In CI and docker compose, one gateway serves both.
 
 **Not done:** porting the clinic to YAML (above); per-deployment voice runtimes are still one
 process per deployment (`DEPLOYMENT=...`), which is fine: the runtime is stateless per call.
+
+## D27. Observability: one OpenTelemetry trace per call, Tempo for traces, Loki for logs
+
+Code: `voice_runtime/tracing.py`, `observability.py`, `apps/tool-gateway/src/{tracing,logging}.ts`;
+infra: Tempo and Loki in docker compose, Grafana dashboard "Ring Leader: calls, traces and tools".
+
+- **One trace per call, across both services.**
+
+  ```
+  call                                  voice runtime, session.run_call
+   ├─ conversation → turn → llm, tts    Pipecat's own spans (PipelineWorker enable_tracing)
+   ├─ stt                               ours, per caller turn: Flux StartOfTurn → EndOfTurn
+   ├─ flow.node <name>                  ours, while each graph node is current
+   ├─ tool <name>  ──traceparent──►  tool <name>   gateway, one server span per tool call
+   └─ transfer.warm / transfer.cold
+  ```
+  - Pipecat starts its conversation span in the current context, so running the worker inside
+    our `call` span is all it takes to nest Pipecat's spans. Flux STT isn't decorated by
+    Pipecat, so the runtime adds an `stt` span from Flux's turn events.
+  - Node spans: this Flows version has no node-entered event, so `ObservedFlowManager`
+    overrides the private `_set_node` (the one path every transition takes; pinned Pipecat).
+  - The gateway continues the trace from the W3C `traceparent` header the Python client sends,
+    with a span created in the controller (no auto-instrumentation: ESM instrumentation hooks
+    are fragile, and one span per tool call with outcome attributes is what we need).
+  - **No PHI in spans:** attributes are ids, names and outcomes (`tool.outcome`, `stt.trigger`,
+    `flow.node`), never arguments, transcripts or prompts. Tests assert it.
+- **Logs carry trace_id.** Every JSON log line (runtime and gateway) includes the active trace
+  id; Loki's derived field turns it into a link to Tempo, and Tempo links back to the lines of a
+  trace. Both services push to Loki over HTTP when `LOKI_URL` is set (a background thread in
+  Python, a 1 s batch in Node); a slow or down Loki drops lines and never blocks a call. Stdout
+  keeps everything.
+- **Metrics added:** `ringleader_tool_calls_total{deployment,tool,outcome}` and
+  `ringleader_transfers_total{deployment,kind,outcome}` (warm started/connected/fallback/
+  caller_gone/failed, cold started). The dashboard shows the per-call trace table (TraceQL
+  `{name="call"}`), latency by stage, tool error rate, tool outcomes, transfers and logs. A test
+  checks every metric a dashboard queries is one the runtime exports.
+- **Off unless configured:** `OTEL_EXPORTER_OTLP_ENDPOINT` (Tempo: `http://localhost:4318`) and
+  `LOKI_URL`; without them the OpenTelemetry API is a no-op. `make up` runs Tempo and Loki and
+  the gateway in compose is wired to them.
+- **Versions:** Python OpenTelemetry 1.45.2 (`pipecat-ai[tracing]`); JS `@opentelemetry/api`
+  1.10.0 with the 3.1.1 SDK family (`sdk-trace`, which replaced the deprecated `sdk-trace-node`)
+  and `exporter-trace-otlp-http` 0.301.2; Loki 3.7.11; **Tempo 2.10.3, not 3.1.1**: Tempo 3
+  is the latest, but its configuration changed and I couldn't check it against docs offline.
+  Upgrade deliberately.
+- **Verified locally (no paid service):** a span sent from the runtime through the real
+  gateway produced one trace in Tempo with spans from both services; both services' logs
+  reached Loki; Grafana loaded the dashboard and both datasources reported healthy.
+- **Tests (in-memory exporters):** a whole scripted call through `run_call` is one trace with
+  Pipecat's conversation span under `call`, node spans in order, tool spans with outcomes; every
+  gateway request carried a `traceparent` pointing at its tool span; the real Anthropic service
+  emits Pipecat LLM spans under the call; `stt` spans per turn; log lines carry the trace id;
+  the gateway continues a caller's trace and starts a new one without it.
+- **Not done:** TTS spans with the real Deepgram service are Pipecat's (its `@traced_tts`) but
+  untested here (needs a websocket); metrics from the gateway itself (it has none yet);
+  sampling (everything is traced; fine at this volume); Loki retention and Tempo retention
+  beyond the 72 h local default.

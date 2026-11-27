@@ -147,3 +147,18 @@ Added in PR #4, tested with a scripted fake LLM, the real gateway (contract test
       hotline, not 911.
 - [ ] The YAML graph's node transitions feel natural; note any node whose `task` needs tuning.
 - [ ] Transcripts redact employee IDs (`[EMPLOYEE_ID]`).
+
+## Observability (D27)
+
+Added in PR #5. The plumbing was checked locally (a span through the real gateway landed in
+Tempo as one trace; logs reached Loki; Grafana loaded everything), but not with a real call.
+
+- [ ] A browser call (`make talk`) shows up in the dashboard's calls table; its trace has the
+      call, Pipecat's conversation/turn/llm/tts spans, `stt` spans, every graph node and every
+      tool call, with the gateway's tool spans in the same trace.
+- [ ] TTS spans appear for the real Deepgram service (Pipecat's `@traced_tts`; untested here).
+- [ ] A phone call's trace includes the warm transfer span; the transfers panel counts it.
+- [ ] From a log line in Grafana, the trace link opens the right trace; from a span, "logs for
+      this span" finds the lines.
+- [ ] No transcript text, names or DOBs in any span attribute or Loki line at `LOG_LEVEL=INFO`.
+- [ ] Overhead: turn latency with tracing on vs off is within noise.
