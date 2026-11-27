@@ -6,64 +6,155 @@
   "type": "object",
   "additionalProperties": false,
   "properties": {
-    "verify_caller": { "$ref": "#/$defs/VerifyCallerRequest" },
-    "verify_caller_response": { "$ref": "#/$defs/VerifyCallerResponse" },
-    "find_patient_appointments": { "$ref": "#/$defs/FindPatientAppointmentsRequest" },
-    "find_patient_appointments_response": { "$ref": "#/$defs/FindPatientAppointmentsResponse" },
-    "search_open_slots": { "$ref": "#/$defs/SearchOpenSlotsRequest" },
-    "search_open_slots_response": { "$ref": "#/$defs/SearchOpenSlotsResponse" },
-    "book_appointment": { "$ref": "#/$defs/BookAppointmentRequest" },
-    "book_appointment_response": { "$ref": "#/$defs/BookAppointmentResponse" },
-    "reschedule_appointment": { "$ref": "#/$defs/RescheduleAppointmentRequest" },
-    "reschedule_appointment_response": { "$ref": "#/$defs/RescheduleAppointmentResponse" },
-    "cancel_appointment": { "$ref": "#/$defs/CancelAppointmentRequest" },
-    "cancel_appointment_response": { "$ref": "#/$defs/CancelAppointmentResponse" },
-    "escalate_to_human": { "$ref": "#/$defs/EscalateToHumanRequest" },
-    "escalate_to_human_response": { "$ref": "#/$defs/EscalateToHumanResponse" },
-    "error": { "$ref": "#/$defs/ToolError" }
+    "verify_caller": {
+      "$ref": "#/$defs/VerifyCallerRequest"
+    },
+    "verify_caller_response": {
+      "$ref": "#/$defs/VerifyCallerResponse"
+    },
+    "find_patient_appointments": {
+      "$ref": "#/$defs/FindPatientAppointmentsRequest"
+    },
+    "find_patient_appointments_response": {
+      "$ref": "#/$defs/FindPatientAppointmentsResponse"
+    },
+    "search_open_slots": {
+      "$ref": "#/$defs/SearchOpenSlotsRequest"
+    },
+    "search_open_slots_response": {
+      "$ref": "#/$defs/SearchOpenSlotsResponse"
+    },
+    "book_appointment": {
+      "$ref": "#/$defs/BookAppointmentRequest"
+    },
+    "book_appointment_response": {
+      "$ref": "#/$defs/BookAppointmentResponse"
+    },
+    "reschedule_appointment": {
+      "$ref": "#/$defs/RescheduleAppointmentRequest"
+    },
+    "reschedule_appointment_response": {
+      "$ref": "#/$defs/RescheduleAppointmentResponse"
+    },
+    "cancel_appointment": {
+      "$ref": "#/$defs/CancelAppointmentRequest"
+    },
+    "cancel_appointment_response": {
+      "$ref": "#/$defs/CancelAppointmentResponse"
+    },
+    "escalate_to_human": {
+      "$ref": "#/$defs/EscalateToHumanRequest"
+    },
+    "escalate_to_human_response": {
+      "$ref": "#/$defs/EscalateToHumanResponse"
+    },
+    "error": {
+      "$ref": "#/$defs/ToolError"
+    },
+    "verify_employee": {
+      "$ref": "#/$defs/VerifyEmployeeRequest"
+    },
+    "verify_employee_response": {
+      "$ref": "#/$defs/VerifyEmployeeResponse"
+    },
+    "create_ticket": {
+      "$ref": "#/$defs/CreateTicketRequest"
+    },
+    "create_ticket_response": {
+      "$ref": "#/$defs/CreateTicketResponse"
+    },
+    "get_ticket_status": {
+      "$ref": "#/$defs/GetTicketStatusRequest"
+    },
+    "get_ticket_status_response": {
+      "$ref": "#/$defs/GetTicketStatusResponse"
+    },
+    "request_password_reset": {
+      "$ref": "#/$defs/RequestPasswordResetRequest"
+    },
+    "request_password_reset_response": {
+      "$ref": "#/$defs/RequestPasswordResetResponse"
+    }
   },
   "x-tools": {
     "verify_caller": {
       "request": "VerifyCallerRequest",
       "response": "VerifyCallerResponse",
       "requires_verified_caller": false,
-      "changes_bookings": false
+      "changes_records": false,
+      "subject": "patient",
+      "verifies": "patient"
     },
     "find_patient_appointments": {
       "request": "FindPatientAppointmentsRequest",
       "response": "FindPatientAppointmentsResponse",
       "requires_verified_caller": true,
-      "changes_bookings": false
+      "changes_records": false,
+      "subject": "patient"
     },
     "search_open_slots": {
       "request": "SearchOpenSlotsRequest",
       "response": "SearchOpenSlotsResponse",
       "requires_verified_caller": false,
-      "changes_bookings": false
+      "changes_records": false,
+      "subject": null
     },
     "book_appointment": {
       "request": "BookAppointmentRequest",
       "response": "BookAppointmentResponse",
       "requires_verified_caller": true,
-      "changes_bookings": true
+      "changes_records": true,
+      "subject": "patient"
     },
     "reschedule_appointment": {
       "request": "RescheduleAppointmentRequest",
       "response": "RescheduleAppointmentResponse",
       "requires_verified_caller": true,
-      "changes_bookings": true
+      "changes_records": true,
+      "subject": "patient"
     },
     "cancel_appointment": {
       "request": "CancelAppointmentRequest",
       "response": "CancelAppointmentResponse",
       "requires_verified_caller": true,
-      "changes_bookings": true
+      "changes_records": true,
+      "subject": "patient"
     },
     "escalate_to_human": {
       "request": "EscalateToHumanRequest",
       "response": "EscalateToHumanResponse",
       "requires_verified_caller": false,
-      "changes_bookings": false
+      "changes_records": false,
+      "subject": null
+    },
+    "verify_employee": {
+      "request": "VerifyEmployeeRequest",
+      "response": "VerifyEmployeeResponse",
+      "requires_verified_caller": false,
+      "changes_records": false,
+      "subject": "employee",
+      "verifies": "employee"
+    },
+    "create_ticket": {
+      "request": "CreateTicketRequest",
+      "response": "CreateTicketResponse",
+      "requires_verified_caller": true,
+      "changes_records": true,
+      "subject": "employee"
+    },
+    "get_ticket_status": {
+      "request": "GetTicketStatusRequest",
+      "response": "GetTicketStatusResponse",
+      "requires_verified_caller": true,
+      "changes_records": false,
+      "subject": "employee"
+    },
+    "request_password_reset": {
+      "request": "RequestPasswordResetRequest",
+      "response": "RequestPasswordResetResponse",
+      "requires_verified_caller": true,
+      "changes_records": true,
+      "subject": "employee"
     }
   },
   "$defs": {
@@ -81,36 +172,81 @@
       "pattern": "^[A-Za-z0-9:_.-]{8,200}$",
       "description": "Unique per intended change. A retry with the same key returns the first result and never changes anything twice."
     },
-    "VisitType": { "enum": ["in_person", "telehealth"] },
+    "VisitType": {
+      "enum": [
+        "in_person",
+        "telehealth"
+      ]
+    },
     "Slot": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["slot_id", "starts_at", "ends_at", "provider_name", "visit_type"],
+      "required": [
+        "slot_id",
+        "starts_at",
+        "ends_at",
+        "provider_name",
+        "visit_type"
+      ],
       "properties": {
-        "slot_id": { "$ref": "#/$defs/Uuid" },
-        "starts_at": { "type": "string", "format": "date-time", "description": "ISO 8601 with the clinic's UTC offset." },
-        "ends_at": { "type": "string", "format": "date-time" },
-        "provider_name": { "type": "string" },
-        "visit_type": { "$ref": "#/$defs/VisitType" }
+        "slot_id": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "starts_at": {
+          "type": "string",
+          "format": "date-time",
+          "description": "ISO 8601 with the clinic's UTC offset."
+        },
+        "ends_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "provider_name": {
+          "type": "string"
+        },
+        "visit_type": {
+          "$ref": "#/$defs/VisitType"
+        }
       }
     },
     "Appointment": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["appointment_id", "starts_at", "ends_at", "provider_name", "visit_type"],
+      "required": [
+        "appointment_id",
+        "starts_at",
+        "ends_at",
+        "provider_name",
+        "visit_type"
+      ],
       "properties": {
-        "appointment_id": { "$ref": "#/$defs/Uuid" },
-        "starts_at": { "type": "string", "format": "date-time" },
-        "ends_at": { "type": "string", "format": "date-time" },
-        "provider_name": { "type": "string" },
-        "visit_type": { "$ref": "#/$defs/VisitType" }
+        "appointment_id": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "starts_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "ends_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "provider_name": {
+          "type": "string"
+        },
+        "visit_type": {
+          "$ref": "#/$defs/VisitType"
+        }
       }
     },
     "VerifyCallerRequest": {
       "description": "Check the caller's identity against the clinic's records. Ask for their full name and date of birth first; convert the date to YYYY-MM-DD. Call this before anything that touches their appointments.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["full_name", "date_of_birth"],
+      "required": [
+        "full_name",
+        "date_of_birth"
+      ],
       "properties": {
         "full_name": {
           "type": "string",
@@ -119,15 +255,23 @@
           "description": "First and last name, as the caller spelled it.",
           "x-phi": "[NAME]"
         },
-        "date_of_birth": { "$ref": "#/$defs/IsoDate", "x-phi": "[DOB]" }
+        "date_of_birth": {
+          "$ref": "#/$defs/IsoDate",
+          "x-phi": "[DOB]"
+        }
       }
     },
     "VerifyCallerResponse": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["verified", "attempts_remaining"],
+      "required": [
+        "verified",
+        "attempts_remaining"
+      ],
       "properties": {
-        "verified": { "type": "boolean" },
+        "verified": {
+          "type": "boolean"
+        },
         "attempts_remaining": {
           "type": "integer",
           "minimum": 0,
@@ -144,106 +288,219 @@
     "FindPatientAppointmentsResponse": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["appointments"],
+      "required": [
+        "appointments"
+      ],
       "properties": {
-        "appointments": { "type": "array", "items": { "$ref": "#/$defs/Appointment" } }
+        "appointments": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Appointment"
+          }
+        }
       }
     },
     "SearchOpenSlotsRequest": {
       "description": "Find open appointment times within business hours. Offer the caller two or three of them.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["date_from"],
+      "required": [
+        "date_from"
+      ],
       "properties": {
-        "date_from": { "$ref": "#/$defs/IsoDate" },
-        "date_to": { "$ref": "#/$defs/IsoDate", "description": "Inclusive; at most 31 days after date_from. Defaults to date_from + 7." },
-        "provider_name": { "type": "string", "minLength": 2, "maxLength": 80, "description": "Doctor's name or part of it, e.g. Okafor." },
-        "visit_type": { "$ref": "#/$defs/VisitType" },
-        "part_of_day": { "enum": ["morning", "afternoon", "evening"], "description": "morning before 12:00, afternoon 12:00-17:00, evening after 17:00 (clinic time)." },
-        "limit": { "type": "integer", "minimum": 1, "maximum": 10, "default": 5 }
+        "date_from": {
+          "$ref": "#/$defs/IsoDate"
+        },
+        "date_to": {
+          "$ref": "#/$defs/IsoDate",
+          "description": "Inclusive; at most 31 days after date_from. Defaults to date_from + 7."
+        },
+        "provider_name": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80,
+          "description": "Doctor's name or part of it, e.g. Okafor."
+        },
+        "visit_type": {
+          "$ref": "#/$defs/VisitType"
+        },
+        "part_of_day": {
+          "enum": [
+            "morning",
+            "afternoon",
+            "evening"
+          ],
+          "description": "morning before 12:00, afternoon 12:00-17:00, evening after 17:00 (clinic time)."
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10,
+          "default": 5
+        }
       }
     },
     "SearchOpenSlotsResponse": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["slots"],
+      "required": [
+        "slots"
+      ],
       "properties": {
-        "slots": { "type": "array", "items": { "$ref": "#/$defs/Slot" } }
+        "slots": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Slot"
+          }
+        }
       }
     },
     "BookAppointmentRequest": {
       "description": "Book an open slot for the verified caller, after reading the details back and getting a yes.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["slot_id", "idempotency_key"],
+      "required": [
+        "slot_id",
+        "idempotency_key"
+      ],
       "properties": {
-        "slot_id": { "$ref": "#/$defs/Uuid" },
-        "reason": { "type": "string", "maxLength": 200, "description": "Visit reason in the caller's words, if they gave one.", "x-phi": "[TEXT]" },
-        "idempotency_key": { "$ref": "#/$defs/IdempotencyKey" }
+        "slot_id": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "Visit reason in the caller's words, if they gave one.",
+          "x-phi": "[TEXT]"
+        },
+        "idempotency_key": {
+          "$ref": "#/$defs/IdempotencyKey"
+        }
       }
     },
     "BookAppointmentResponse": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["appointment"],
-      "properties": { "appointment": { "$ref": "#/$defs/Appointment" } }
+      "required": [
+        "appointment"
+      ],
+      "properties": {
+        "appointment": {
+          "$ref": "#/$defs/Appointment"
+        }
+      }
     },
     "RescheduleAppointmentRequest": {
       "description": "Move one of the verified caller's appointments to another open slot, after a read-back and a yes.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["appointment_id", "new_slot_id", "idempotency_key"],
+      "required": [
+        "appointment_id",
+        "new_slot_id",
+        "idempotency_key"
+      ],
       "properties": {
-        "appointment_id": { "$ref": "#/$defs/Uuid" },
-        "new_slot_id": { "$ref": "#/$defs/Uuid" },
-        "idempotency_key": { "$ref": "#/$defs/IdempotencyKey" }
+        "appointment_id": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "new_slot_id": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "idempotency_key": {
+          "$ref": "#/$defs/IdempotencyKey"
+        }
       }
     },
     "RescheduleAppointmentResponse": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["appointment", "cancelled_appointment_id"],
+      "required": [
+        "appointment",
+        "cancelled_appointment_id"
+      ],
       "properties": {
-        "appointment": { "$ref": "#/$defs/Appointment" },
-        "cancelled_appointment_id": { "$ref": "#/$defs/Uuid" }
+        "appointment": {
+          "$ref": "#/$defs/Appointment"
+        },
+        "cancelled_appointment_id": {
+          "$ref": "#/$defs/Uuid"
+        }
       }
     },
     "CancelAppointmentRequest": {
       "description": "Cancel one of the verified caller's upcoming appointments, after they confirm which one.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["appointment_id", "idempotency_key"],
+      "required": [
+        "appointment_id",
+        "idempotency_key"
+      ],
       "properties": {
-        "appointment_id": { "$ref": "#/$defs/Uuid" },
-        "idempotency_key": { "$ref": "#/$defs/IdempotencyKey" }
+        "appointment_id": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "idempotency_key": {
+          "$ref": "#/$defs/IdempotencyKey"
+        }
       }
     },
     "CancelAppointmentResponse": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["cancelled_appointment_id", "starts_at"],
+      "required": [
+        "cancelled_appointment_id",
+        "starts_at"
+      ],
       "properties": {
-        "cancelled_appointment_id": { "$ref": "#/$defs/Uuid" },
-        "starts_at": { "type": "string", "format": "date-time" }
+        "cancelled_appointment_id": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "starts_at": {
+          "type": "string",
+          "format": "date-time"
+        }
       }
     },
     "EscalateToHumanRequest": {
       "description": "Hand the call to the front desk: the caller asked for a person, verification failed, it's an emergency, or you can't help.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["reason"],
+      "required": [
+        "reason"
+      ],
       "properties": {
-        "reason": { "enum": ["caller_requested", "verification_failed", "emergency", "cannot_help", "other"] },
-        "summary": { "type": "string", "maxLength": 300, "description": "One sentence for the staff member about what the caller needs. No names, dates of birth or phone numbers.", "x-phi": "[TEXT]" }
+        "reason": {
+          "enum": [
+            "caller_requested",
+            "verification_failed",
+            "emergency",
+            "cannot_help",
+            "other"
+          ]
+        },
+        "summary": {
+          "type": "string",
+          "maxLength": 300,
+          "description": "One sentence for the staff member about what the caller needs. No names, dates of birth or phone numbers.",
+          "x-phi": "[TEXT]"
+        }
       }
     },
     "EscalateToHumanResponse": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["handoff_number", "handoff_message"],
+      "required": [
+        "handoff_number",
+        "handoff_message"
+      ],
       "properties": {
-        "handoff_number": { "type": "string", "pattern": "^\\+[1-9][0-9]{6,14}$" },
-        "handoff_message": { "type": "string" }
+        "handoff_number": {
+          "type": "string",
+          "pattern": "^\\+[1-9][0-9]{6,14}$"
+        },
+        "handoff_message": {
+          "type": "string"
+        }
       }
     },
     "ErrorCode": {
@@ -251,6 +508,7 @@
         "invalid_request",
         "unauthorized",
         "tool_not_enabled",
+        "wrong_deployment",
         "verification_required",
         "verification_locked",
         "not_found",
@@ -265,11 +523,236 @@
       "description": "Body of every non-2xx response.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["error", "message"],
+      "required": [
+        "error",
+        "message"
+      ],
       "properties": {
-        "error": { "$ref": "#/$defs/ErrorCode" },
-        "message": { "type": "string", "description": "Safe to paraphrase to the caller; never contains PHI." },
-        "alternatives": { "type": "array", "items": { "$ref": "#/$defs/Slot" }, "description": "Other open slots, with slot_unavailable." }
+        "error": {
+          "$ref": "#/$defs/ErrorCode"
+        },
+        "message": {
+          "type": "string",
+          "description": "Safe to paraphrase to the caller; never contains PHI."
+        },
+        "alternatives": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Slot"
+          },
+          "description": "Other open slots, with slot_unavailable."
+        }
+      }
+    },
+    "TicketCategory": {
+      "enum": [
+        "vpn",
+        "password",
+        "wifi",
+        "email",
+        "hardware",
+        "software",
+        "access",
+        "other"
+      ]
+    },
+    "Ticket": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ticket_number",
+        "category",
+        "priority",
+        "status",
+        "created_at"
+      ],
+      "properties": {
+        "ticket_number": {
+          "type": "string",
+          "pattern": "^[A-Z]{2,5}-[0-9]{4,8}$",
+          "description": "Human-readable, e.g. INC-004211. Fine to read aloud."
+        },
+        "category": {
+          "$ref": "#/$defs/TicketCategory"
+        },
+        "priority": {
+          "enum": [
+            "low",
+            "normal",
+            "high"
+          ]
+        },
+        "status": {
+          "enum": [
+            "open",
+            "in_progress",
+            "waiting_on_user",
+            "resolved",
+            "closed"
+          ]
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    },
+    "VerifyEmployeeRequest": {
+      "description": "Check the caller is an employee. Ask for their employee ID and the last four digits of the phone number on file, read them back, then call this.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "employee_id",
+        "phone_last4"
+      ],
+      "properties": {
+        "employee_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z]?[0-9]{4,8}$",
+          "description": "As printed on their badge, e.g. E10234.",
+          "x-phi": "[EMPLOYEE_ID]"
+        },
+        "phone_last4": {
+          "type": "string",
+          "pattern": "^[0-9]{4}$",
+          "x-phi": "[PHONE]"
+        }
+      }
+    },
+    "VerifyEmployeeResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "verified",
+        "attempts_remaining"
+      ],
+      "properties": {
+        "verified": {
+          "type": "boolean"
+        },
+        "attempts_remaining": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "0 means verification is locked for this call; offer a transfer."
+        }
+      }
+    },
+    "CreateTicketRequest": {
+      "description": "Open a support ticket for the verified employee, after reading the problem back and getting a yes.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "category",
+        "summary",
+        "idempotency_key"
+      ],
+      "properties": {
+        "category": {
+          "$ref": "#/$defs/TicketCategory"
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 500,
+          "description": "The problem in the caller's words: what, since when, what they tried.",
+          "x-phi": "[TEXT]"
+        },
+        "priority": {
+          "enum": [
+            "low",
+            "normal",
+            "high"
+          ],
+          "default": "normal",
+          "description": "high only if they can't work at all."
+        },
+        "idempotency_key": {
+          "$ref": "#/$defs/IdempotencyKey"
+        }
+      }
+    },
+    "CreateTicketResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ticket"
+      ],
+      "properties": {
+        "ticket": {
+          "$ref": "#/$defs/Ticket"
+        }
+      }
+    },
+    "GetTicketStatusRequest": {
+      "description": "Look up the verified employee's tickets: one by number, or their open ones.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "ticket_number": {
+          "type": "string",
+          "pattern": "^[A-Za-z]{2,5}-?[0-9]{4,8}$",
+          "description": "If they gave one, e.g. INC-004211."
+        }
+      }
+    },
+    "GetTicketStatusResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "tickets"
+      ],
+      "properties": {
+        "tickets": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Ticket"
+          }
+        }
+      }
+    },
+    "RequestPasswordResetRequest": {
+      "description": "Request a password reset for the verified employee. The reset link goes to their phone on file; never read or set a password on the call.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "system",
+        "idempotency_key"
+      ],
+      "properties": {
+        "system": {
+          "enum": [
+            "sso",
+            "email",
+            "vpn",
+            "laptop"
+          ]
+        },
+        "idempotency_key": {
+          "$ref": "#/$defs/IdempotencyKey"
+        }
+      }
+    },
+    "RequestPasswordResetResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "request_id",
+        "status",
+        "delivery"
+      ],
+      "properties": {
+        "request_id": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "status": {
+          "enum": [
+            "pending"
+          ]
+        },
+        "delivery": {
+          "type": "string",
+          "description": "Where the link goes, safe to say, e.g. \"a text to your phone ending in the digits you gave\"."
+        }
       }
     }
   }

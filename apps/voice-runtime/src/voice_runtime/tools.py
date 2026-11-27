@@ -63,7 +63,7 @@ def idempotency_key(client: GatewayClient, tool: str) -> str:
 
 async def call_tool(client: GatewayClient, tool: str, args: dict[str, Any]) -> dict[str, Any]:
     """Run a gateway tool. Always returns: the response, or {"error", "message", ...}."""
-    if catalog()[tool]["changes_bookings"]:
+    if catalog()[tool]["changes_records"]:
         args = {**args, "idempotency_key": idempotency_key(client, tool)}
     result: dict[str, Any]
     try:

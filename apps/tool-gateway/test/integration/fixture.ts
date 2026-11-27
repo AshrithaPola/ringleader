@@ -11,7 +11,13 @@ import { Test } from "@nestjs/testing";
 import pg from "pg";
 import request from "supertest";
 import { AppModule } from "../../src/app.module.js";
-import { type GatewayConfig, loadDeployment, repoRoot } from "../../src/config.js";
+import {
+  type DeploymentContext,
+  deploymentContext,
+  type GatewayConfig,
+  loadDeployment,
+  repoRoot,
+} from "../../src/config.js";
 import type { ToolName } from "../../src/contract.js";
 import type { Deployment } from "../../src/generated/deployment.js";
 import { ToolErrorFilter } from "../../src/http-error.filter.js";
@@ -45,6 +51,7 @@ export interface Fixture {
 
 export async function setup(
   overrides: (d: Deployment) => Deployment = (d) => d,
+  others: DeploymentContext[] = [], // more deployments served by the same gateway
 ): Promise<Fixture> {
   const url = process.env.DATABASE_URL;
   if (!url) throw new Error("DATABASE_URL not set; run via `make gateway-test` after `make up`");
@@ -59,9 +66,7 @@ export async function setup(
     port: 0,
     host: "127.0.0.1",
     databaseUrl: url,
-    token: TOKEN,
-    deployment,
-    enabledTools: new Set(deployment.tools.enabled as ToolName[]),
+    deployments: [deploymentContext(deployment, TOKEN), ...others],
   };
   const db = new pg.Pool({ connectionString: url, max: 4 });
 
