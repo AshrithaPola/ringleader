@@ -46,9 +46,14 @@ create table tool_audit_log (
 create index tool_audit_log_call_idx on tool_audit_log (call_id, created_at);
 create index tool_audit_log_customer_idx on tool_audit_log (customer_id, created_at desc);
 
--- Append-only: an audit log that can be edited isn't one.
+-- Append-only: an audit log that can be edited isn't one. Rows are never updated; they can
+-- only be deleted by a retention purge that says so explicitly in its own transaction:
+--   begin; set local ringleader.audit_purge = 'on'; delete from tool_audit_log where ...; commit;
 create function tool_audit_log_append_only() returns trigger language plpgsql as $$
 begin
+    if tg_op = 'DELETE' and current_setting('ringleader.audit_purge', true) = 'on' then
+        return old;
+    end if;
     raise exception 'tool_audit_log is append-only';
 end;
 $$;
