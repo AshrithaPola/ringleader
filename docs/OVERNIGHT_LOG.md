@@ -102,8 +102,8 @@ review, next steps that need API keys).
 - Fixed on the way: the rule pass turned "call me back" into "call me [NAME]".
 - Open question: switch to en_core_web_lg for better name recall? (Bigger download, slower CI.)
 
-### Item 5: Phase 3 eval harness (plumbing)
-- Branch `evals-harness`, PR #7.
+### Item 5: Phase 3 eval harness (plumbing): merged
+- Branch `evals-harness`, PR https://github.com/AshrithaPola/ringleader/pull/7 (merged; CI jobs `test` and `evals` green). Python 339.
 - apps/evals: 14 YAML scenarios (both customers), a runner driving the real pipeline and graph
   with a simulated caller and gateway, scorers (task success, verification before action,
   correct escalation, read-back, no PII in logs, latency fields), `make evals`, a CI job gating
