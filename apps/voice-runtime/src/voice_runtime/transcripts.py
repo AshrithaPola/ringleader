@@ -33,6 +33,7 @@ class Transcript:
     channel: Literal["webrtc", "phone"]
     started_at: datetime = field(default_factory=lambda: datetime.now(UTC))
     turns: list[Turn] = field(default_factory=list)
+    trace_id: str | None = None  # the call's trace (D27), for the dashboard's link (D30)
 
     def attach(self, aggregators: LLMContextAggregatorPair) -> None:
         async def caller(_agg: Any, _strategy: Any, msg: UserTurnStoppedMessage) -> None:
@@ -73,9 +74,9 @@ def save_transcript(dsn: str, t: Transcript, redactor: Redactor) -> None:
         )
     with psycopg.connect(dsn) as conn, conn.transaction():
         conn.execute(
-            "insert into calls (id, customer_id, channel, started_at, ended_at)"
-            " values (%s, %s, %s, %s, %s)",
-            (t.call_id, t.customer_id, t.channel, t.started_at, datetime.now(UTC)),
+            "insert into calls (id, customer_id, channel, started_at, ended_at, trace_id)"
+            " values (%s, %s, %s, %s, %s, %s)",
+            (t.call_id, t.customer_id, t.channel, t.started_at, datetime.now(UTC), t.trace_id),
         )
         with conn.cursor() as cur:
             cur.executemany(

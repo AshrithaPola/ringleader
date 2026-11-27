@@ -62,7 +62,7 @@ def test_save_transcript_round_trip() -> None:
         pytest.fail("DATABASE_URL not set; run via `make test` after `make up && make seed`")
     call_id = str(uuid.uuid4())
     now = datetime.now(UTC)
-    t = Transcript(call_id, "clinic-demo", "webrtc", started_at=now)
+    t = Transcript(call_id, "clinic-demo", "webrtc", started_at=now, trace_id="a" * 32)
     t.turns = [
         Turn("agent", "Thanks for calling.", now),
         Turn("caller", "My name is Jane Doe, born March 5th, 1990.", now),
@@ -81,8 +81,10 @@ def test_save_transcript_round_trip() -> None:
                 (1, "caller", "My name is [NAME], born [DOB].", False, True),
                 (2, "agent", "Thanks, [NAME], we're open", True, True),
             ]
-            channel = conn.execute("select channel from calls where id = %s", (call_id,)).fetchone()
-            assert channel == ("webrtc",)
+            row = conn.execute(
+                "select channel, trace_id from calls where id = %s", (call_id,)
+            ).fetchone()
+            assert row == ("webrtc", "a" * 32)
         finally:
             conn.execute("delete from calls where id = %s", (call_id,))  # cascades to turns
             conn.commit()

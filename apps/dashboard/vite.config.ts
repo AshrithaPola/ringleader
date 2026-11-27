@@ -1,0 +1,28 @@
+/**
+ * Dev server for the operator dashboard (D30). /api/* is proxied to the gateway's read-only
+ * admin API, and the proxy adds the admin token on the server side, so the token is never in
+ * the browser or the bundle.
+ *
+ *   ADMIN_TOKEN=... GATEWAY_URL=http://localhost:8100 npm run dev
+ */
+import react from "@vitejs/plugin-react";
+import { defineConfig } from "vitest/config";
+
+const gateway = process.env.GATEWAY_URL ?? "http://localhost:8100";
+const token = process.env.ADMIN_TOKEN ?? "";
+
+export default defineConfig({
+  plugins: [react()],
+  server: {
+    port: 5173,
+    host: "127.0.0.1",
+    proxy: {
+      "/api": {
+        target: gateway,
+        rewrite: (path) => path.replace(/^\/api/, ""),
+        headers: { Authorization: `Bearer ${token}` },
+      },
+    },
+  },
+  test: { environment: "jsdom" },
+});

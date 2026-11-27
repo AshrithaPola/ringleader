@@ -12,11 +12,14 @@ example.com, MRNs are prefixed DEMO-. Data is deterministic for a given run date
     uv run --env-file .env python scripts/seed/seed.py [deployments/<customer>/deployment.yaml ...]
 """
 
+import json
 import os
 import random
 import sys
+import uuid
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
+from typing import Any
 from zoneinfo import ZoneInfo
 
 import psycopg
@@ -230,6 +233,100 @@ def seed(conn: psycopg.Connection, d: Deployment, today: date) -> dict[str, int]
     return counts
 
 
+# Demo calls for the dashboard (D30): already redacted, as stored calls would be. Each is
+# (outcome kind, [(role, text)], [(tool, outcome, redacted request)]). Fixed ids, so a re-seed
+# replaces only these calls, never real test calls.
+DemoCall = tuple[str, list[tuple[str, str]], list[tuple[str, str, dict[str, Any]]]]
+DEMO_CALLS: dict[str, list[DemoCall]] = {
+    "healthcare": [
+        ("booked", [
+            ("agent", "Thanks for calling Maple Grove Family Clinic, this is Ava. How can I help today?"),
+            ("caller", "Hi, I'd like to book a check-up. My name is [NAME], born [DOB]."),
+            ("agent", "Thanks. I have Tuesday at 10 AM with Dr. Okafor. Is that right?"),
+            ("caller", "Yes, that's great."),
+            ("agent", "You're booked for Tuesday at 10 AM. Anything else?"),
+        ], [("verify_caller", "ok", {"full_name": "[NAME]", "date_of_birth": "[DOB]"}),
+            ("search_open_slots", "ok", {"date_from": "2030-03-05", "limit": 5}),
+            ("book_appointment", "ok", {"slot_id": "[INVALID]", "idempotency_key": "demo"})]),
+        ("warm", [
+            ("agent", "Thanks for calling Maple Grove Family Clinic, this is Ava."),
+            ("caller", "I've had [MEDICAL] since this morning."),
+            ("agent", "Please hold while I connect you with the front desk."),
+        ], [("escalate_to_human", "ok", {"reason": "emergency"})]),
+        ("info", [
+            ("agent", "Thanks for calling Maple Grove Family Clinic, this is Ava."),
+            ("caller", "Do you take Aetna?"),
+            ("agent", "Yes, we accept Aetna. Please bring your card to every visit."),
+        ], []),
+    ],
+    "it_helpdesk": [
+        ("ticket", [
+            ("agent", "Brightline Freight IT Service Desk, this is Max."),
+            ("caller", "My VPN keeps dropping. Employee ID [EMPLOYEE_ID], last four [PHONE]."),
+            ("agent", "VPN drops hourly since Monday, restart didn't help. Is that right?"),
+            ("caller", "Yes."),
+            ("agent", "Ticket I N C zero zero four two one one is open."),
+        ], [("verify_employee", "ok", {"employee_id": "[EMPLOYEE_ID]", "phone_last4": "[PHONE]"}),
+            ("create_ticket", "ok", {"category": "vpn", "summary": "[TEXT]", "idempotency_key": "demo"})]),
+        ("reset", [
+            ("agent", "Brightline Freight IT Service Desk, this is Max."),
+            ("caller", "I'm locked out of SSO. [EMPLOYEE_ID], [PHONE]."),
+            ("agent", "A reset link for SSO is on its way by text."),
+        ], [("verify_employee", "ok", {"employee_id": "[EMPLOYEE_ID]", "phone_last4": "[PHONE]"}),
+            ("request_password_reset", "ok", {"system": "sso", "idempotency_key": "demo"})]),
+    ],
+}  # fmt: skip
+
+
+def seed_demo_calls(conn: psycopg.Connection, d: Deployment, today: date) -> int:
+    cid = d.customer.id
+    calls = DEMO_CALLS.get(d.customer.vertical, [])
+    ids = [
+        str(uuid.uuid5(uuid.NAMESPACE_URL, f"ringleader-demo/{cid}/{i}")) for i in range(len(calls))
+    ]
+    with conn.transaction():
+        conn.execute("set local ringleader.audit_purge = 'on'")
+        conn.execute("delete from tool_audit_log where call_id = any(%s)", (ids,))
+        conn.execute("delete from call_sessions where call_id = any(%s)", (ids,))
+        conn.execute("delete from calls where id = any(%s)", (ids,))
+    for i, (call_id, (kind, turns, tools)) in enumerate(zip(ids, calls, strict=True)):
+        started = datetime.combine(
+            today, time(9 + i, 12), ZoneInfo(d.business_hours.timezone)
+        ) - timedelta(days=1)
+        conn.execute(
+            "insert into calls (id, customer_id, channel, started_at, ended_at) values (%s, %s, 'phone', %s, %s)",
+            (call_id, cid, started, started + timedelta(seconds=40 + 25 * len(turns))),
+        )
+        conn.execute(
+            "insert into call_sessions (call_id, customer_id) values (%s, %s)", (call_id, cid)
+        )
+        for seq, (role, text) in enumerate(turns):
+            conn.execute(
+                "insert into transcript_turns (customer_id, call_id, seq, role, text, redacted, spoken_at)"
+                " values (%s, %s, %s, %s, %s, true, %s)",
+                (cid, call_id, seq, role, text, started + timedelta(seconds=12 * seq)),
+            )
+            if i % 2 == 0:  # some calls have also been through the post-call pass (D28)
+                conn.execute(
+                    "insert into redacted_transcripts (call_id, seq, customer_id, role, text, redactor, spoken_at)"
+                    " values (%s, %s, %s, %s, %s, 'demo-seed', %s)",
+                    (call_id, seq, cid, role, text, started + timedelta(seconds=12 * seq)),
+                )
+        for tool, outcome, request in tools:
+            conn.execute(
+                "insert into tool_audit_log (customer_id, call_id, tool, request, outcome, status_code, duration_ms)"
+                " values (%s, %s, %s, %s, %s, 200, 40)",
+                (cid, call_id, tool, json.dumps(request), outcome),
+            )
+        if kind == "warm":
+            conn.execute(
+                "insert into warm_transfers (room, call_id, customer_id, caller_sid, staff_answered, accepted, settled)"
+                " values (%s, %s, %s, %s, true, true, true)",
+                (f"rl-demo-{i}", call_id, cid, f"CAdemo{i}"),
+            )
+    return len(calls)
+
+
 SEEDERS = {"healthcare": seed, "it_helpdesk": seed_helpdesk}
 
 
@@ -247,6 +344,7 @@ def main() -> None:
                 continue
             today = datetime.now(ZoneInfo(d.business_hours.timezone)).date()
             counts = seeder(conn, d, today)
+            counts["demo calls"] = seed_demo_calls(conn, d, today)
             print(f"seeded {d.customer.id}: " + ", ".join(f"{v} {k}" for k, v in counts.items()))
 
 

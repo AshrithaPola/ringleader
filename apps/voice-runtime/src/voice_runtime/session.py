@@ -17,7 +17,7 @@ from voice_runtime.gateway import GatewayClient, GatewaySettings
 from voice_runtime.observability import ACTIVE_CALLS, CALLS, ERRORS
 from voice_runtime.pipeline import ServicesFactory, build_services, build_worker
 from voice_runtime.redaction import redactor_for
-from voice_runtime.tracing import tracer
+from voice_runtime.tracing import current_ids, tracer
 from voice_runtime.transcripts import Transcript, Turn, save_transcript
 
 RENDER_TIMEOUT_S = 15  # off the call path, so generous; a render takes ~2 s
@@ -82,6 +82,7 @@ async def run_call(
         tracer().start_as_current_span("call", attributes=span_attributes),
         logger.contextualize(call_id=call_id, deployment=deployment.customer.id),
     ):
+        transcript.trace_id = current_ids().get("trace_id")
         # Built inside the call span, so its node spans are children of it.
         flow = (
             flow_for(
