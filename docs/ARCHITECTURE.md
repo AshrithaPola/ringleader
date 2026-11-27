@@ -80,6 +80,7 @@ and how each hop is protected. (Designed with HIPAA in mind; not a compliance cl
 | Tool gateway audit log | Who did what to which record | Record IDs, not values: names, DOBs and free text become placeholders before insert; append-only trigger (D23) |
 | Gateway call sessions | Which patient a call verified as | A patient id per call id; no names or dates |
 | Transcripts table (Phase 1) | Redacted conversation | Rule-based redaction before insert (D18); names said without a cue can slip through, so treat the table as PHI |
+| `redacted_transcripts` (Phase 4) | Much less | Transcripts after both passes (rules at insert, Presidio post-call, D28); the only source the Snowflake export will read |
 | Snowflake (Phase 4) | **None** | Only redacted transcripts (per `pii_redaction`) and outcome labels |
 | Metrics / Grafana | **None** | Labels are `customer_id`, provider, outcome; never caller data |
 

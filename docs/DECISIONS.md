@@ -397,6 +397,8 @@ caller goes on hold, and the briefing is spoken by Twilio's text-to-speech. See 
 
 ## D21. Planned (Phase 4): second redaction pass with Microsoft Presidio, post-call
 
+**Status:** the pass itself is built (D28); the Snowflake export that reads its output is not.
+
 - **Decision:** Before any transcript leaves Postgres for Snowflake, a batch job in the post-call
   plane runs Microsoft Presidio (spaCy NER plus custom recognizers) over text that D18's rules
   already redacted.
@@ -757,3 +759,44 @@ infra: Tempo and Loki in docker compose, Grafana dashboard "Ring Leader: calls, 
   untested here (needs a websocket); metrics from the gateway itself (it has none yet);
   sampling (everything is traced; fine at this volume); Loki retention and Tempo retention
   beyond the 72 h local default.
+
+## D28. Post-call Presidio pass: built, with its limits
+
+`apps/postcall` (its own workspace package: Presidio and spaCy stay out of the voice runtime);
+output table `redacted_transcripts` (migration 6); `make postcall` runs the batch job.
+
+- **What it does.** For each finished call whose turns went through the rule pass (D18) and
+  aren't in `redacted_transcripts` yet, run Microsoft Presidio 2.2.366 with spaCy's
+  `en_core_web_sm` 3.8.0 over each turn's (already rule-redacted) text and write the call in one
+  transaction. Same typed placeholders as the rule pass, plus `[MEDICAL]`. `found` records what
+  this pass added per turn; `redactor` records the versions, so a better pass can be re-run.
+  A call the pass fails on stays out (logged by id only) and is retried next run.
+- **Recognizers:** spaCy NER for `PERSON`; Presidio's built-ins for phone, email, SSN and card;
+  custom ones for bare-digit dates (`oh three oh five ninety`, `03051990`; only counted with
+  birth words nearby: born / birth / birthday / DOB), record ids (cued by MRN / medical record /
+  chart), member ids (cued by member / policy / insurance), employee ids (`E10234`), and a short
+  list of medications and symptoms. Which run follows the deployment's `pii_redaction.entities`.
+  Presidio's generic `DATE_TIME` is deliberately off: it would remove appointment times, which
+  D18 keeps.
+- **Kept:** the business's public names (persona, staff, FAQ words), compared without case
+  (Presidio's own allow list is case-sensitive, so "Dr. Okafor" slipped through it in testing).
+- **Shown in tests to catch what the rule pass misses:** uncued names ("Jordan Testwell here"),
+  bare-digit dates near birth words, medications and symptoms, uncued employee ids. And not
+  to remove appointment times, the business's name or staff, or anything already redacted.
+- **Found on the way:** the rule pass turned "call me back" into "call me [NAME]" (the "call me"
+  cue took "back" as a name). Fixed in `voice_runtime.redaction` with stopwords, and tested.
+- **Limits** (each pinned by a test where possible):
+  - The small model misses names it doesn't know, especially a single uncommon first name
+    ("Ashritha here"). `en_core_web_lg` or a transformer model would do better; the small model
+    was chosen so CI installs it quickly. Swap the model and re-run.
+  - The medical list is a starting list (about two dozen terms), not a vocabulary. A clinical
+    NER model (e.g. scispaCy) is the real fix.
+  - Bare-digit dates without birth words nearby are left alone (to keep phone numbers and
+    counts); the rule pass usually catches those as `[PHONE]` anyway.
+  - English only. Locations: spaCy's GPE/LOC are not used (too many false positives on the
+    business's own place names); addresses rely on the rule pass.
+  - It's a second line of defence, not a de-identification guarantee (D18's caveat stands).
+- **Model install:** pinned by URL in `apps/postcall/pyproject.toml` (spaCy models aren't on
+  PyPI); `uv sync` downloads it once from GitHub. No paid service involved.
+- **Not done:** the Snowflake export (Phase 4), scheduling the job (it's a batch command; cron or
+  a queue later), and back-filling the rule pass for rows stored before it existed.

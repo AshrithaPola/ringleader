@@ -3,16 +3,17 @@ name = "ringleader"
 version = "0.1.0"
 description = "Config-driven, phone-callable voice agent platform for customer service"
 requires-python = ">=3.12"
-dependencies = ["voice-runtime"]
+dependencies = ["voice-runtime", "postcall"]
 
 [tool.uv]
 package = false
 
 [tool.uv.workspace]
-members = ["apps/voice-runtime"]
+members = ["apps/voice-runtime", "apps/postcall"]
 
 [tool.uv.sources]
 voice-runtime = { workspace = true }
+postcall = { workspace = true }
 
 [tool.ruff]
 line-length = 100
@@ -27,20 +28,20 @@ select = ["E", "F", "I", "B", "UP", "SIM", "RUF"]
 ignore = ["E501"]  # line length is enforced by ruff format
 
 [tool.ruff.lint.isort]
-known-first-party = ["voice_runtime"]
+known-first-party = ["voice_runtime", "postcall"]
 
 [tool.mypy]
 strict = true
 python_version = "3.12"
 plugins = ["pydantic.mypy"]
-files = ["apps/voice-runtime/src", "scripts"]
+files = ["apps/voice-runtime/src", "apps/postcall/src", "scripts"]
 
 [[tool.mypy.overrides]]
-module = ["twilio.*", "pipecat_ai_prebuilt.*"]  # no type information shipped
+module = ["twilio.*", "pipecat_ai_prebuilt.*", "presidio_analyzer.*", "spacy.*"]  # no type information shipped
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]
-testpaths = ["apps/voice-runtime/tests"]
+testpaths = ["apps/voice-runtime/tests", "apps/postcall/tests"]
 # A hung async test fails with a stack dump instead of hanging the run (or CI).
 faulthandler_timeout = 60
 faulthandler_exit_on_timeout = true

@@ -100,6 +100,8 @@ def test_names_learned_in_one_turn_are_removed_from_all(r: Redactor) -> None:
         ("Last name is O'Brien-Walsh.", "Last name is [NAME]."),
         ("It's under Jane Doe.", "It's under [NAME]."),
         ("You can call me Bobby.", "You can call me [NAME]."),
+        ("Call me back tomorrow, please.", "Call me back tomorrow, please."),
+        ("Can you call me later on?", "Can you call me later on?"),
     ],
 )
 def test_name_cues(r: Redactor, said: str, expected: str) -> None:
