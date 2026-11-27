@@ -187,3 +187,13 @@ Added in PR #7. Only the fake-LLM run exists; it proves the plumbing, not the mo
 - [ ] Look at every `readback_done` and `correct_escalation` failure by hand: is the scorer or
       the model wrong?
 - [ ] Add scenarios from real call transcripts once there are some (redacted).
+
+## Phase 5 dashboard (D30)
+
+Added in PR #8, tested with component tests and against the real gateway with seeded demo calls.
+
+- [ ] After real test calls, they appear in the calls list with the right outcome.
+- [ ] A real call's detail page shows its redacted transcript; turns the post-call pass hasn't
+      reached show "rule pass"; nothing unredacted is visible.
+- [ ] "Open in Grafana" opens that call's trace (needs a call made with tracing on).
+- [ ] The configuration page matches each deployment.yaml.

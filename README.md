@@ -32,7 +32,7 @@ needs a live check is in [docs/LIVE_VERIFICATION.md](docs/LIVE_VERIFICATION.md).
 | 2 | TypeScript tool gateway: verify/lookup/search/book/reschedule/cancel/escalate, auth, audit log; true warm transfer (Ava briefs the front desk in a Twilio conference before connecting the caller) alongside Pipecat Flows | ⏳ built and tested with mocks (gateway, Flows graph, warm transfer); live checks pending ([LIVE_VERIFICATION](docs/LIVE_VERIFICATION.md)) |
 | 3 | Evals: simulated callers, p50/p95 time-to-first-audio, task success, escalation P/R | ⏳ harness, scenarios and scorers built; CI gates on the fake-LLM run; live run pending keys |
 | 4 | Snowflake post-call analytics: second redaction pass with Microsoft Presidio in the post-call plane (names without a cue, bare-digit dates, symptoms and medications) before anything reaches Snowflake; Cortex intent/sentiment | ⏳ Presidio pass built (`make postcall`, D28); Snowflake export not started |
-| 5 | React dashboard: live calls, transcripts, outcomes, per-customer config | |
+| 5 | React dashboard: live calls, transcripts, outcomes, per-customer config | ⏳ calls list, call detail (redacted transcript, outcome, transfers, trace link), config viewer on a read-only gateway API (`make dashboard`, D30); live updates and sign-in not started |
 
 ## Evals
 
@@ -200,6 +200,14 @@ Troubleshooting: 403 on `/twilio/voice` means the signature didn't match, almost
 `PUBLIC_BASE_URL` that differs from the URL in the Twilio console. A stream closed with 1008
 means its start message failed the token check (usually TwiML from a different server).
 
+### Dashboard
+
+`make dashboard` (after `make up && make seed`) opens the operator dashboard at
+http://127.0.0.1:5173: every call for both customers with its outcome, each call's redacted
+transcript, tool calls and transfers with a link to its trace in Grafana, and each customer's
+configuration. It reads a read-only admin API on the gateway with its own `ADMIN_TOKEN`
+(DECISIONS D30); transcripts are only ever shown redacted.
+
 ### Traces and logs
 
 `make up` also starts **Tempo** (traces) and **Loki** (logs). With
@@ -235,7 +243,7 @@ apps/voice-runtime/           Python: config loader, call pipeline, web server (
                               transcript redaction
 apps/tool-gateway/            TypeScript (NestJS) tools over Postgres; owns the DB migrations
 apps/postcall/                Post-call plane: Presidio redaction pass -> redacted_transcripts
-apps/dashboard/               React UI (Phase 5, placeholder)
+apps/dashboard/               React + TypeScript operator dashboard (read-only, D30)
 packages/deployment-schema/   JSON Schema: single source of truth for deployment.yaml
 packages/tool-schema/         JSON Schema: single source of truth for the tool gateway's API
 deployments/clinic-demo/      First customer (appointment scheduling)
