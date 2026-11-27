@@ -93,8 +93,8 @@ review, next steps that need API keys).
 - Decision to review: Tempo 2.10.3 instead of the newest 3.1.1 (config format I couldn't
   check offline).
 
-### Item 4: Presidio post-call redaction
-- Branch `presidio-postcall`, PR #6. Tests: Python 328 (17 post-call, incl. a batch job test against Postgres).
+### Item 4: Presidio post-call redaction: merged
+- Branch `presidio-postcall`, PR https://github.com/AshrithaPola/ringleader/pull/6 (merged). Tests: Python 328 (17 post-call, incl. a batch job test against Postgres).
 - apps/postcall (own workspace package): Presidio 2.2.366 + spaCy en_core_web_sm 3.8.0, custom
   recognizers (bare-digit dates with birth context, record/member/employee ids, a medication and
   symptom list), run after the rule pass; output to redacted_transcripts (migration 6);
