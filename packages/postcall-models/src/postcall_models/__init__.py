@@ -21,6 +21,28 @@ class _Strict(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+# --- The workflow (D37) ----------------------------------------------------------------
+# Names shared by the voice runtime (starts it), the post-call worker and the crew's worker.
+
+WORKFLOW = "PostCallWorkflow"
+TASK_QUEUE = "postcall"
+CREW_TASK_QUEUE = "postcall-crew"  # the crew's own worker, in its own environment (D34)
+CREW_ACTIVITY = "run_crew"
+
+
+def workflow_id(call_id: str) -> str:
+    """One workflow per call: a repeated call-ended event finds the same one."""
+    return f"postcall-{call_id}"
+
+
+class CallEnded(_Strict):
+    """Emitted by the voice runtime once the call's transcript is saved."""
+
+    call_id: str
+    customer_id: str
+    trace_id: str | None = None
+
+
 # --- Input --------------------------------------------------------------------------------
 
 
@@ -183,7 +205,12 @@ class CrewResult(_Strict):
 
 __all__ = [
     "CHECK_ID",
+    "CREW_ACTIVITY",
+    "CREW_TASK_QUEUE",
     "REDACTED_BY_BOTH",
+    "TASK_QUEUE",
+    "WORKFLOW",
+    "CallEnded",
     "CallSummary",
     "CheckResult",
     "ChecklistItem",
@@ -195,4 +222,5 @@ __all__ = [
     "ToolEvent",
     "Turn",
     "Usage",
+    "workflow_id",
 ]

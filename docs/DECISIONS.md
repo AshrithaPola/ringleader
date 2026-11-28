@@ -1104,3 +1104,50 @@ Snowflake is tested with a mocked connector and has not been run against a real 
   so verified-query SQL uses the `__<logical table>` convention from memory: check it on the
   first real run.
 - **`TOOL_EVENTS.CALLED_AT`, not `AT`:** `AT` is reserved in DuckDB.
+
+## D37. The post-call workflow on Temporal: one per call, resumable, idempotent steps
+
+`apps/postcall/src/postcall/{workflow,activities,worker,start}.py`,
+`apps/postcall-crew/src/postcall_crew/worker.py`, `voice_runtime/postcall.py`; Temporal's dev
+server in docker compose. Tested on Temporal's test server and end to end against the local dev
+server (both workers, the crew on the fake LLM); not yet run with a real model.
+
+- **Trigger.** When a call's transcript is saved, the voice runtime emits a call-ended event: it
+  starts `PostCallWorkflow` by name with id `postcall-<call id>` (conflict policy USE_EXISTING;
+  reuse policy ALLOW_DUPLICATE_FAILED_ONLY). A repeated event joins a running workflow or finds
+  the finished one, and an event after a failed run starts a fresh one. Nothing is sent if the
+  save failed, because the workflow reads the saved call. With no `TEMPORAL_ADDRESS`, nothing
+  is started. If Temporal is down, the call still ends normally, an error metric counts it, and
+  `make postcall-start PENDING=n` catches it up later.
+- **Steps:** `load_transcript` → `redact` (the existing Presidio pass, now writing
+  `on conflict do nothing`; it returns the crew's input built from `redacted_transcripts` only)
+  → `run_crew` (on the `postcall-crew` task queue, served by the crew's own worker in its own
+  environment, D34) → `write_results` (`call_analyses`, upsert) → `load_warehouse` (the
+  deployment's sink, replacing the call's rows, D36).
+- **Retries with backoff per step** (2 s first, doubling, 60 s cap). The crew gets 3 attempts
+  starting at 10 s, because each attempt costs money. The warehouse gets 8 attempts with a 5 min
+  cap, to ride out an outage. `CallNotFound` and `UnknownCustomer` are not retried.
+- **Resuming.** Temporal records each finished step. A test kills worker A after it failed
+  `write_results`; worker B finishes the workflow, and load, redact and the crew never run again.
+- **Idempotency, not just resumption:** every step is safe to run twice. A whole re-run (a
+  backfill) skips the crew when a result is already stored (`crew_skipped`), so the crew is not
+  paid for twice. Tests re-run the workflow and each step against real Postgres and DuckDB and
+  check that no table gains a row.
+- **The stored result is scrubbed once more** by the rule redactor (`scrub`). The crew only ever
+  sees redacted text, but a model can still write a phone number it made up.
+- **Grafana:** the workflow counts its own outcome (`postcall_workflows{customer,result}`, through
+  Temporal's replay-safe metric meter). Temporal's SDK metrics give step failures and durations.
+  Both workers expose Prometheus (:9464, :9465), and the new "post-call workflows" dashboard
+  plots them. A test scrapes a real worker and checks every metric the dashboard queries exists.
+- **Traces:** the runtime starts the workflow inside the call's span with Temporal's
+  `TracingInterceptor`, so StartWorkflow, RunWorkflow and every RunActivity span sit inside the
+  call's own trace in Tempo (a test checks the trace ids).
+- **Data across environments:** Temporal's pydantic data converter on all three clients. The
+  models come from `postcall_models` in both environments, so pydantic 2.14 and 2.12 exchange
+  plain JSON (checked end to end on the dev server).
+- **Compose:** `temporalio/temporal:1.10.1 server start-dev`, SQLite in a volume, UI on :8233,
+  run as root because the image's user can't write a fresh named volume. The workers run on the
+  host, like the voice runtime.
+- **Test detail:** the resume test turns off the workers' sticky cache. Otherwise the stopped
+  worker holds the next workflow task until the sticky timeout, which the time-skipping test
+  server doesn't skip.

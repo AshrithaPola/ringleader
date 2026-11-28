@@ -1,4 +1,4 @@
-.PHONY: help up down migrate seed evals-plan evals-live postcall postcall-test-large crew-sync crew-test crew-plan evals dashboard dashboard-test test test-unit lint fmt codegen validate talk serve gateway gateway-lint gateway-test
+.PHONY: help up down migrate seed evals-plan evals-live postcall postcall-test-large crew-sync crew-test crew-plan worker crew-worker postcall-start evals dashboard dashboard-test test test-unit lint fmt codegen validate talk serve gateway gateway-lint gateway-test
 
 SCHEMA := packages/deployment-schema/deployment.schema.json
 MODELS := apps/voice-runtime/src/voice_runtime/config/models.py
@@ -16,7 +16,7 @@ help:
 .env:
 	cp .env.example .env
 
-up: .env ## Start Postgres, the tool gateway, Prometheus and Grafana; wait until healthy
+up: .env ## Start Postgres, the tool gateway, Temporal, Prometheus and Grafana; wait until healthy
 	uv sync
 	$(COMPOSE) up -d --build --wait
 
@@ -84,6 +84,17 @@ crew-test: ## Crew lint, types and tests (fake LLM and a mocked Anthropic API; c
 
 crew-plan: ## Crew dry run: estimated tokens and cost per call; calls nothing (CALLS=per day)
 	$(CREW) python -m postcall_crew plan $(if $(CALLS),--calls-per-day $(CALLS))
+
+# The post-call workflow (D37). Both workers must run for a workflow to finish; Temporal (in
+# `make up`, UI on http://localhost:8233) holds workflows until they do.
+worker: .env ## Post-call worker: workflow + load, redact, write results, warehouse steps
+	uv run --package postcall --extra large-model --env-file .env python -m postcall.worker
+
+crew-worker: .env ## Crew worker (real model, costs money); POSTCALL_CREW_LLM=fake for keyless
+	cd apps/postcall-crew && uv run --locked --env-file ../../.env python -m postcall_crew.worker
+
+postcall-start: .env ## Start post-call workflows by hand: CALL=<id> or PENDING=<n>
+	$(WITH_ENV) python -m postcall.start $(if $(CALL),--call $(CALL),--pending $(or $(PENDING),50))
 
 evals: ## Phase 3 evals with the scripted fake LLM (the CI gate)
 	uv run python -m evals.run
