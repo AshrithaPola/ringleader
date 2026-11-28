@@ -56,6 +56,7 @@ flowchart LR
 | `voice_runtime/knowledge.py` | gap | Knowledge docs per deployment: front matter, structure-aware chunks, local embeddings (fastembed, bge-small-en-v1.5), versioned indexing into pgvector, labeled accuracy (D40) |
 | `search_knowledge` (gateway) | gap | Vector search over the token's customer's active docs only; the retrieved chunks back the guardrail (D40) |
 | `lookup_caller` (gateway) + `BaseFlow.start_prefetch` | gap | Caller-number lookup at call start, beside the greeting; context released to the LLM only when verification names the same record (D41) |
+| `voice_runtime/compliance.py` | gap | The opening: greeting plus the AI disclosure and recording consent, uninterruptible; `calls.compliance` records the text and whether it was delivered (D45) |
 | `voice_runtime/drain.py` | gap | Graceful shutdown: the first SIGTERM stops new calls (health 503), lets active calls finish up to `DRAIN_TIMEOUT_S`, ends the rest with an apology, then exits (D44) |
 | `evals/load.py` | gap | Load test: N concurrent Twilio-protocol callers against a real server process with fake providers; TTFA, gateway latency, loop lag, CPU per level (D44) |
 | `voice_runtime/llm_failover.py` | gap | Fallback LLM behind the same interface (Pipecat `LLMSwitcher`), switched on a timeout or 5xx, circuit breaker per provider and model, per-provider metrics (D42) |
@@ -145,6 +146,7 @@ and how each hop is protected. (Designed with HIPAA in mind; not a compliance cl
 | voice-runtime memory | Conversation context | Per-call only, never cached across calls; logs carry `call_id`/`turn_id`, **not transcript text** |
 | `patients`, `appointments.reason` | Identity, visit reason | Postgres encryption at rest + TLS in prod; access only through the tool gateway's scoped service token |
 | Tool gateway audit log | Who did what to which record | Record IDs, not values: names, DOBs and free text become placeholders before insert; append-only trigger (D23) |
+| `calls.compliance` (D45) | **None** | The deployment's disclosure lines as said, and when the opening played; no caller data |
 | Gateway call sessions | Which patient a call verified as | A patient id per call id; no names or dates |
 | Transcripts table (Phase 1) | Redacted conversation | Rule-based redaction before insert (D18); names said without a cue can slip through, so treat the table as PHI |
 | `redacted_transcripts` (Phase 4) | Much less | Transcripts after both passes (rules at insert, Presidio post-call, D28); the only transcript source for the crew and the warehouse |

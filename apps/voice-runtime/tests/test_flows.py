@@ -37,6 +37,7 @@ from pipecat.transports.base_transport import BaseTransport
 from pipecat.workers.runner import WorkerRunner
 
 from voice_runtime import flows as flows_module
+from voice_runtime.compliance import opening
 from voice_runtime.config import Deployment, load_deployment
 from voice_runtime.flows import ConfigFlow, FlowGateError, flow_for
 from voice_runtime.gateway import GatewayClient, GatewaySettings
@@ -309,7 +310,7 @@ def test_booking_walks_the_graph_in_order() -> None:
     assert call.gateway.tools_called() == ["verify_caller", "search_open_slots", "book_appointment"]
     # The booking used the slot the gateway offered and the code chose, not an LLM-made id.
     assert call.gateway.calls[-1][1]["slot_id"] == SLOTS[0]["slot_id"]
-    assert call.tts.said[0] == CLINIC.agent.greeting  # greeting spoken by the greet node
+    assert call.tts.said[0] == opening(CLINIC)  # greeting spoken by the greet node
     assert "Thanks for calling. Goodbye!" in call.tts.said  # end node
 
 

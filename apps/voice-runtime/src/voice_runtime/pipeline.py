@@ -30,10 +30,14 @@ from pipecat.services.deepgram.flux.stt import DeepgramFluxSTTService
 from pipecat.services.deepgram.tts import DeepgramTTSService
 from pipecat.services.openai.llm import OpenAILLMService
 from pipecat.transports.base_transport import BaseTransport
-from pipecat.turns.user_mute import FunctionCallUserMuteStrategy
+from pipecat.turns.user_mute import (
+    FunctionCallUserMuteStrategy,
+    MuteUntilFirstBotCompleteUserMuteStrategy,
+)
 from pipecat.turns.user_stop import EagerUserTurnStopStrategy, ExternalUserTurnStopStrategy
 from pipecat.turns.user_turn_strategies import UserTurnStrategies
 
+from voice_runtime.compliance import ComplianceRecord, OpeningObserver, opening
 from voice_runtime.config import Deployment
 from voice_runtime.failures import ProviderFailureHandler, Transfer
 from voice_runtime.guardrail import Evidence, OutputGuardrail
@@ -41,7 +45,7 @@ from voice_runtime.hours import describe_hours, describe_now
 from voice_runtime.llm_failover import FailoverLLM, LLMFailover
 from voice_runtime.observability import TurnLatencyObserver
 from voice_runtime.tracing import tracer
-from voice_runtime.transcripts import Transcript
+from voice_runtime.transcripts import Transcript, Turn
 from voice_runtime.tts_text import ClauseFirstTextAggregator
 from voice_runtime.turn_taking import InterruptWordsUserTurnStartStrategy
 
@@ -339,6 +343,10 @@ ServicesFactory = Callable[
 
 
 def user_turn_params(d: Deployment) -> LLMUserAggregatorParams:
+    mute: list[Any] = [FunctionCallUserMuteStrategy()]  # type: ignore[no-untyped-call]
+    if d.compliance.uninterruptible_opening is not False:
+        # The opening carries the disclosures: the caller can't talk over it (D45).
+        mute.append(MuteUntilFirstBotCompleteUserMuteStrategy())  # type: ignore[no-untyped-call]
     return LLMUserAggregatorParams(
         user_turn_strategies=UserTurnStrategies(
             # Barge-in needs words, not just sound; Flux still decides when the turn ends.
@@ -355,7 +363,7 @@ def user_turn_params(d: Deployment) -> LLMUserAggregatorParams:
             ],
         ),
         # A barge-in mid-tool-call would cancel it; in Phase 2 that's a half-made booking.
-        user_mute_strategies=[FunctionCallUserMuteStrategy()],  # type: ignore[no-untyped-call]
+        user_mute_strategies=mute,
     )
 
 
@@ -379,6 +387,20 @@ def build_worker(
     only talk. usage_metrics: Pipecat's token/character/audio-second counts (live evals, D33).
     caller_number: looked up while the greeting plays, never blocking it (D41)."""
     stt, llm, tts = services(d, env)
+    compliance = ComplianceRecord.for_deployment(d)  # what the opening tells the caller (D45)
+    opening_observer = OpeningObserver(compliance)
+    if transcript:
+        transcript.compliance = compliance
+        said: list[Turn] = []
+
+        def opening_started() -> None:
+            said.append(transcript.add_opening(opening(d)))
+
+        def opening_interrupted() -> None:
+            for turn in said:
+                turn.interrupted = True
+
+        opening_observer = OpeningObserver(compliance, opening_started, opening_interrupted)
     # Every reply is checked before speech (D39): commitments need this call's evidence.
     evidence = (
         flow.evidence if flow else Evidence(d, datetime.now(ZoneInfo(d.business_hours.timezone)))
@@ -419,7 +441,7 @@ def build_worker(
             audio_in_sample_rate=sample_rate,
             audio_out_sample_rate=sample_rate,
         ),
-        observers=[TurnLatencyObserver(d.customer.id)],
+        observers=[TurnLatencyObserver(d.customer.id), opening_observer],
     )
 
     failover = llm.failover if isinstance(llm, FailoverLLM) else None
@@ -464,7 +486,7 @@ def build_worker(
                 flow.start_prefetch(caller_number)  # a task: the greeting doesn't wait for it
             await flow_manager.initialize(flow.initial_node())  # speaks the greeting
         else:
-            await worker.queue_frames([TTSSpeakFrame(d.agent.greeting)])
+            await worker.queue_frames([TTSSpeakFrame(opening(d))])  # with the disclosures (D45)
 
     async def hang_up(_transport: BaseTransport, _client: object) -> None:
         failures.stop()

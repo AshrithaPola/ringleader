@@ -15,6 +15,7 @@ import pytest
 import yaml
 from test_flows import CLINIC, Action, Call, FakeGateway
 
+from voice_runtime.compliance import opening
 from voice_runtime.config import DeploymentConfigError, load_deployment
 from voice_runtime.flows import ConfigFlow, FlowGateError, flow_for
 from voice_runtime.gateway import GatewayClient, GatewaySettings, catalog
@@ -65,7 +66,7 @@ def test_new_ticket_walks_the_yaml_graph() -> None:
     assert body["category"] == "vpn" and body["idempotency_key"].startswith(
         call.flow.client.call_id
     )
-    assert call.tts.said[0] == HELPDESK.agent.greeting
+    assert call.tts.said[0] == opening(HELPDESK)
     assert "Thanks for calling. Goodbye!" in call.tts.said
 
 

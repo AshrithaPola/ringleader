@@ -19,6 +19,7 @@ from pipecat.processors.frame_processor import FrameDirection
 from test_flows import APPT, CLINIC, JORDAN, Action, Call, FakeGateway, ScriptedLLM
 
 from voice_runtime import flows as flows_module
+from voice_runtime.compliance import opening
 from voice_runtime.observability import PREFETCH
 
 NUMBER = "+12025550111"
@@ -99,7 +100,7 @@ def test_the_greeting_does_not_wait_for_the_lookup() -> None:
 
     call.tts.process_frame = timed  # type: ignore[method-assign]
     call.run(settle=0.5)
-    assert call.tts.said[0] == CLINIC.agent.greeting
+    assert call.tts.said[0] == opening(CLINIC)
     assert gateway.lookup_done_at is not None
     assert spoken_at[0] < gateway.lookup_done_at - 0.8  # spoken while the lookup was still out
     assert gateway.tools_called()[0] == "lookup_caller"
@@ -112,14 +113,14 @@ def test_a_failed_or_slow_lookup_changes_nothing_for_the_caller(
     before = outcome("timeout")
     call = Call(CANCEL_PREFETCHED, TimedGateway(delay=0.5), caller_number=NUMBER)
     call.run("Cancel my appointment.", "Yes.")
-    assert call.tts.said[0] == CLINIC.agent.greeting
+    assert call.tts.said[0] == opening(CLINIC)
     assert outcome("timeout") == before + 1
     # Nothing prefetched, so the appointment wasn't on offer and the choice was refused.
     assert "cancel_appointment" not in call.gateway.tools_called()
 
     down = FakeGateway(lookup_caller=[httpx.ConnectError("down")] * 2)
     call = Call({}, down, caller_number=NUMBER).run()
-    assert call.tts.said[0] == CLINIC.agent.greeting
+    assert call.tts.said[0] == opening(CLINIC)
 
 
 # -- released only to the verified same person ------------------------------------------------
