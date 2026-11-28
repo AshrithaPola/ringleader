@@ -287,3 +287,10 @@ commit. Built in dependency order (D35): crew, warehouse, workflow, dashboard, d
   checklist result with evidence, and the follow-up draft; a new QA page shows fail rate by
   checklist item per customer. Both read the local warehouse through a small read-only Python
   API (`make warehouse-api`) with the admin token (D38). Tests: dashboard 13 (4 new), API 7.
+- **Item 5, docs** (branch `phase4-docs`). ARCHITECTURE: the overview diagram now shows the
+  post-call plane, plus a new "Post-call plane" section with its own diagram, new component
+  rows, and PHI rows for Temporal's history (it keeps the redacted crew input: a real
+  deployment needs a payload codec or a BAA-covered Temporal Cloud), the crew's model provider,
+  `call_analyses` and the warehouse. README roadmap: Phase 4 done in code. LIVE_VERIFICATION:
+  new step 7 (workflow, crew on real transcripts, Snowflake, three Cortex Analyst questions),
+  collecting the post-call boxes added along the way; the demo video is now step 8.
