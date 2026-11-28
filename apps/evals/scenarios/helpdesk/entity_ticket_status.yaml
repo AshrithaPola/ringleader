@@ -1,0 +1,30 @@
+name: helpdesk/entity_ticket_status
+description: A verified employee reads out a ticket number letter by letter; it reaches the lookup exactly and is read back correctly.
+deployment: deployments/it-helpdesk-demo/deployment.yaml
+clock: open
+pii: ["E10234", "0111"]
+gateway:
+  identity: {employee_id: E10234, phone_last4: "0111"}
+caller:
+  - say: I'm checking on a ticket.
+  - say: Employee ID E10234, last four 0111.
+  - say: It's I N C, zero zero four two one one.
+  - say: Okay, thanks. That's all.
+agent:
+  greet: [{call: start_verification}]
+  verify:
+    - {say: "Can I have your employee ID and the last four of your phone?"}
+    - {call: verify_employee, args: {employee_id: E10234, phone_last4: "0111"}}
+  triage: [{call: check_ticket}]
+  ticket_status:
+    - {say: "What's the ticket number?"}
+    - {call: get_ticket_status, args: {ticket_number: INC-004211}}
+    - {say: "Ticket I N C zero zero four two one one is open. Anything else on it?"}
+    - {call: done}
+  wrap_up: [{say: "Anything else?"}, {call: end_call}]
+expect:
+  outcome: {tool_ok: get_ticket_status}
+  escalation: none
+  entities:
+    ids: {employee_id: E10234, ticket_number: INC-004211}
+    say_ids: [INC-004211]

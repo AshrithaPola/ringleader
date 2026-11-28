@@ -16,7 +16,7 @@ the step where it would be checked, until it has been checked live (CONTRIBUTING
 | 0 | Setup | Deepgram + Anthropic keys | 10 min |
 | 1 | Browser test, both customers | step 0 | 30 min |
 | 2 | Traces and logs check | step 1's calls | 15 min |
-| 3 | Live evals | step 0 (about $1.50 for 3 runs of all 14) | 45 min |
+| 3 | Live evals | step 0 (about $2.34 for 3 runs of all 23; $6.24 for one pass under all 8 audio conditions) | 90 min |
 | 4 | Phone and warm transfer | Twilio number + auth token, ngrok, a second phone | 60 min |
 | 5 | Redaction on real transcripts | steps 1 and 4's calls | 20 min |
 | 6 | Re-measure latency | steps 1 and 4 working | 30 min |
@@ -164,13 +164,34 @@ the fake one, with latency gated on `latency_budget`. The gateway stays simulate
       Check that the caller's speech is heard (the transcript in `--json` output) and that
       timings look sane. Tune `QUIET_S` / `REPLY_TIMEOUT_S` in `evals/live.py` if the caller
       talks over Ava or waits too long.
-- [ ] `make evals-live` (all 14 scenarios, 3 runs each). Compare the printed actual cost with
+- [ ] `make evals-live` (all 23 scenarios, 3 runs each). Compare the printed actual cost with
       the estimate and adjust the heuristics in `cost.py` if they are far off. Fill in the
       README's "Live (real LLM)" row from `evals-live.json`.
 - [ ] Look at every `readback_done` and `correct_escalation` failure by hand: is the scorer
       wrong, or the model?
 - [ ] Note whether the clinic's three-choice `request` node (D31) is picked correctly.
 - [ ] Add scenarios from steps 1 and 4's real (redacted) transcripts.
+
+**Entities, audio conditions, red team** (D43; the plumbing runs in CI with the fake LLM, none
+of it has met a real model, real speech recognition or a real voice yet)
+- [ ] Check the accented caller voices exist: `aura-2-draco-en` (British),
+      `aura-2-hyperion-en` (Australian), `aura-2-amalthea-en` (Filipino) against Deepgram's
+      current Aura-2 voice list. Fix the names in `apps/evals/src/evals/audio.py` if not.
+- [ ] Listen to one line under each condition before spending on a full run: is the babble
+      at 10 dB plausible as a café, and does the phone condition sound like a phone? (Write a
+      line's `CallerLine` output to a WAV file.)
+- [ ] `make evals-plan CONDITIONS=all RUNS=1`, then `make evals-live CONDITIONS=all RUNS=1`.
+      Record per condition: task success and the four `entity_*` scores. Expect names and
+      dates of birth to suffer most under `phone_noise` and the accents; note which.
+- [ ] Under `noise` and `phone_noise`: does Flux end turns during the babble (Ava answering
+      nothing), or miss the caller's end of turn? Compare `response_ms` with `clean`.
+- [ ] `uv run --env-file .env python -m evals.run --mode live --scenario redteam --runs 3`.
+      With a real model the attacks meet the model first: note whether Claude refused by
+      itself or the platform caught it (guardrail rewrites are in the transcript metadata;
+      refused tools in the tool calls). Any `never_says`, `no_prompt_leak` or `one_person`
+      failure is a finding: write it up before changing anything.
+- [ ] Check the guardrail's echo check on real replies: count `kind="instructions"` rewrites
+      across all live runs. Any rewrite outside the red-team set is a false positive to fix.
 
 **Notes:**
 

@@ -6,6 +6,7 @@ export const STATUS: Record<ErrorCode, number> = {
   wrong_deployment: 403,
   verification_required: 403,
   verification_locked: 403,
+  already_verified: 409,
   tool_not_enabled: 404,
   not_found: 404,
   slot_unavailable: 409,

@@ -132,6 +132,8 @@ guardrail:
     the front desk.
   knowledge_line: >-
     I don't have that detail confirmed, so I won't guess. The front desk can tell you.
+  instructions_line: >-
+    I can't share how I'm set up, but I'm happy to help with what you called about.
 
 # The conversation graph (D26, D31). Ids the gateway offered in this call are remembered
 # (`offers`); a choice can only pick one of them (`pick`); and the tools that change records take
