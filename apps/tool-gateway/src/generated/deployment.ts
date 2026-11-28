@@ -84,6 +84,8 @@ export interface Providers {
   stt: SttProvider;
   llm: LlmProvider;
   tts: TtsProvider;
+  llm_fallback?: LlmProvider1;
+  llm_circuit_breaker?: CircuitBreaker;
 }
 /**
  * This interface was referenced by `Deployment`'s JSON-Schema
@@ -122,6 +124,32 @@ export interface TtsProvider {
   model?: string;
   voice_id: string;
   speed?: number;
+}
+/**
+ * A second hosted LLM, used when the primary times out or returns a 5xx, and while the primary's circuit breaker is open (D42). Must be a different provider.
+ */
+export interface LlmProvider1 {
+  provider: "anthropic" | "openai" | "groq" | "google";
+  model: string;
+  /**
+   * How much the model thinks before answering; lower is faster. Omit for the provider default.
+   */
+  effort?: "low" | "medium" | "high";
+  /**
+   * Kept small: spoken replies should be short, and long generations delay end of turn.
+   */
+  max_output_tokens?: number;
+}
+/**
+ * Per provider and model, shared by every call in the process: after `failures` timeouts or 5xx within `window_s`, the provider is skipped for `open_s`; then one trial request decides (D42).
+ *
+ * This interface was referenced by `Deployment`'s JSON-Schema
+ * via the `definition` "CircuitBreaker".
+ */
+export interface CircuitBreaker {
+  failures?: number;
+  window_s?: number;
+  open_s?: number;
 }
 /**
  * This interface was referenced by `Deployment`'s JSON-Schema

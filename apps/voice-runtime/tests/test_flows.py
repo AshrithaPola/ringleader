@@ -187,6 +187,7 @@ class Call:
         warm_fails: bool = False,
         caller_number: str | None = None,
         llm: "ScriptedLLM | None" = None,
+        wrap_llm: Callable[[FrameProcessor], FrameProcessor] | None = None,
     ) -> None:
         self.llm = llm or ScriptedLLM(script)
         self.gateway = gateway or FakeGateway()
@@ -214,7 +215,8 @@ class Call:
             now=lambda: now,
         )  # fmt: skip
         self.transport = FakeTransport()
-        services = lambda _d, _env: (FakeSTT(), self.llm, self.tts)  # noqa: E731
+        seat = wrap_llm(self.llm) if wrap_llm else self.llm  # e.g. behind a fallback switcher
+        services = lambda _d, _env: (FakeSTT(), seat, self.tts)  # noqa: E731
         self.worker = build_worker(
             self.transport, d, {}, services=services, flow=self.flow, caller_number=caller_number
         )
