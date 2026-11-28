@@ -1542,3 +1542,56 @@ Gap 7. `voice_runtime/compliance.py`, `compliance:` in the deployment schema (re
   needs an explicit yes (some two-party-consent settings) needs a consent node in its graph,
   which the config can already express but neither demo has. The flag records that the audio
   played, not that the caller understood it.
+
+## D46. Staged rollout: shadow, assisted and full per deployment, enforced at the gateway
+
+Gap 8. `rollout_mode` and `rollout_approval_timeout_s` in the deployment schema, migration 12
+(`pending_writes`), `ToolsService` in the gateway, `/admin/approvals` on the admin API, the
+dashboard's **Approvals** page.
+
+- **Enforced by the gateway, not the runtime or the prompt.** A "write" is a tool the contract
+  marks `changes_records` (book, reschedule, cancel, create ticket, password reset). Reads,
+  verification and escalation are never staged. The runtime only adapts how it waits and what
+  the caller hears, so a runtime bug or a model that ignores its prompt can't skip the mode.
+- **shadow:** the write runs as a dry run (its handler inside a savepoint that is rolled back).
+  A write that would be refused (slot in the past, slot taken, not your appointment) is refused
+  at once, as in full mode. Otherwise nothing changes. The write is queued as `routed`, and the
+  call gets `routed_to_human` (HTTP 202, a ToolError body saying not to claim it's done). That
+  answer is stored under the idempotency key like any response, so a retry gets the same answer
+  and the write is queued only once. A person makes the change by hand and marks it **done**
+  in the dashboard.
+- **assisted:** the same dry run, then the write is queued as `pending` and committed, so the
+  dashboard sees it. The gateway request then waits, polling every 200 ms, for an operator's
+  approve or reject, up to `rollout_approval_timeout_s` (default 45 s, range 2 to 120). On
+  approve, the write runs for real in a new transaction, with the idempotency key claimed only
+  then. The slot can go while the caller holds; the write then fails as `slot_unavailable` with
+  alternatives, and the row keeps `outcome`. A reject gives `write_rejected` (409), a timeout
+  gives `approval_timeout` (408, not retried); nothing is written in either case. Every
+  decision is a conditional update out of `pending`, so an approval and the timeout, or two
+  operators, can't both decide one write.
+- **The caller's side.** The runtime's tool timeout for an assisted write is 3 s plus the
+  approval limit (reads keep 3 s), and before the call Ava says "One moment while I check that
+  with the team." (straight to TTS, not in the LLM's context). In shadow and assisted mode the
+  prompt explains that a change may go to the team first. The output guardrail (D39) needs no
+  change: only a successful tool result backs "booked" or "ticket created", so a routed,
+  rejected or expired write can't be claimed as done (tested).
+- **The admin token can now decide.** The admin API was GET-only (D30). It now has
+  `GET /admin/approvals` and `POST /admin/approvals/:id/{approve,reject,done}`, behind the same
+  `ADMIN_TOKEN` and limited to the gateway's own deployments. The alternative, a second operator
+  token, means more config for a dashboard that has no sign-in yet anyway; it's worth adding
+  with sign-in. `decided_by` is whatever the dashboard sends (default "dashboard"), not an
+  authenticated identity.
+- **What leaves for the dashboard.** `pending_writes.request` keeps the request as the agent
+  made it, which an approved write needs (it may hold PHI: a visit reason, like the appointment
+  it would create). The API returns only `summary`: the request through the audit redactor
+  (PHI fields as placeholders) plus, from the dry run, the slot's time, provider and visit type
+  or a ticket's category and priority. It never returns who the caller is. To act on a shadow
+  write, a person opens the call (linked) and their own system.
+- **Defaults.** Both demos say `rollout_mode: full` explicitly (the schema default is full), so
+  today's behaviour is unchanged.
+- **Limits.** An assisted hold blocks one gateway request and one runtime tool call per write
+  for up to the limit, with a database poll every 200 ms; LISTEN/NOTIFY would be lighter at
+  scale. If the caller hangs up while holding, an approval still makes the write (the operator
+  approved it; the gateway doesn't know the call ended). The dashboard refreshes every 2 s and
+  has no notification, so assisted mode needs someone watching the page. The hold line isn't in
+  the transcript yet (same cause as the opening before D45).

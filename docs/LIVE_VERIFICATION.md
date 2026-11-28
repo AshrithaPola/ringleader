@@ -118,6 +118,19 @@ local model, never with a real caller)
 - [ ] The replacement lines sound natural in the voice, mid-reply as well as alone.
 - [ ] `transcript_turns.metadata` holds `guardrail` entries for the rewritten turns, with no text.
 
+**Staged rollout** (D46; tested with the scripted fake LLM and the real gateway, never with a
+real model or voice)
+- [ ] Set the clinic to `rollout_mode: shadow`, restart the gateway and `make talk`, book a
+      slot. Ava says the team will take care of it and confirm. She doesn't say it's booked,
+      nothing is in `appointments`, and the dashboard's **Approvals** page lists it as "for a
+      person to do". Mark it done.
+- [ ] `rollout_mode: assisted`: book again. You hear "One moment while I check that with the
+      team.", the write shows as "caller holding" within 2 s, approve it, and Ava confirms the
+      booking. Note how the hold feels on the phone (step 4) and whether 45 s is the right limit.
+- [ ] Reject one (with a reason) and let one time out: Ava says it isn't done and someone will
+      follow up, in natural words, both times.
+- [ ] Put the clinic back to `rollout_mode: full`.
+
 **Fallback LLM** (D42; **mocks only**, never run against OpenAI; needs `OPENAI_API_KEY`)
 - [ ] `gpt-4.1-mini` is still a current OpenAI model id; update `providers.llm_fallback` if not.
 - [ ] Force a failover: start `make talk` with `ANTHROPIC_BASE_URL=http://127.0.0.1:9` (nothing

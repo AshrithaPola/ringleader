@@ -41,6 +41,9 @@ export type ErrorCode =
   | "outside_business_hours"
   | "slot_in_past"
   | "idempotency_key_reused"
+  | "routed_to_human"
+  | "write_rejected"
+  | "approval_timeout"
   | "internal";
 /**
  * This interface was referenced by `ToolContract`'s JSON-Schema
@@ -260,7 +263,7 @@ export interface EscalateToHumanResponse {
   handoff_message: string;
 }
 /**
- * Body of every non-2xx response.
+ * Body of every response but a 200 (202: a write routed to a person in shadow mode, D46).
  *
  * This interface was referenced by `ToolContract`'s JSON-Schema
  * via the `definition` "ToolError".

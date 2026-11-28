@@ -567,3 +567,28 @@ at the top of this log, and "QUEUE COMPLETE" at the end.
   test that nothing interrupts the opening.
 - Tests: Python 650 passed, 4 skipped (new: 9 in `test_compliance.py`, 2 in `test_live.py`,
   1 in `test_turn_taking.py`), gateway 107, evals 23/23.
+
+### Gap 8: staged rollout
+- Branch `staged-rollout`. Decision D46.
+- `rollout_mode` (shadow | assisted | full, default full) and `rollout_approval_timeout_s`
+  (default 45) per deployment; both demos say `full`. Enforced by the gateway for every tool
+  that changes records; reads, verification and escalation are never staged.
+- **shadow:** the write runs as a dry run (a savepoint rolled back), so a write that would fail
+  fails now. Otherwise it is queued as `routed` and the call gets `routed_to_human` (202),
+  stored under the idempotency key so a retry is queued once.
+- **assisted:** the same dry run, queued as `pending`, then the request waits for an operator's
+  approve/reject up to the limit. On approval the write runs for real (and can still fail, e.g.
+  `slot_unavailable` if the slot went during the hold). Otherwise `write_rejected` (409) or
+  `approval_timeout` (408). The runtime gives assisted writes 3 s + the limit and says "One
+  moment while I check that with the team." first. The guardrail already refuses "booked"
+  without a successful result, so none of these can be claimed as done (tested).
+- **Approval queue:** `GET /admin/approvals`, `POST /admin/approvals/:id/{approve,reject,done}`
+  (the admin API's first writes, same `ADMIN_TOKEN`), and an **Approvals** page in the dashboard
+  refreshing every 2 s, plus the mode on the Configuration page. Only a PHI-free summary leaves
+  (the request through the audit redactor, the slot's time and provider), never who the
+  caller is.
+- Migration 12 (`pending_writes`). It had been applied locally before the branch's code was
+  written; it was rolled back and re-applied with an `outcome` column.
+- Tests: Python 658 passed, 4 skipped (new: 8 in `test_rollout.py`), gateway 118 (11 new in
+  `rollout.spec.ts`: each mode, approve, reject, timeout, slot gone while holding, replay, admin
+  guards), dashboard 18 (5 new), evals 23/23.

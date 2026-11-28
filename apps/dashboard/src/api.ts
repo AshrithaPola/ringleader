@@ -1,4 +1,4 @@
-/** The gateway's read-only admin API, through the dev proxy (vite.config.ts). */
+/** The gateway's admin API, through the dev proxy (vite.config.ts). Read-only but for rollout decisions (D46). */
 
 export interface DeploymentSummary {
   customer_id: string;
@@ -17,7 +17,27 @@ export interface DeploymentSummary {
   escalation: { handoff_number: string; keywords: string[] };
   pii_entities: string[];
   flow: { kind: "yaml"; start: string; nodes: string[] };
+  rollout: { mode: "shadow" | "assisted" | "full"; approval_timeout_s: number };
 }
+
+/** A write held for an operator (assisted) or handed to a person (shadow), D46. */
+export interface PendingWrite {
+  id: string;
+  customer_id: string;
+  call_id: string;
+  tool: string;
+  mode: "shadow" | "assisted";
+  status: "routed" | "done" | "pending" | "approved" | "rejected" | "expired";
+  // The request with PHI as placeholders, and when/with whom from a dry run: never who.
+  summary: { request?: Record<string, unknown>; preview?: Record<string, string | number> };
+  decided_by: string | null;
+  decided_at: string | null;
+  reason: string | null;
+  outcome: string | null;
+  created_at: string;
+}
+
+export type Decision = "approve" | "reject" | "done";
 
 export interface CallSummary {
   call_id: string;
@@ -113,6 +133,19 @@ async function get<T>(path: string, base = "/api/admin"): Promise<T> {
   return (await res.json()) as T;
 }
 
+async function post<T>(path: string, body: unknown): Promise<T> {
+  const res = await fetch(`/api/admin${path}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) {
+    const err = (await res.json().catch(() => ({}))) as { message?: string };
+    throw new ApiError(err.message ?? `HTTP ${res.status}`);
+  }
+  return (await res.json()) as T;
+}
+
 export const api = {
   deployments: () => get<DeploymentSummary[]>("/deployments"),
   calls: (customer?: string) =>
@@ -120,6 +153,9 @@ export const api = {
   call: (id: string) => get<CallDetail>(`/calls/${encodeURIComponent(id)}`),
   analysis: (id: string) => get<CallAnalysis>(`/calls/${encodeURIComponent(id)}`, "/api/warehouse"),
   qa: () => get<QaCustomer[]>("/qa", "/api/warehouse"),
+  approvals: (all = false) => get<PendingWrite[]>(`/approvals${all ? "?status=all" : ""}`),
+  decide: (id: string, decision: Decision, reason?: string) =>
+    post<PendingWrite>(`/approvals/${encodeURIComponent(id)}/${decision}`, reason ? { reason } : {}),
 };
 
 /** A link to the call's trace in Grafana's Explore (Tempo datasource, D27). */

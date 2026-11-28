@@ -644,6 +644,14 @@ class Deployment(BaseModel):
     customer: Customer
     agent: Agent
     compliance: Compliance
+    rollout_mode: Literal["shadow", "assisted", "full"] | None = "full"
+    """
+    Staged rollout (D46). shadow: Ava talks, but every write (a tool that changes records) is routed to a person instead of happening. assisted: each write waits for an operator to approve it in the dashboard, then happens. full: writes happen as soon as Ava decides them. Enforced by the tool gateway.
+    """
+    rollout_approval_timeout_s: Annotated[int | None, Field(ge=2, le=120)] = 45
+    """
+    assisted: how long a write waits for approval while the caller holds. Past it, the write is not done and the caller is told someone will follow up.
+    """
     providers: Providers
     business_hours: BusinessHours
     tools: Tools

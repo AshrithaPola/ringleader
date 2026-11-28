@@ -1,9 +1,12 @@
-import { Controller, Get, Inject, Param, ParseUUIDPipe, Query, UseGuards } from "@nestjs/common";
+import { Body, Controller, Get, HttpCode, Inject, Param, ParseUUIDPipe, Post, Query, UseGuards } from "@nestjs/common";
 import { Public } from "../auth.guard.js";
 import { AdminTokenGuard } from "./admin.guard.js";
 import { AdminService } from "./admin.service.js";
 
-/** GET-only views for the dashboard (D30). Not behind the deployment tokens: its own token. */
+/**
+ * Views for the dashboard (D30). Not behind the deployment tokens: its own token. The only
+ * writes are decisions on staged-rollout writes (D46): approve, reject, mark done.
+ */
 @Controller("admin")
 @UseGuards(AdminTokenGuard)
 export class AdminController {
@@ -31,5 +34,22 @@ export class AdminController {
   @Get("calls/:id")
   call(@Param("id", new ParseUUIDPipe()) id: string) {
     return this.admin.call(id);
+  }
+
+  @Public(true)
+  @Get("approvals")
+  approvals(@Query("customer") customer?: string, @Query("status") status?: string) {
+    return this.admin.approvals(customer || undefined, status === "all" ? "all" : "open");
+  }
+
+  @Public(true)
+  @Post("approvals/:id/:decision")
+  @HttpCode(200)
+  decide(
+    @Param("id", new ParseUUIDPipe()) id: string,
+    @Param("decision") decision: string,
+    @Body() body: unknown,
+  ) {
+    return this.admin.decide(id, decision, body);
   }
 }

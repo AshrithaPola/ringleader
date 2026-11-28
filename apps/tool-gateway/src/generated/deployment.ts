@@ -35,6 +35,14 @@ export interface Deployment {
   customer: Customer;
   agent: Agent;
   compliance: Compliance;
+  /**
+   * Staged rollout (D46). shadow: Ava talks, but every write (a tool that changes records) is routed to a person instead of happening. assisted: each write waits for an operator to approve it in the dashboard, then happens. full: writes happen as soon as Ava decides them. Enforced by the tool gateway.
+   */
+  rollout_mode?: "shadow" | "assisted" | "full";
+  /**
+   * assisted: how long a write waits for approval while the caller holds. Past it, the write is not done and the caller is told someone will follow up.
+   */
+  rollout_approval_timeout_s?: number;
   providers: Providers;
   business_hours: BusinessHours;
   tools: Tools;
