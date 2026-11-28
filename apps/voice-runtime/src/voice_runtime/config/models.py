@@ -367,6 +367,60 @@ class FlowErrorRoute(BaseModel):
     """
 
 
+class Llm(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    provider: Literal["anthropic"]
+    model: Annotated[str, Field(min_length=1)]
+    max_output_tokens: Annotated[int | None, Field(ge=256, le=8192)] = 1024
+    """
+    Per crew step. Larger than the phone agent's: these are written reports, not spoken replies.
+    """
+
+
+class QaChecklistItem(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    id: Annotated[str, Field(max_length=48, pattern="^[a-z][a-z0-9_]*$")]
+    check: Annotated[str, Field(max_length=400, min_length=10)]
+    """
+    What a passing call did, in one sentence.
+    """
+
+
+class Followup(BaseModel):
+    """
+    A draft confirmation message per call. Stored for staff to review; never sent.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    channel: Literal["sms", "email"]
+    instructions: Annotated[str, Field(max_length=600, min_length=10)]
+
+
+class PostCall(BaseModel):
+    """
+    The post-call plane (D34): what the crew audits each finished call against, and with which model. Runs after the caller hangs up, on redacted text only.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    llm: Llm
+    qa_checklist: Annotated[list[QaChecklistItem], Field(max_length=20, min_length=1)]
+    """
+    Each finished call is scored pass / fail / n/a on every item, independently of its summary.
+    """
+    followup: Followup
+    """
+    A draft confirmation message per call. Stored for staff to review; never sent.
+    """
+
+
 class Providers(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -486,3 +540,4 @@ class Deployment(BaseModel):
     latency_budget: LatencyBudget
     knowledge: Knowledge | None = None
     flow: Flow
+    post_call: PostCall

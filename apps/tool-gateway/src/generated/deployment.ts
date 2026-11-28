@@ -45,6 +45,7 @@ export interface Deployment {
   latency_budget: LatencyBudget;
   knowledge?: Knowledge;
   flow: Flow;
+  post_call: PostCall;
 }
 /**
  * This interface was referenced by `Deployment`'s JSON-Schema
@@ -421,4 +422,1544 @@ export interface FlowOfferSource {
    * These items replace what was offered before instead of adding to it (e.g. alternatives after a slot was taken).
    */
   replace?: boolean;
+}
+/**
+ * The post-call plane (D34): what the crew audits each finished call against, and with which model. Runs after the caller hangs up, on redacted text only.
+ *
+ * This interface was referenced by `Deployment`'s JSON-Schema
+ * via the `definition` "PostCall".
+ */
+export interface PostCall {
+  llm: {
+    provider: "anthropic";
+    model: string;
+    /**
+     * Per crew step. Larger than the phone agent's: these are written reports, not spoken replies.
+     */
+    max_output_tokens?: number;
+  };
+  /**
+   * Each finished call is scored pass / fail / n/a on every item, independently of its summary.
+   *
+   * @minItems 1
+   * @maxItems 20
+   */
+  qa_checklist:
+    | [
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        }
+      ]
+    | [
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        }
+      ]
+    | [
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        }
+      ]
+    | [
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        }
+      ]
+    | [
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        }
+      ]
+    | [
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        }
+      ]
+    | [
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        }
+      ]
+    | [
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        }
+      ]
+    | [
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        }
+      ]
+    | [
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        }
+      ]
+    | [
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        }
+      ]
+    | [
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        }
+      ]
+    | [
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        }
+      ]
+    | [
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        }
+      ]
+    | [
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        }
+      ]
+    | [
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        }
+      ]
+    | [
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        }
+      ]
+    | [
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        }
+      ]
+    | [
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        }
+      ]
+    | [
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        },
+        {
+          id: string;
+          /**
+           * What a passing call did, in one sentence.
+           */
+          check: string;
+        }
+      ];
+  /**
+   * A draft confirmation message per call. Stored for staff to review; never sent.
+   */
+  followup: {
+    channel: "sms" | "email";
+    instructions: string;
+  };
 }
