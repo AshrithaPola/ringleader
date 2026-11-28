@@ -49,6 +49,13 @@ providers:
     provider: anthropic
     model: claude-haiku-5-5
     max_output_tokens: 200
+  # Used when Claude times out or returns a 5xx, and while its circuit breaker is open (D42).
+  # Mock-tested only (LIVE_VERIFICATION); needs OPENAI_API_KEY. The helpdesk has none.
+  llm_fallback:
+    provider: openai
+    model: gpt-4.1-mini
+    max_output_tokens: 200
+  llm_circuit_breaker: { failures: 3, window_s: 60, open_s: 30 }
   tts:
     provider: deepgram
     model: aura-2

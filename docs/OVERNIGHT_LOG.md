@@ -463,3 +463,22 @@ at the top of this log, and "QUEUE COMPLETE" at the end.
   timeouts and errors harmless, release only to the same person, nothing seen by the LLM before
   verification, writes still gated, a contract test through the real gateway; 8 in
   `test_phone.py` for the number and the token), gateway 103 (5 new), evals 16/16.
+- **Gap 3 merged** as PR #24 after CI passed on its final commit (799bfcb). The first run's
+  `test` job failed once in `test_phone.py::test_stream_carries_audio_both_ways` (a
+  `CancelledError` at websocket teardown). I couldn't reproduce it in 20 local runs (alone and
+  with the whole file), and the rerun of the same commit was green. Logged as a flake to watch;
+  the test is older than this work, but the stream handler it covers changed in this PR.
+
+### Gap 4: fallback LLM
+- Branch `llm-fallback`. `providers.llm_fallback` (the clinic: OpenAI `gpt-4.1-mini`; the
+  helpdesk: none) and `providers.llm_circuit_breaker`. Both LLMs sit in one Pipecat
+  `LLMSwitcher`, so Flows and the pipeline see one LLM. On a timeout, a dropped connection or a
+  5xx, ProviderFailureHandler switches and retries the reply on the other LLM, once, with the
+  filler. Circuit breakers per provider and model, process-wide (3 failures in 60 s open it for
+  30 s, then a single trial). Per-provider request, first-token, failover and breaker metrics,
+  with Grafana panels. Live evals measure the primary only. Decision D42. Mocks only; listed in
+  LIVE_VERIFICATION step 1.
+- Found and fixed while testing: OpenAI's Pipecat service reports one timeout twice (event +
+  error frame), which would have spent a reply's failover and retry on one failure. A first,
+  broader dedupe swallowed a real second failure; narrowed to timeout-after-timeout-event.
+- Tests: Python 583 (26 in `test_llm_failover.py`), evals 16/16, gateway 103.

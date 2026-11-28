@@ -16,7 +16,7 @@ flowchart LR
     subgraph live[Live call path · budget ~300-800 ms per turn]
         rt[voice-runtime<br/>FastAPI + Pipecat]
         rt <--> stt[STT]
-        rt <--> llm[LLM]
+        rt <--> llm[LLM<br/>primary, or the fallback<br/>per circuit breaker]
         llm -->|reply, clause by clause| guard[output guardrail<br/>claims need tool results<br/>or approved knowledge]
         guard -->|checked text| tts[TTS]
         tts --> rt
@@ -56,6 +56,7 @@ flowchart LR
 | `voice_runtime/knowledge.py` | gap | Knowledge docs per deployment: front matter, structure-aware chunks, local embeddings (fastembed, bge-small-en-v1.5), versioned indexing into pgvector, labeled accuracy (D40) |
 | `search_knowledge` (gateway) | gap | Vector search over the token's customer's active docs only; the retrieved chunks back the guardrail (D40) |
 | `lookup_caller` (gateway) + `BaseFlow.start_prefetch` | gap | Caller-number lookup at call start, beside the greeting; context released to the LLM only when verification names the same record (D41) |
+| `voice_runtime/llm_failover.py` | gap | Fallback LLM behind the same interface (Pipecat `LLMSwitcher`), switched on a timeout or 5xx, circuit breaker per provider and model, per-provider metrics (D42) |
 | evals | 3 | Simulated callers; latency, task success, escalation precision/recall |
 | `apps/postcall` | 4 | Post-call worker: the Temporal workflow and its load, Presidio, write-results and warehouse steps (D28, D37); the warehouse sinks (D36); the dashboard's warehouse API (D38) |
 | `apps/postcall-crew` | 4 | CrewAI crew (summary, QA audit, follow-up draft) and its Temporal worker, in its own environment (D34) |
@@ -138,7 +139,7 @@ and how each hop is protected. (Designed with HIPAA in mind; not a compliance cl
 | Where | PHI present | Protection |
 |---|---|---|
 | Phone audio (Twilio) | Voice, spoken name/DOB | Twilio BAA required; TLS media streams; recording disabled by default; webhooks signature-checked, streams token-checked (D19) |
-| STT / LLM / TTS providers | Transcribed speech, prompts | Only use providers under a BAA with zero data retention; TLS; nothing stored provider-side |
+| STT / LLM / TTS providers | Transcribed speech, prompts | Only use providers under a BAA with zero data retention; TLS; nothing stored provider-side. The fallback LLM (D42) gets the same prompts when it answers, so it needs the same BAA and retention terms |
 | voice-runtime memory | Conversation context | Per-call only, never cached across calls; logs carry `call_id`/`turn_id`, **not transcript text** |
 | `patients`, `appointments.reason` | Identity, visit reason | Postgres encryption at rest + TLS in prod; access only through the tool gateway's scoped service token |
 | Tool gateway audit log | Who did what to which record | Record IDs, not values: names, DOBs and free text become placeholders before insert; append-only trigger (D23) |

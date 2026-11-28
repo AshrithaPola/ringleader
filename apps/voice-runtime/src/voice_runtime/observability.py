@@ -53,6 +53,27 @@ GUARDRAIL = Counter(
     "Output guardrail checks (D39): verdict pass|rewrite, kind none|action|knowledge.",
     ["deployment", "verdict", "kind"],
 )
+LLM_REQUESTS = Counter(
+    "ringleader_llm_requests_total",
+    "LLM replies by provider and outcome: ok, timeout, server_error, other.",
+    ["deployment", "provider", "outcome"],
+)
+LLM_FIRST_TOKEN = Histogram(
+    "ringleader_llm_first_token_seconds",
+    "Time from a reply's start to its first token, per provider.",
+    ["deployment", "provider"],
+    buckets=(0.2, 0.4, 0.6, 0.8, 1.0, 1.5, 2.0, 3.0, 5.0),
+)
+LLM_FAILOVERS = Counter(
+    "ringleader_llm_failovers_total",
+    "Switches between LLMs: reason timeout|server_error (a failure) or breaker|recovered (per turn).",
+    ["deployment", "from_provider", "to_provider", "reason"],
+)
+LLM_BREAKER = Gauge(
+    "ringleader_llm_breaker_state",
+    "Circuit breaker per LLM provider and model: 0 closed, 1 half-open, 2 open.",
+    ["provider", "model"],
+)
 PREFETCH = Counter(
     "ringleader_prefetch_total",
     "Caller-number lookups (D41): matched|no_match|timeout|error at call start; then "

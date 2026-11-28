@@ -215,6 +215,10 @@ Checks on the live path that don't depend on the model behaving:
   the gateway while the greeting plays, read-only. The caller's upcoming appointments or open
   tickets are held back from the model until verification names the same record. Caller ID is
   never trusted for verification.
+- **Fallback LLM** (D42). A deployment can name a second hosted LLM (the clinic: OpenAI). On a
+  timeout or 5xx the reply moves to it, behind the same interface. A circuit breaker per
+  provider skips a failing one for a while, and metrics are kept per provider. Mock-tested
+  only.
 
 ## Quickstart
 

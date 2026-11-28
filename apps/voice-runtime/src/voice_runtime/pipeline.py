@@ -13,6 +13,7 @@ from zoneinfo import ZoneInfo
 
 from anthropic import AsyncAnthropic
 from loguru import logger
+from openai import AsyncOpenAI
 from opentelemetry.trace import Span
 from pipecat.flows import FlowManager
 from pipecat.frames.frames import Frame, TTSSpeakFrame
@@ -27,6 +28,7 @@ from pipecat.processors.frame_processor import FrameProcessor
 from pipecat.services.anthropic.llm import AnthropicLLMService, AnthropicThinkingConfig
 from pipecat.services.deepgram.flux.stt import DeepgramFluxSTTService
 from pipecat.services.deepgram.tts import DeepgramTTSService
+from pipecat.services.openai.llm import OpenAILLMService
 from pipecat.transports.base_transport import BaseTransport
 from pipecat.turns.user_mute import FunctionCallUserMuteStrategy
 from pipecat.turns.user_stop import EagerUserTurnStopStrategy, ExternalUserTurnStopStrategy
@@ -36,6 +38,7 @@ from voice_runtime.config import Deployment
 from voice_runtime.failures import ProviderFailureHandler, Transfer
 from voice_runtime.guardrail import Evidence, OutputGuardrail
 from voice_runtime.hours import describe_hours, describe_now
+from voice_runtime.llm_failover import FailoverLLM, LLMFailover
 from voice_runtime.observability import TurnLatencyObserver
 from voice_runtime.tracing import tracer
 from voice_runtime.transcripts import Transcript
@@ -210,9 +213,59 @@ class WatchedDeepgramTTS(DeepgramTTSService):
             yield frame
 
 
+class FallbackOpenAILLM(OpenAILLMService):
+    """OpenAI as the fallback LLM (D42), with the same per-attempt budget and no SDK retries as
+    the primary: a fallback that quietly retries for minutes is no fallback."""
+
+    def __init__(self, *, timeout_s: float, **kwargs: Any) -> None:
+        self._timeout_s = timeout_s
+        super().__init__(**kwargs)
+
+    def create_client(
+        self,
+        api_key: Any = None,
+        base_url: Any = None,
+        organization: Any = None,
+        project: Any = None,
+        default_headers: Any = None,
+        **kwargs: Any,
+    ) -> Any:
+        return AsyncOpenAI(
+            api_key=api_key, base_url=base_url, organization=organization, project=project,
+            default_headers=default_headers, timeout=self._timeout_s, max_retries=0,
+        )  # fmt: skip
+
+
+def build_fallback_llm(d: Deployment, env: Mapping[str, str], prompt: str) -> FrameProcessor:
+    f = d.providers.llm_fallback
+    assert f is not None
+    if f.provider != "openai":
+        raise UnsupportedProviderError(f"llm_fallback {f.provider!r} not supported yet")
+    settings = OpenAILLMService.Settings(
+        model=f.model, system_instruction=prompt, max_completion_tokens=f.max_output_tokens
+    )
+    return FallbackOpenAILLM(
+        api_key=_require(env, "OPENAI_API_KEY"),
+        timeout_s=d.latency_budget.provider_timeout_ms / 1000,
+        settings=settings,
+    )
+
+
+def without_fallback(d: Deployment) -> Deployment:
+    """The deployment on its primary LLM only (live evals measure the primary, D33/D42)."""
+    return d.model_copy(update={"providers": d.providers.model_copy(update={"llm_fallback": None})})
+
+
+def with_fallback(d: Deployment, primary: FrameProcessor, fallback: FrameProcessor) -> FailoverLLM:
+    """Both LLMs behind one switcher; LLMFailover picks per turn and on failure (D42)."""
+    switcher = FailoverLLM(llms=[primary, fallback])  # type: ignore[list-item]
+    switcher.failover = LLMFailover(d, switcher, primary, fallback)
+    return switcher
+
+
 def build_services(
     d: Deployment, env: Mapping[str, str], now: datetime | None = None
-) -> tuple[WatchedFluxSTT, AnthropicLLMService, WatchedDeepgramTTS]:
+) -> tuple[WatchedFluxSTT, FrameProcessor, WatchedDeepgramTTS]:
     p = d.providers
     # The schema allows other vendors; Phase 1 only wires the ones the demo uses.
     chosen = (p.stt.provider, p.llm.provider, p.tts.provider)
@@ -258,6 +311,9 @@ def build_services(
     if TTS_START_AT_CLAUSE:
         # private attribute, no public hook in pipecat 1.15; test_pipeline pins it.
         tts._text_aggregator = ClauseFirstTextAggregator()
+    if p.llm_fallback:
+        fallback = build_fallback_llm(d, env, system_prompt(d, now))
+        return stt, with_fallback(d, llm, fallback), tts
     return stt, llm, tts
 
 
@@ -366,13 +422,16 @@ def build_worker(
         observers=[TurnLatencyObserver(d.customer.id)],
     )
 
+    failover = llm.failover if isinstance(llm, FailoverLLM) else None
     failures = ProviderFailureHandler(
-        worker, d, stt=stt, llm=llm, tts=tts, output=transport.output(), transfer=transfer
-    )
+        worker, d, stt=stt, llm=llm, tts=tts, output=transport.output(), transfer=transfer,
+        failover=failover,
+    )  # fmt: skip
     failures.fallback_audio = fallback_audio
     worker.add_observer(failures)
     worker.add_event_handler("on_pipeline_error", failures.on_pipeline_error)
-    llm.add_event_handler("on_completion_timeout", failures.on_llm_timeout)
+    for service in failover.services if failover else [llm]:
+        service.add_event_handler("on_completion_timeout", failures.on_llm_timeout)
     if isinstance(tts, WatchedDeepgramTTS):
         tts.on_text_sent = failures.tts_text_sent
 
