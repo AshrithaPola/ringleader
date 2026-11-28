@@ -225,7 +225,9 @@ def test_dial_result(status: str, apologizes: bool) -> None:
 
 def test_healthz_and_metrics() -> None:
     with _client() as client:
-        assert client.get("/healthz").json() == {"status": "ok", "deployment": "clinic-demo"}
+        assert client.get("/healthz").json() == {
+            "status": "ok", "deployment": "clinic-demo", "active_calls": 0
+        }  # fmt: skip
         metrics = client.get("/metrics")
         assert metrics.status_code == 200
         assert "ringleader_calls_total" in metrics.text

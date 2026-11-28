@@ -80,6 +80,13 @@ PREFETCH = Counter(
     "used|other_person|late|unused at verification.",
     ["deployment", "outcome"],
 )
+TOOL_LATENCY = Histogram(
+    "ringleader_tool_latency_seconds",
+    "Gateway tool calls, as the runtime waits for them (retries included), per tool.",
+    ["deployment", "tool"],
+    buckets=(0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0),
+)
+DRAINING = Gauge("ringleader_draining", "1 while this instance drains calls before exiting (D44).")
 TRANSFERS = Counter(
     "ringleader_transfers_total",
     "Calls handed to a person: kind warm|cold, outcome started|connected|fallback|caller_gone|failed.",

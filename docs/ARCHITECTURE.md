@@ -56,6 +56,8 @@ flowchart LR
 | `voice_runtime/knowledge.py` | gap | Knowledge docs per deployment: front matter, structure-aware chunks, local embeddings (fastembed, bge-small-en-v1.5), versioned indexing into pgvector, labeled accuracy (D40) |
 | `search_knowledge` (gateway) | gap | Vector search over the token's customer's active docs only; the retrieved chunks back the guardrail (D40) |
 | `lookup_caller` (gateway) + `BaseFlow.start_prefetch` | gap | Caller-number lookup at call start, beside the greeting; context released to the LLM only when verification names the same record (D41) |
+| `voice_runtime/drain.py` | gap | Graceful shutdown: the first SIGTERM stops new calls (health 503), lets active calls finish up to `DRAIN_TIMEOUT_S`, ends the rest with an apology, then exits (D44) |
+| `evals/load.py` | gap | Load test: N concurrent Twilio-protocol callers against a real server process with fake providers; TTFA, gateway latency, loop lag, CPU per level (D44) |
 | `voice_runtime/llm_failover.py` | gap | Fallback LLM behind the same interface (Pipecat `LLMSwitcher`), switched on a timeout or 5xx, circuit breaker per provider and model, per-provider metrics (D42) |
 | evals | 3, gap | Simulated callers; task success, escalation, read-back, entity accuracy, red-team set (scripted agent falls for each attack; the platform must hold), audio conditions for live runs (D29, D33, D43) |
 | `apps/postcall` | 4 | Post-call worker: the Temporal workflow and its load, Presidio, write-results and warehouse steps (D28, D37); the warehouse sinks (D36); the dashboard's warehouse API (D38) |
