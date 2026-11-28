@@ -292,6 +292,10 @@ class LatencyBudget(BaseModel):
     """
     The output guardrail's allocation: the most its check of one clause may add before the clause goes to speech. Measured on every check (span `guardrail.check`, histogram stage `guardrail`).
     """
+    retrieval_ms: Annotated[int | None, Field(ge=5, le=2000)] = 150
+    """
+    Knowledge retrieval's allocation: embedding the question plus the gateway's vector search. Measured on every search (span `knowledge.retrieve`, histogram stage `retrieval`).
+    """
 
 
 class Faq(BaseModel):
@@ -302,11 +306,31 @@ class Faq(BaseModel):
     answer: Annotated[str, Field(min_length=1)]
 
 
+type Doc = Annotated[str, Field(pattern="^[A-Za-z0-9_][A-Za-z0-9_./-]*\\.md$")]
+
+
 class Knowledge(BaseModel):
+    """
+    What the agent may tell callers about the business. `faqs` are short facts always in the prompt; `docs` are versioned knowledge documents, indexed into pgvector and retrieved per question with the search_knowledge tool (D40).
+    """
+
     model_config = ConfigDict(
         extra="forbid",
     )
     faqs: list[Faq] | None = None
+    """
+    Short facts placed in every prompt. Prefer docs for anything longer.
+    """
+    docs: Annotated[list[Doc] | None, Field(min_length=1)] = None
+    """
+    Knowledge documents (Markdown with front matter: doc_id, title, version, effective), relative to this file. Index with `make knowledge-index`.
+    """
+    labeled_set: Annotated[str | None, Field(pattern="^[A-Za-z0-9_][A-Za-z0-9_./-]*\\.ya?ml$")] = (
+        None
+    )
+    """
+    Retrieval accuracy set: caller questions and the chunk that answers each (<doc_id>#<slug>), relative to this file.
+    """
 
 
 class Guardrail(BaseModel):

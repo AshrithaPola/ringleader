@@ -91,6 +91,19 @@ TOOL_GATEWAY_TOKEN=$TOOL_GATEWAY_TOKEN_IT_HELPDESK_DEMO make talk`)
       text and never mentions a password.
 - [ ] "I clicked a phishing link" (keyword) escalates.
 
+**Knowledge retrieval** (D40; tested with the scripted fake LLM, real pgvector and the real
+local model, never with a real caller)
+- [ ] `make seed` indexed both deployments' docs (`knowledge-index` prints the counts).
+- [ ] Ask FAQ and policy questions in your own words ("where do I park?", "is there a fee if I
+      don't show up?", "can my teenager come alone?"). The model calls `search_knowledge` (a
+      `tool call` log line) and answers from the passage, briefly.
+- [ ] A question the docs don't answer: Ava says she doesn't have that information and offers
+      a person, rather than inventing an answer.
+- [ ] `transcript_turns.metadata` has `knowledge` chunk ids on the answering agent turns.
+- [ ] `knowledge.retrieve` spans in Tempo stay within `retrieval_ms` (150); note the typical
+      embed and gateway times.
+- [ ] The helpdesk retrieves only helpdesk docs (try a clinic question on the helpdesk).
+
 **Output guardrail** (D39; tested only with the scripted fake LLM)
 - [ ] On normal calls, count `guardrail rewrote a reply` log lines. Every one should be a real
       unbacked claim. A false positive (a true statement replaced) means a pattern needs work:
@@ -253,6 +266,8 @@ tools and tracing existed (D17).
 - [ ] Flows overhead (context and tool updates per node): no worse than the old numbers beyond
       noise.
 - [ ] Tracing overhead: turn latency with `OTEL_EXPORTER_OTLP_ENDPOINT` set vs empty.
+- [ ] Retrieval: a turn with a `search_knowledge` call, end to end. The extra LLM round trip
+      is the real cost; if it is over about 1.5 s, consider filler or a first-turn prefetch.
 - [ ] Guardrail: `guardrail.check` spans stay within `guardrail_ms` (25) on real replies, and
       ttfa is no worse than with the guardrail removed from the pipeline (D39).
 - [ ] Post-call pass: model load once, then time per call on real transcript lengths.

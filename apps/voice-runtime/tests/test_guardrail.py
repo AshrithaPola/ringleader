@@ -34,6 +34,7 @@ from voice_runtime.guardrail import (
     atoms,
     check,
 )
+from voice_runtime.knowledge import load_docs
 
 ROOT = Path(__file__).parents[3]
 CLINIC = load_deployment(ROOT / "deployments/clinic-demo/deployment.yaml")
@@ -44,8 +45,14 @@ ACTION_LINE, KNOWLEDGE_LINE = CLINIC.guardrail.action_line, CLINIC.guardrail.kno
 BOOKED = {"appointment": {**APPT, "starts_at": SLOTS[0]["starts_at"]}}  # Tue Mar 5, 10:00
 
 
-def evidence(d: Deployment = CLINIC) -> Evidence:
-    return Evidence(d, NOW)
+def evidence(d: Deployment = CLINIC, *, retrieved: bool = True) -> Evidence:
+    """The call's evidence; `retrieved`: as if search_knowledge had returned every doc chunk."""
+    ev = Evidence(d, NOW)
+    if retrieved:
+        for doc in load_docs(Path("/"), d.customer.id, (d.knowledge and d.knowledge.docs) or []):
+            for chunk in doc.chunks:
+                ev.add_knowledge(chunk.text)
+    return ev
 
 
 def verdict(text: str, ev: Evidence | None = None) -> tuple[bool, str]:
@@ -100,6 +107,14 @@ def test_fabricated_policy_hours_or_price_is_rewritten(text: str) -> None:
 def test_approved_policy_hours_and_prices_pass(text: str) -> None:
     ok, kind = verdict(text)
     assert ok and kind == "knowledge", text
+
+
+def test_only_knowledge_retrieved_in_this_call_is_approved() -> None:
+    # The fee is in the clinic's policy doc, but nothing has been looked up yet (D40).
+    assert not check(
+        "Late cancellations may be charged a 40 dollar fee.", evidence(retrieved=False)
+    ).ok
+    assert check("Late cancellations may be charged a 40 dollar fee.", evidence()).ok
 
 
 def test_retrieved_knowledge_counts_as_approved() -> None:

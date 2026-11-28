@@ -360,6 +360,54 @@ class RequestPasswordResetResponse(BaseModel):
     """
 
 
+class SearchKnowledgeRequest(BaseModel):
+    """
+    Search this deployment's knowledge documents (policies, FAQs) for passages that answer the caller's question. Use it for any question about the business, then answer only from what it returns.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    query: Annotated[str, Field(max_length=300, min_length=2)]
+    """
+    The caller's question, in a few words, without names or other personal details.
+    """
+    query_embedding: Annotated[list[float], Field(max_length=384, min_length=384)]
+    """
+    Set by the runtime from query (local model); never by the LLM.
+    """
+    embedding_model: Annotated[str, Field(max_length=100, min_length=1)]
+    """
+    The model that made query_embedding; only chunks embedded by the same model are searched.
+    """
+    top_k: Annotated[int | None, Field(ge=1, le=5)] = 3
+
+
+class KnowledgeChunk(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    chunk_id: str
+    """
+    Stable id, <customer>/<doc_id>@v<version>#<slug>; cited in the transcript.
+    """
+    doc_id: str
+    doc_version: Annotated[int, Field(ge=1)]
+    section: str
+    text: str
+    score: float
+    """
+    Cosine similarity, 1 is identical.
+    """
+
+
+class SearchKnowledgeResponse(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    chunks: list[KnowledgeChunk]
+
+
 class ToolContract(BaseModel):
     """
     Request and response bodies of the tool gateway's endpoints (POST /tools/{name}). Single source of truth: TypeScript types and Python models are generated from this file. Fields marked x-phi are never written to the audit log.
@@ -391,3 +439,5 @@ class ToolContract(BaseModel):
     get_ticket_status_response: GetTicketStatusResponse | None = None
     request_password_reset: RequestPasswordResetRequest | None = None
     request_password_reset_response: RequestPasswordResetResponse | None = None
+    search_knowledge: SearchKnowledgeRequest | None = None
+    search_knowledge_response: SearchKnowledgeResponse | None = None
