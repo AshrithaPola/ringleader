@@ -27,10 +27,14 @@ flowchart LR
     rt -->|/metrics| prom[Prometheus] --> graf[Grafana]
     rt -->|transcripts| pg
 
-    subgraph post[Post-call path · minutes, never blocks a call]
-        pg -->|redacted batch export| sf[(Snowflake<br/>Cortex)]
+    subgraph post[Post-call plane · minutes, never blocks a call]
+        rt -.->|call ended| temporal[Temporal<br/>one workflow per call]
+        temporal --> workers[post-call worker<br/>+ crew worker]
+        workers <--> pg
+        workers --> wh[(Warehouse<br/>DuckDB or Snowflake)]
     end
-    dash[dashboard] --> pg
+    dash[dashboard] --> gw
+    dash --> whapi[warehouse API] --> wh
 ```
 
 ## Components
@@ -45,8 +49,12 @@ flowchart LR
 | `deployments/it-helpdesk-demo` | 2 | Second customer: ticketing tools, conversation graph in YAML (D26) |
 | `deployments/clinic-demo` `flow:` | 2 | The clinic's graph, moved from code into YAML (D31); no built-in graph remains |
 | evals | 3 | Simulated callers; latency, task success, escalation precision/recall |
-| Snowflake | 4 | Post-call analytics only |
-| `apps/dashboard` | 5 | Operator UI: calls, redacted transcripts, outcomes, config; reads the gateway's read-only admin API (D30) |
+| `apps/postcall` | 4 | Post-call worker: the Temporal workflow and its load, Presidio, write-results and warehouse steps (D28, D37); the warehouse sinks (D36); the dashboard's warehouse API (D38) |
+| `apps/postcall-crew` | 4 | CrewAI crew (summary, QA audit, follow-up draft) and its Temporal worker, in its own environment (D34) |
+| `packages/postcall-models` | 4 | The crew's contract as Pydantic models, shared by both environments |
+| Temporal | 4 | Runs one post-call workflow per call: retries, resumption, history (D37) |
+| Warehouse (DuckDB / Snowflake) | 4 | Post-call analytics only: redacted calls and crew results; Cortex functions and Cortex Analyst on Snowflake (D36) |
+| `apps/dashboard` | 5 | Operator UI: calls, redacted transcripts, outcomes, config (gateway admin API, D30); per-call QA and a QA overview (warehouse API, D38) |
 
 ## Why Snowflake is never on the live path
 
@@ -54,6 +62,53 @@ A voice turn has roughly 300–800 ms from the end of caller speech to first age
 feels laggy. STT finalization, LLM first token and TTS first byte already consume most of that.
 Warehouse queries are seconds, not milliseconds. So the live path only touches Postgres
 (single-digit ms indexed lookups), and Snowflake receives redacted data after the call ends.
+
+## Post-call plane (Phase 4)
+
+Everything after the caller hangs up, none of it on the latency path (D34–D38).
+
+```mermaid
+flowchart TB
+    rt[voice-runtime] -->|1 save transcript<br/>rule-redacted| pg[(Postgres)]
+    rt -->|2 call-ended event<br/>inside the call's span| t[Temporal<br/>PostCallWorkflow<br/>id postcall-&lt;call id&gt;]
+
+    subgraph w[post-call worker · main environment]
+        a1[load_transcript]
+        a2[redact<br/>Presidio pass]
+        a4[write_results<br/>rule redactor again]
+        a5[load_warehouse]
+    end
+    subgraph c[crew worker · own environment, task queue postcall-crew]
+        a3[run_crew<br/>summarizer · QA auditor · follow-up writer]
+    end
+
+    t --> a1 --> a2 --> a3 --> a4 --> a5
+    pg --> a1
+    a2 -->|redacted_transcripts| pg
+    a3 <-->|redacted text only| llm[Claude Haiku<br/>from post_call.llm]
+    a4 -->|call_analyses| pg
+    a5 -->|replace the call's rows| wh[(WarehouseSink<br/>local DuckDB / Snowflake)]
+    cfg[/deployment.yaml post_call:<br/>model · QA checklist · follow-up · sink/] -.-> a2 & a5
+    wh --> api[warehouse API] --> dash[dashboard<br/>per-call QA · QA overview]
+    wh --> cortex[Snowflake Cortex<br/>AI_CLASSIFY · AI_SENTIMENT · AI_AGG<br/>Cortex Analyst semantic view]
+    t -.->|metrics| prom[Prometheus → Grafana]
+    t -.->|spans in the call's trace| tempo[Tempo]
+```
+
+- **One workflow per call**, started by name when the transcript is saved. A repeated event
+  joins the same workflow (D37).
+- **Each step retries with backoff and is idempotent.** Temporal's history lets a new worker
+  resume at the step that failed; each step's own idempotency (upserts, replace-by-call) means
+  even a re-run of the whole workflow adds no rows. A stored crew result skips the crew, so a
+  call is never paid for twice.
+- **Two environments.** CrewAI pins pydantic and openai below the platform's, so the crew has
+  its own uv project and its own worker. The contract between them is `postcall_models` (D34).
+- **Redacted text only,** enforced at three points: the crew's input can only be built from
+  `redacted_transcripts` and is typed `rules+presidio`; the result is rule-redacted again
+  before storing; the warehouse loads only redacted turns and tool outcomes.
+- **Config, not code.** The model, the QA checklist, the follow-up channel and instructions,
+  and the warehouse sink come from each deployment's `post_call`. A guard test fails if
+  post-call code names a customer, persona or checklist item.
 
 ## Data model (Phase 0)
 
@@ -81,8 +136,11 @@ and how each hop is protected. (Designed with HIPAA in mind; not a compliance cl
 | Tool gateway audit log | Who did what to which record | Record IDs, not values: names, DOBs and free text become placeholders before insert; append-only trigger (D23) |
 | Gateway call sessions | Which patient a call verified as | A patient id per call id; no names or dates |
 | Transcripts table (Phase 1) | Redacted conversation | Rule-based redaction before insert (D18); names said without a cue can slip through, so treat the table as PHI |
-| `redacted_transcripts` (Phase 4) | Much less | Transcripts after both passes (rules at insert, Presidio post-call, D28); the only source the Snowflake export will read |
-| Snowflake (Phase 4) | **None** | Only redacted transcripts (per `pii_redaction`) and outcome labels |
+| `redacted_transcripts` (Phase 4) | Much less | Transcripts after both passes (rules at insert, Presidio post-call, D28); the only transcript source for the crew and the warehouse |
+| Temporal workflow history (Phase 4) | Much less | Step inputs and outputs are kept in the history: the crew's input (redacted transcript) and its result. Never raw text. Dev server: SQLite in a Docker volume; a real deployment needs Temporal's data encryption (a payload codec) or a BAA-covered Temporal Cloud |
+| Crew model provider (Phase 4) | Much less | Only text redacted by both passes, plus the checklist; same BAA and zero-retention rule as the live providers. CrewAI's own telemetry is off (D34) |
+| `call_analyses` (Phase 4) | Much less | The crew's result, run through the rule redactor once more before storing; the follow-up draft is never sent |
+| Warehouse: DuckDB or Snowflake (Phase 4) | **Minimal** | Only redacted transcripts, tool names and outcomes (no request bodies), and crew results; Snowflake via a key-pair service user with insert/delete only (D36) |
 | Metrics / Grafana | **None** | Labels are `customer_id`, provider, outcome; never caller data |
 
 Verification gates every tool that reads or changes a patient record. The gateway enforces it

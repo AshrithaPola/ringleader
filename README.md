@@ -32,8 +32,8 @@ commit) is in [CONTRIBUTING.md](CONTRIBUTING.md).
 | 1 | Twilio → Pipecat pipeline, barge-in, per-turn latency metrics, transcripts | ⏳ built and tested with mocks; first live phone call pending |
 | 2 | TypeScript tool gateway: verify/lookup/search/book/reschedule/cancel/escalate, auth, audit log; true warm transfer (Ava briefs the front desk in a Twilio conference before connecting the caller) alongside Pipecat Flows | ⏳ built and tested with mocks (gateway, Flows graph, warm transfer); live checks pending ([LIVE_VERIFICATION](docs/LIVE_VERIFICATION.md)) |
 | 3 | Evals: simulated callers, p50/p95 time-to-first-audio, task success, escalation P/R | ⏳ harness, scenarios and scorers built; CI gates on the fake-LLM run; live run pending keys |
-| 4 | Snowflake post-call analytics: second redaction pass with Microsoft Presidio in the post-call plane (names without a cue, bare-digit dates, symptoms and medications) before anything reaches Snowflake; Cortex intent/sentiment | ⏳ Presidio pass built (`make postcall`, D28; large spaCy model in production, small in CI, D32); Snowflake export not started |
-| 5 | React dashboard: live calls, transcripts, outcomes, per-customer config | ⏳ calls list, call detail (redacted transcript, outcome, transfers, trace link), config viewer on a read-only gateway API (`make dashboard`, D30); live updates and sign-in not started |
+| 4 | Post-call plane: Temporal workflow per call, Presidio second redaction pass, CrewAI crew (summary, QA audit against each deployment's checklist, follow-up draft), warehouse (DuckDB locally, Snowflake with Cortex and a Cortex Analyst semantic view) | ✅ done in code, tested with fakes and mocks (D28, D32, D34–D38); real model, real transcripts and a Snowflake account pending ([LIVE_VERIFICATION](docs/LIVE_VERIFICATION.md) step 7) |
+| 5 | React dashboard: live calls, transcripts, outcomes, per-customer config | ⏳ calls list, call detail (redacted transcript, outcome, transfers, trace link), config viewer on a read-only gateway API (`make dashboard`, D30), per-call QA and a QA overview from the warehouse (D38); live updates and sign-in not started |
 
 ## Evals
 
