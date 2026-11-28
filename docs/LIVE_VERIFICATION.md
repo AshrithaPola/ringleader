@@ -222,6 +222,12 @@ number in at least one of them. The redaction has only been tested on hand-writt
       draft keeps `[PLACEHOLDER]`s and invents nothing, and `usage.source` is `provider`.
       Compare `usage.usd` with `make crew-plan`'s estimate.
 
+**Snowflake** (D36; mock-tested only, never connected)
+- [ ] Follow README "Snowflake setup" on a trial account; load one call with a deployment set
+      to `sink: snowflake`, then load it again: row counts don't change.
+- [ ] Run `02_cortex_examples.sql` and `03_semantic_view.sql` (check the `__table` convention in
+      verified queries), then ask Cortex Analyst its three onboarding questions.
+
 **Dashboard** (D30; `make dashboard`, then open http://127.0.0.1:5173)
 - [ ] The test calls are listed with the right outcome.
 - [ ] A call's detail page shows only redacted text; turns the post-call pass hasn't reached

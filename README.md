@@ -94,6 +94,57 @@ make crew-plan     # dry run: estimated cost per call per deployment; CALLS=200 
 
 A typical call is estimated at about $0.0008 with Claude Haiku 5.5 (list prices, 2026-11-27).
 
+## Warehouse
+
+Each finished call, its redacted transcript, its tool events and the crew's results are loaded
+into a warehouse through one interface, `WarehouseSink` (D36). Each deployment picks the sink in
+`post_call.warehouse`:
+
+- `sink: local`: a DuckDB file (`WAREHOUSE_PATH`, default `data/warehouse.duckdb`). Dev and CI;
+  both demos use it, and the dashboard reads it.
+- `sink: snowflake`: Snowflake with key-pair auth. Tested with a mocked connector only.
+
+Both use the same tables: `RAW.CALLS`, `RAW.TRANSCRIPT_TURNS`, `RAW.TOOL_EVENTS`,
+`CURATED.CALL_SUMMARIES`, `CURATED.QA_SCORES`, `CURATED.QA_CHECKS` and
+`CURATED.FOLLOWUP_DRAFTS`. Loading a call twice replaces its rows rather than duplicating them.
+
+### Snowflake setup (not yet verified)
+
+> **Not yet verified.** These steps and the SQL in [`infra/snowflake/`](infra/snowflake) follow
+> Snowflake's documentation as of 2026-11-27 but have not been run against a real account.
+
+1. **Account.** Sign up for a free trial at https://signup.snowflake.com (30 days of credits).
+   Pick a region where Cortex AI functions run (for example AWS us-west-2 or us-east-1), or
+   enable cross-region inference. Note the account identifier (`<org>-<account>`).
+2. **Key pair for the loader** (no password; the user is `TYPE = SERVICE`):
+   ```bash
+   mkdir -p ~/.snowflake && cd ~/.snowflake
+   openssl genrsa 2048 | openssl pkcs8 -topk8 -v2 aes256 -inform PEM -out rsa_key.p8   # asks for a passphrase
+   openssl rsa -in rsa_key.p8 -pubout -out rsa_key.pub
+   chmod 600 rsa_key.p8
+   ```
+3. **Role, warehouse, database, schemas and user.** In a Snowsight worksheet as `ACCOUNTADMIN`,
+   paste [`00_setup.sql`](infra/snowflake/00_setup.sql), put the body of `rsa_key.pub` (without
+   the BEGIN/END lines) in place of `<LOADER_PUBLIC_KEY>`, and run it. It creates an
+   extra-small warehouse `RINGLEADER_WH` that suspends after 60 s, the `RINGLEADER` database
+   with `RAW` and `CURATED` schemas, a `RINGLEADER_LOADER` role that can only select, insert and
+   delete rows, a `RINGLEADER_ANALYST` role with `SNOWFLAKE.CORTEX_USER`, and the loader user.
+4. **Tables:** run [`01_tables.sql`](infra/snowflake/01_tables.sql).
+5. **Point a deployment at it** in `deployment.yaml`:
+   ```yaml
+   post_call:
+     warehouse: {sink: snowflake, database: RINGLEADER, warehouse: RINGLEADER_WH, role: RINGLEADER_LOADER}
+   ```
+   and in `.env`: `SNOWFLAKE_ACCOUNT`, `SNOWFLAKE_USER=RINGLEADER_LOADER`,
+   `SNOWFLAKE_PRIVATE_KEY_PATH=~/.snowflake/rsa_key.p8` (an absolute path) and
+   `SNOWFLAKE_PRIVATE_KEY_PASSPHRASE`.
+6. **Cortex:** [`02_cortex_examples.sql`](infra/snowflake/02_cortex_examples.sql) has
+   `AI_CLASSIFY`, `AI_SENTIMENT`, `AI_AGG` and `AI_SUMMARIZE_AGG` queries over the calls (they
+   bill Cortex credits per token, so start with the `LIMIT`s).
+   [`03_semantic_view.sql`](infra/snowflake/03_semantic_view.sql) creates the Cortex Analyst
+   semantic view from [`semantic_model.yaml`](infra/snowflake/semantic_model.yaml), with three
+   verified questions to start from.
+
 ## Two customers, one platform
 
 The same code serves two very different businesses. Each is one `deployment.yaml`:
