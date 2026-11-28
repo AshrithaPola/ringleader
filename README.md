@@ -94,6 +94,24 @@ make crew-plan     # dry run: estimated cost per call per deployment; CALLS=200 
 
 A typical call is estimated at about $0.0008 with Claude Haiku 5.5 (list prices, 2026-11-27).
 
+## Post-call workflow
+
+When a call's transcript is saved, the voice runtime starts one Temporal workflow for that call
+(D37): load the transcript → Presidio redaction → the crew → write results → load the warehouse.
+Each step retries with backoff and is safe to run twice. A worker that dies mid-workflow is
+replaced by the next one, which resumes at the step that failed.
+
+```bash
+make up                                 # includes Temporal; UI on http://localhost:8233
+make worker                             # the workflow and every step but the crew
+POSTCALL_CREW_LLM=fake make crew-worker # the crew on the fake LLM (drop the variable for the real model)
+make postcall-start PENDING=50          # start workflows for saved calls that have none
+```
+
+Set `TEMPORAL_ADDRESS` in `.env` for the runtime to start workflows itself. Grafana's "post-call
+workflows" dashboard shows ok and failed counts per customer, step failures and step durations;
+each workflow's spans sit inside its call's trace in Tempo.
+
 ## Warehouse
 
 Each finished call, its redacted transcript, its tool events and the crew's results are loaded

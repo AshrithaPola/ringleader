@@ -10,12 +10,14 @@ from loguru import logger
 from pipecat.transports.base_transport import BaseTransport
 from pipecat.workers.runner import WorkerRunner
 
+from postcall_models import CallEnded
 from voice_runtime.config import Deployment
 from voice_runtime.failures import Transfer, fallback_message, render_fallback_audio
 from voice_runtime.flows import BaseFlow, WarmTransfer, flow_for
 from voice_runtime.gateway import GatewayClient, GatewaySettings
 from voice_runtime.observability import ACTIVE_CALLS, CALLS, ERRORS
 from voice_runtime.pipeline import ServicesFactory, build_services, build_worker
+from voice_runtime.postcall import CallEvents, call_events
 from voice_runtime.redaction import redactor_for
 from voice_runtime.tracing import current_ids, tracer
 from voice_runtime.transcripts import Transcript, Turn, save_transcript
@@ -59,8 +61,10 @@ async def run_call(
     gateway: GatewaySettings | None = None,
     gateway_client: GatewayClient | None = None,
     warm_transfer: WarmTransfer | None = None,
+    events: CallEvents | None = None,
 ) -> None:
-    """gateway: the tool gateway to use (a client is made per call); gateway_client: a ready one."""
+    """events: where the call-ended event goes (default: Temporal if TEMPORAL_ADDRESS is set).
+    gateway: the tool gateway to use (a client is made per call); gateway_client: a ready one."""
     transcript = Transcript(call_id, deployment.customer.id, channel=channel)
     client = gateway_client or (
         GatewayClient(gateway, call_id, deployment_id=deployment.customer.id) if gateway else None
@@ -121,18 +125,36 @@ async def run_call(
             if flow:
                 flow.close()
             logger.info("call ended", turns=len(transcript.turns))
-            await _save(transcript, deployment)
+            if await _save(transcript, deployment):
+                # Still inside the call span: the post-call spans join this call's trace.
+                await _post_call(transcript, deployment, events or call_events(env))
 
 
-async def _save(transcript: Transcript, deployment: Deployment) -> None:
+async def _save(transcript: Transcript, deployment: Deployment) -> bool:
     dsn = os.environ.get("DATABASE_URL")
     if not dsn:
         logger.warning("DATABASE_URL not set; transcript not saved")
-        return
+        return False
     try:
         await asyncio.to_thread(save_transcript, dsn, transcript, redactor_for(deployment))
         logger.info("transcript saved", turns=len(transcript.turns))
+        return True
     except Exception as e:  # the call is over; a lost transcript must not crash the server
         ERRORS.labels(deployment.customer.id, "transcript_store").inc()
         # Type only: a database error message can quote the row it rejected.
         logger.error("transcript save failed", error=type(e).__name__)
+        return False
+
+
+async def _post_call(transcript: Transcript, deployment: Deployment, events: CallEvents) -> None:
+    """The call-ended event (D37). Only after the save: the workflow reads the saved call."""
+    ev = CallEnded(
+        call_id=transcript.call_id,
+        customer_id=deployment.customer.id,
+        trace_id=transcript.trace_id,
+    )
+    try:
+        await events.call_ended(ev)
+    except Exception as e:  # Temporal down: the call is saved; a backfill can start it later
+        ERRORS.labels(deployment.customer.id, "postcall_trigger").inc()
+        logger.error("post-call workflow not started", error=type(e).__name__)

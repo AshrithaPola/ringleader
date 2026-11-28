@@ -12,6 +12,9 @@ import voice_runtime.observability  # noqa: F401  registers the metrics
 DASHBOARDS = sorted(
     (Path(__file__).parents[3] / "infra/grafana/provisioning/dashboards").glob("*.json")
 )
+# Queries Temporal's worker metrics, not the runtime's: checked against a real worker's scrape
+# in apps/postcall/tests/test_workflow.py.
+RUNTIME_DASHBOARDS = [p for p in DASHBOARDS if p.name != "postcall.json"]
 SUFFIXES = ("_bucket", "_count", "_sum", "_total", "_created")
 
 
@@ -23,7 +26,7 @@ def exported() -> set[str]:
     return names
 
 
-@pytest.mark.parametrize("path", DASHBOARDS, ids=lambda p: p.name)
+@pytest.mark.parametrize("path", RUNTIME_DASHBOARDS, ids=lambda p: p.name)
 def test_dashboard_metrics_exist(path: Path) -> None:
     dashboard = json.loads(path.read_text())
     used = set(re.findall(r"\bringleader_[a-z_]+", json.dumps(dashboard)))

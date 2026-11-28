@@ -59,6 +59,20 @@ services:
     command: ["-config.file=/etc/loki/local-config.yaml"]
     ports: ["127.0.0.1:3100:3100"]
 
+  # Post-call workflows (D37): Temporal's dev server, with its web UI on :8233. State is a SQLite
+  # file in a volume, so workflows survive a restart. The workers run on the host.
+  temporal:
+    image: temporalio/temporal:1.10.1
+    command: ["server", "start-dev", "--ip", "0.0.0.0", "--db-filename", "/var/temporal/temporal.db"]
+    user: root  # the image's user can't write a fresh named volume
+    volumes: [temporal-data:/var/temporal]
+    ports: ["127.0.0.1:7233:7233", "127.0.0.1:8233:8233"]
+    healthcheck:
+      test: ["CMD", "temporal", "operator", "cluster", "health", "--address", "127.0.0.1:7233"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
   prometheus:
     image: prom/prometheus:v3.15.1
     volumes: [./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro]
@@ -77,3 +91,4 @@ services:
 volumes:
   pgdata:
   tempo-data:
+  temporal-data:

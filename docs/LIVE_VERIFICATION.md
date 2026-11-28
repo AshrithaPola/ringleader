@@ -222,6 +222,14 @@ number in at least one of them. The redaction has only been tested on hand-writt
       draft keeps `[PLACEHOLDER]`s and invents nothing, and `usage.source` is `provider`.
       Compare `usage.usd` with `make crew-plan`'s estimate.
 
+**Post-call workflow** (D37; run locally against the dev server with the fake crew only)
+- [ ] With `TEMPORAL_ADDRESS` set, `make worker` and `make crew-worker` running, a browser call
+      ends and its workflow appears in the Temporal UI (http://localhost:8233) and completes.
+- [ ] Grafana's "post-call workflows" dashboard counts it; Tempo shows RunWorkflow and the five
+      RunActivity spans inside the call's trace.
+- [ ] Stop `make crew-worker` mid-call, end the call, start it again: the workflow waits, then
+      finishes without redoing the earlier steps.
+
 **Snowflake** (D36; mock-tested only, never connected)
 - [ ] Follow README "Snowflake setup" on a trial account; load one call with a deployment set
       to `sink: snowflake`, then load it again: row counts don't change.

@@ -274,3 +274,12 @@ commit. Built in dependency order (D35): crew, warehouse, workflow, dashboard, d
   examples, and a Cortex Analyst semantic view (Snowflake now recommends semantic views over
   stage YAML). README Snowflake setup marked "not yet verified". Decision D36. Tests: Python 427
   (20 new), gateway 92, dashboard 9, crew 17.
+- **Item 3 merged** as PR #17 after CI passed on its final commit.
+- **Item 1, Temporal workflow** (branch `temporal-workflow`). The call-ended event starts one
+  workflow per call. Steps: load → Presidio → crew (on its own task queue and worker, in the
+  crew's environment) → write results → warehouse. Per-step retries with backoff; every step
+  idempotent; a stored result skips the crew on a re-run. Tests on Temporal's test server
+  cover a worker dying midway (the next resumes at the failed step), retries, one workflow per
+  call, the outcome metric and trace linking. Real Postgres and DuckDB re-runs duplicate
+  nothing. Grafana dashboard checked against a real worker's metrics. Also run end to end
+  against the compose dev server with both workers (crew on the fake LLM). Decision D37.
