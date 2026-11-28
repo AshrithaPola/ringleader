@@ -15,6 +15,8 @@ import { ToolFailure } from "../errors.js";
 import { isoInZone, withinBusinessHours } from "../hours.js";
 import type { ToolName } from "../contract.js";
 import { KNOWLEDGE_HANDLERS } from "./knowledge.js";
+import { PREFETCH_HANDLERS } from "./prefetch.js";
+import { subjectRef } from "./subject.js";
 import { TICKETING_HANDLERS } from "./ticketing.js";
 
 export interface ToolContext {
@@ -301,7 +303,11 @@ const SCHEDULING_HANDLERS = {
         [ctx.callId, patientId, ctx.now],
       );
       ctx.audit.patientId = patientId;
-      return { verified: true, attempts_remaining: max - session.verification_attempts };
+      return {
+        verified: true,
+        attempts_remaining: max - session.verification_attempts,
+        subject_ref: subjectRef(ctx.callId, patientId),
+      };
     }
     // No match, or two patients with the same name and birthday: never guess.
     const used = session.verification_attempts + 1;
@@ -437,6 +443,7 @@ export const HANDLERS: Record<ToolName, Handler> = {
   ...SCHEDULING_HANDLERS,
   ...TICKETING_HANDLERS,
   ...KNOWLEDGE_HANDLERS,
+  ...PREFETCH_HANDLERS,
 };
 
 /** Stable hash of a request without its idempotency key: a reused key must carry the same body. */

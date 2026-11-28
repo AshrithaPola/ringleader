@@ -9,6 +9,7 @@
 import type * as T from "../generated/tools.js";
 import { ToolFailure } from "../errors.js";
 import type { Handler, ToolContext } from "./handlers.js";
+import { subjectRef } from "./subject.js";
 
 const OPEN_STATUSES = ["open", "in_progress", "waiting_on_user"];
 const LIST_LIMIT = 5;
@@ -72,7 +73,7 @@ export const TICKETING_HANDLERS = {
         [ctx.callId, id, ctx.now],
       );
       ctx.audit.employeeId = id;
-      return { verified: true, attempts_remaining: max - used };
+      return { verified: true, attempts_remaining: max - used, subject_ref: subjectRef(ctx.callId, id) };
     }
     await ctx.db.query(
       `update call_sessions set verification_attempts = $2, verified_employee_id = null,

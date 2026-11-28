@@ -55,6 +55,7 @@ flowchart LR
 | `voice_runtime/guardrail.py` | gap | Output guardrail between LLM and TTS: commitments need this call's tool results or approved knowledge, or they become a safe line (D39) |
 | `voice_runtime/knowledge.py` | gap | Knowledge docs per deployment: front matter, structure-aware chunks, local embeddings (fastembed, bge-small-en-v1.5), versioned indexing into pgvector, labeled accuracy (D40) |
 | `search_knowledge` (gateway) | gap | Vector search over the token's customer's active docs only; the retrieved chunks back the guardrail (D40) |
+| `lookup_caller` (gateway) + `BaseFlow.start_prefetch` | gap | Caller-number lookup at call start, beside the greeting; context released to the LLM only when verification names the same record (D41) |
 | evals | 3 | Simulated callers; latency, task success, escalation precision/recall |
 | `apps/postcall` | 4 | Post-call worker: the Temporal workflow and its load, Presidio, write-results and warehouse steps (D28, D37); the warehouse sinks (D36); the dashboard's warehouse API (D38) |
 | `apps/postcall-crew` | 4 | CrewAI crew (summary, QA audit, follow-up draft) and its Temporal worker, in its own environment (D34) |
@@ -148,6 +149,7 @@ and how each hop is protected. (Designed with HIPAA in mind; not a compliance cl
 | Crew model provider (Phase 4) | Much less | Only text redacted by both passes, plus the checklist; same BAA and zero-retention rule as the live providers. CrewAI's own telemetry is off (D34) |
 | `call_analyses` (Phase 4) | Much less | The crew's result, run through the rule redactor once more before storing; the follow-up draft is never sent |
 | Warehouse: DuckDB or Snowflake (Phase 4) | **Minimal** | Only redacted transcripts, tool names and outcomes (no request bodies), and crew results; Snowflake via a key-pair service user with insert/delete only (D36) |
+| Prefetched caller context (D41) | Appointments or tickets of whoever owns the calling number | Read through the gateway (audited, number as `[PHONE]`), held in the call's memory and never in the LLM context, logs or spans until verification returns the same `subject_ref`; dropped otherwise and at call end |
 | Knowledge docs and `knowledge_chunks` (D40) | **None** | The business's own published text; the caller's question is embedded in-process and never stored (the audit row keeps `[TEXT]` and `[EMBEDDING]`); citations are chunk ids |
 | Metrics / Grafana | **None** | Labels are `customer_id`, provider, outcome; never caller data |
 
@@ -236,6 +238,35 @@ A changed doc must bump its `version`: the indexer refuses changed content under
 version, keeps old versions inactive (so a past call's citation still resolves), and retires
 docs a deployment no longer lists. The customer comes from the gateway token, so one
 customer's call can never retrieve another's chunks.
+
+## Caller context prefetch (D41)
+
+```mermaid
+sequenceDiagram
+    participant T as Twilio
+    participant RT as voice-runtime
+    participant GW as tool-gateway
+    participant LLM
+    T->>RT: stream start (caller number, bound into the stream token)
+    par greeting
+        RT->>T: greeting audio (never waits)
+    and prefetch
+        RT->>GW: lookup_caller {phone} (read-only)
+        GW-->>RT: matched, subject_ref, read-tool answers
+        Note over RT: held in the flow, not in the LLM context
+    end
+    LLM->>RT: verify_caller {name, DOB}
+    RT->>GW: verify_caller
+    GW-->>RT: verified, subject_ref
+    alt same subject_ref
+        RT->>LLM: next node + "already looked up: ..." (ids now on offer)
+    else different person, late or nothing
+        RT->>LLM: next node as usual
+    end
+```
+
+Caller ID can be spoofed, so the lookup never verifies anyone. It doesn't touch the session's
+verified fields, and every write still needs the gateway's verified session.
 
 ## Tool call path (Phase 2)
 

@@ -448,3 +448,18 @@ at the top of this log, and "QUEUE COMPLETE" at the end.
   gateway and labeled accuracy with the real model), gateway 98 (6 new: scoping, versions, model
   filter, audit placeholders), evals 16/16 (2 new policy scenarios, new `knowledge_grounded`
   scorer).
+- **Gap 2 merged** as PR #23 after CI passed on its final commit (6e36e4b), including the
+  pgvector image and the model download in CI.
+
+### Gap 3: caller context prefetch
+- Branch `caller-prefetch`. `lookup_caller` (runtime-only, read-only) in the contract and the
+  gateway. It matches one record by phone and returns the answers of the read tools listed in
+  `prefetches`, plus a per-call `subject_ref`. Both verification tools now return the same ref
+  on success. The greet handler starts the lookup as a task and speaks the greeting
+  immediately. The flow keeps the result from the LLM and releases it only when verification
+  returns the same ref; otherwise it is dropped. The caller number reaches the stream from the
+  signed webhook as a TwiML parameter bound into the stream token. Decision D41.
+- Tests: Python 556 (9 in `test_prefetch.py`: greeting first while the lookup is slow,
+  timeouts and errors harmless, release only to the same person, nothing seen by the LLM before
+  verification, writes still gated, a contract test through the real gateway; 8 in
+  `test_phone.py` for the number and the token), gateway 103 (5 new), evals 16/16.

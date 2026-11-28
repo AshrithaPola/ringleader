@@ -53,6 +53,12 @@ GUARDRAIL = Counter(
     "Output guardrail checks (D39): verdict pass|rewrite, kind none|action|knowledge.",
     ["deployment", "verdict", "kind"],
 )
+PREFETCH = Counter(
+    "ringleader_prefetch_total",
+    "Caller-number lookups (D41): matched|no_match|timeout|error at call start; then "
+    "used|other_person|late|unused at verification.",
+    ["deployment", "outcome"],
+)
 TRANSFERS = Counter(
     "ringleader_transfers_total",
     "Calls handed to a person: kind warm|cold, outcome started|connected|fallback|caller_gone|failed.",

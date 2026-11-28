@@ -39,6 +39,7 @@ DIAL_RESULT_PATH = "/twilio/dial-result"
 SAMPLE_RATE = 8000  # Twilio media streams are 8 kHz mu-law
 TOKEN_TTL_S = 120  # Twilio opens the stream within seconds of fetching the TwiML
 START_TIMEOUT_S = 10
+E164 = re.compile(r"\+[1-9][0-9]{6,14}")
 DIAL_TIMEOUT_S = 25  # how long the front desk phone rings
 NO_ANSWER = f"Sorry, no one could take your call. {CALL_BACK}"
 
@@ -81,24 +82,36 @@ class SettingsError(ValueError):
     pass
 
 
-def stream_token(secret: str, call_sid: str, expires: int) -> str:
-    mac = hmac.new(secret.encode(), f"{call_sid}:{expires}".encode(), sha256).hexdigest()
+def stream_token(secret: str, call_sid: str, expires: int, caller: str = "") -> str:
+    """caller: the calling number, bound into the token so the stream can't be told another (D41)."""
+    message = f"{call_sid}:{caller}:{expires}" if caller else f"{call_sid}:{expires}"
+    mac = hmac.new(secret.encode(), message.encode(), sha256).hexdigest()
     return f"{expires}.{mac}"
 
 
-def valid_stream_token(secret: str, call_sid: str, token: str, now: float) -> bool:
+def valid_stream_token(
+    secret: str, call_sid: str, token: str, now: float, caller: str = ""
+) -> bool:
     expires, _, _ = token.partition(".")
     if not (expires.isascii() and expires.isdigit()) or int(expires) < now:
         return False
-    expected = stream_token(secret, call_sid, int(expires))
+    expected = stream_token(secret, call_sid, int(expires), caller)
     return hmac.compare_digest(expected.encode(), token.encode())
 
 
-def voice_twiml(settings: TwilioSettings, call_sid: str, now: float) -> str:
+def caller_number(raw: str | None) -> str:
+    """Twilio's From when it is a real E.164 number; "" for anonymous, client: or sip: callers."""
+    return raw if raw and E164.fullmatch(raw) else ""
+
+
+def voice_twiml(settings: TwilioSettings, call_sid: str, now: float, caller: str = "") -> str:
+    """caller: the signed webhook's From, passed to the stream for the context prefetch (D41)."""
     connect = Connect()
     stream = connect.stream(url=settings.stream_url)
-    token = stream_token(settings.auth_token, call_sid, int(now) + TOKEN_TTL_S)
+    token = stream_token(settings.auth_token, call_sid, int(now) + TOKEN_TTL_S, caller)
     stream.parameter(name="token", value=token)
+    if caller:
+        stream.parameter(name="caller", value=caller)
     response = VoiceResponse()
     response.append(connect)
     return str(response)
@@ -168,8 +181,11 @@ def authorized_stream(start: dict[str, Any], settings: TwilioSettings, now: floa
     return (
         start.get("accountSid") == settings.account_sid
         and isinstance(start.get("streamSid"), str)
-        and valid_stream_token(settings.auth_token, call_sid, str(params.get("token", "")), now)
-    )
+        and valid_stream_token(
+            settings.auth_token, call_sid, str(params.get("token", "")), now,
+            caller_number(str(params.get("caller", ""))),
+        )
+    )  # fmt: skip
 
 
 def media_transport(websocket: WebSocket, stream_sid: str) -> FastAPIWebsocketTransport:
@@ -195,7 +211,7 @@ def media_transport(websocket: WebSocket, stream_sid: str) -> FastAPIWebsocketTr
 def twilio_router(
     deployment: Deployment,
     settings: TwilioSettings,
-    on_stream: Any,  # async (transport, call_sid) -> None
+    on_stream: Any,  # async (transport, call_sid, caller: str) -> None
     warm: Any = None,  # warm.WarmTransfers
 ) -> APIRouter:
     router = APIRouter()
@@ -234,7 +250,8 @@ def twilio_router(
         if not call_sid:
             raise HTTPException(status_code=400, detail="CallSid missing")
         logger.info("incoming call", call_sid=call_sid)  # never log From: it's PHI
-        return Response(voice_twiml(settings, call_sid, time.time()), media_type="text/xml")
+        caller = caller_number(form.get("From"))
+        return Response(voice_twiml(settings, call_sid, time.time(), caller), media_type="text/xml")
 
     @router.post(DIAL_RESULT_PATH)
     async def dial_result(request: Request) -> Response:
@@ -257,6 +274,7 @@ def twilio_router(
             await websocket.close(code=1008)
             return
         transport = media_transport(websocket, start["streamSid"])
-        await on_stream(transport, start["callSid"])
+        caller = caller_number(str(start["customParameters"].get("caller", "")))
+        await on_stream(transport, start["callSid"], caller)
 
     return router
