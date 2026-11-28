@@ -6,3 +6,10 @@ scrape_configs:
   - job_name: voice-runtime
     static_configs:
       - targets: ["host.docker.internal:8000"]
+  # The post-call workers (D37), on the host: workflow outcomes and step metrics from Temporal.
+  - job_name: postcall-worker
+    static_configs:
+      - targets: ["host.docker.internal:9464"]
+  - job_name: postcall-crew
+    static_configs:
+      - targets: ["host.docker.internal:9465"]
