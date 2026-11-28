@@ -47,7 +47,7 @@ from pipecat.workers.runner import WorkerRunner
 from evals.scenario import Scenario
 from evals.sim import Passthrough, Record, SimGateway, flow_and_client, record_logs
 from voice_runtime.config import Deployment
-from voice_runtime.pipeline import ServicesFactory, build_services, build_worker
+from voice_runtime.pipeline import ServicesFactory, build_services, build_worker, without_fallback
 from voice_runtime.transcripts import Transcript
 
 LIVE_KEYS = ("DEEPGRAM_API_KEY", "ANTHROPIC_API_KEY")
@@ -98,7 +98,8 @@ def missing_keys(env: Mapping[str, str]) -> list[str]:
 
 def live_services(s: Scenario) -> ServicesFactory:
     """The production services, with the system prompt's "now" set to the scenario's clock."""
-    return lambda d, env: build_services(d, env, now=s.clock)
+    # The primary model only: the fallback LLM is mock-tested (D42), not what the evals measure.
+    return lambda d, env: build_services(without_fallback(d), env, now=s.clock)
 
 
 class PlaybackOutput(FrameProcessor):

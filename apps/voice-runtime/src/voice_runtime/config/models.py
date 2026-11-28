@@ -73,6 +73,19 @@ class LlmProvider(BaseModel):
     """
 
 
+class CircuitBreaker(BaseModel):
+    """
+    Per provider and model, shared by every call in the process: after `failures` timeouts or 5xx within `window_s`, the provider is skipped for `open_s`; then one trial request decides (D42).
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    failures: Annotated[int | None, Field(ge=1, le=50)] = 3
+    window_s: Annotated[int | None, Field(ge=5, le=3600)] = 60
+    open_s: Annotated[int | None, Field(ge=5, le=3600)] = 30
+
+
 class TtsProvider(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -475,6 +488,11 @@ class Providers(BaseModel):
     stt: SttProvider
     llm: LlmProvider
     tts: TtsProvider
+    llm_fallback: LlmProvider | None = None
+    """
+    A second hosted LLM, used when the primary times out or returns a 5xx, and while the primary's circuit breaker is open (D42). Must be a different provider.
+    """
+    llm_circuit_breaker: CircuitBreaker | None = None
 
 
 class FlowNode(BaseModel):

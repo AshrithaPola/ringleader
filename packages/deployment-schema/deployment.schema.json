@@ -160,6 +160,13 @@
         },
         "tts": {
           "$ref": "#/$defs/TtsProvider"
+        },
+        "llm_fallback": {
+          "$ref": "#/$defs/LlmProvider",
+          "description": "A second hosted LLM, used when the primary times out or returns a 5xx, and while the primary's circuit breaker is open (D42). Must be a different provider."
+        },
+        "llm_circuit_breaker": {
+          "$ref": "#/$defs/CircuitBreaker"
         }
       }
     },
@@ -226,6 +233,31 @@
           "maximum": 4096,
           "default": 300,
           "description": "Kept small: spoken replies should be short, and long generations delay end of turn."
+        }
+      }
+    },
+    "CircuitBreaker": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Per provider and model, shared by every call in the process: after `failures` timeouts or 5xx within `window_s`, the provider is skipped for `open_s`; then one trial request decides (D42).",
+      "properties": {
+        "failures": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 50,
+          "default": 3
+        },
+        "window_s": {
+          "type": "integer",
+          "minimum": 5,
+          "maximum": 3600,
+          "default": 60
+        },
+        "open_s": {
+          "type": "integer",
+          "minimum": 5,
+          "maximum": 3600,
+          "default": 30
         }
       }
     },

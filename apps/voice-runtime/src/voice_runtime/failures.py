@@ -45,6 +45,7 @@ from pipecat.pipeline.worker import PipelineWorker
 from pipecat.processors.frame_processor import FrameProcessor
 
 from voice_runtime.config import Deployment
+from voice_runtime.llm_failover import FailureKind, LLMFailover, classify
 from voice_runtime.observability import TRANSFERS
 
 APOLOGY = "I'm sorry, I'm having trouble on my end."
@@ -58,6 +59,7 @@ STT_IDLE_FACTOR = 3  # measured: Flux goes quiet for up to ~4.1 s between turns 
 FILLER_AFTER = 0.375  # of the budget: Haiku's first token is ~0.6 s p50, ~1 s p95 here
 TRANSFER_TIMEOUT_S = 5.0
 TRANSFER_DRAIN_S = 5.0  # the provider closes our stream itself; this is the backstop
+DUPLICATE_WINDOW_S = 0.5  # one LLM failure reported twice (timeout event + error frame)
 
 # Hands the live call to a person, speaking the given line first. Raises if it couldn't.
 Transfer = Callable[[str], Awaitable[None]]
@@ -113,8 +115,14 @@ class ProviderFailureHandler(BaseObserver):
         output: FrameProcessor,
         transfer: Transfer | None = None,
         clock: Callable[[], float] = time.monotonic,
+        failover: LLMFailover | None = None,
     ) -> None:
+        """failover: the deployment's fallback LLM and circuit breakers (D42); `llm` is then the
+        switcher holding both, and failures come from either LLM inside it."""
         super().__init__()
+        self._failover = failover
+        self._llm_failed_over = False  # this reply
+        self._last_llm_failure: tuple[int, float] | None = None
         self._worker, self._deployment = worker, deployment
         self._stt, self._llm, self._tts, self._output = stt, llm, tts, output
         self._clock = clock
@@ -134,12 +142,24 @@ class ProviderFailureHandler(BaseObserver):
 
     # -- signals -----------------------------------------------------------------------------
 
-    async def on_pipeline_error(self, _worker: Any, frame: ErrorFrame) -> None:
-        if frame.processor in (self._stt, self._llm, self._tts):
-            await self.on_failure(frame.processor, frame.error)
+    def _is_llm(self, processor: Any) -> bool:
+        return processor is self._llm or bool(self._failover and self._failover.owns(processor))
 
-    async def on_llm_timeout(self, _llm: Any) -> None:
-        await self.on_failure(self._llm, "completion timed out")
+    async def on_pipeline_error(self, _worker: Any, frame: ErrorFrame) -> None:
+        failed = frame.processor
+        if failed is not None and (failed in (self._stt, self._tts) or self._is_llm(failed)):
+            kind = classify(frame.exception, frame.error)
+            # OpenAI reports a timeout twice: the event (handled) and then this error frame.
+            last = self._last_llm_failure
+            duplicate = kind == "timeout" and last is not None and last[0] == id(failed)
+            if duplicate and last is not None and self._clock() - last[1] < DUPLICATE_WINDOW_S:
+                return
+            await self.on_failure(failed, frame.error, kind)
+
+    async def on_llm_timeout(self, llm: Any) -> None:
+        failed = llm if self._is_llm(llm) else self._llm
+        self._last_llm_failure = (id(failed), self._clock())
+        await self.on_failure(failed, "completion timed out", "timeout")
 
     def tts_text_sent(self) -> None:
         if self._tts_waiting_since is None:
@@ -149,30 +169,42 @@ class ProviderFailureHandler(BaseObserver):
         if not data.first_push:
             return
         frame = data.frame
-        if isinstance(frame, LLMFullResponseStartFrame) and data.source is self._llm:
+        if isinstance(frame, LLMFullResponseStartFrame) and self._is_llm(data.source):
             if self._llm_started_at is None:  # a retry or a tool round keeps the first start
                 self._llm_started_at = self._clock()
-        elif isinstance(frame, LLMTextFrame) and data.source is self._llm:
+            if self._failover and self._failover.owns(data.source):
+                self._failover.reply_started(data.source, self._clock())
+        elif isinstance(frame, LLMTextFrame) and self._is_llm(data.source):
             # The LLM answered; a later failure gets its own retry and filler.
             self._llm_retried, self._llm_started_at, self._filler_said = False, None, False
+            self._llm_failed_over = False
+            if self._failover and self._failover.owns(data.source):
+                self._failover.first_token(data.source, self._clock())
         elif isinstance(frame, TranscriptionFrame) and data.source is self._stt:
             self._stt_retried = False
         elif isinstance(frame, TTSAudioRawFrame | TTSStoppedFrame | InterruptionFrame):
             self._tts_waiting_since = None
         if isinstance(frame, InterruptionFrame):  # the caller moved on; so does this reply
             self._llm_retried, self._llm_started_at, self._filler_said = False, None, False
+            self._llm_failed_over = False
         if isinstance(frame, UserStartedSpeakingFrame | ProposedUserStartedSpeakingFrame):
+            if self._failover and not self._caller_in_turn:
+                self._spawn(self._failover.choose_for_turn())  # long before this turn's reply
             self._caller_in_turn = True
         elif isinstance(frame, UserStoppedSpeakingFrame | ProposedUserStoppedSpeakingFrame):
             self._caller_in_turn = False
 
     # -- decisions ---------------------------------------------------------------------------
 
-    async def on_failure(self, failed: FrameProcessor, error: str) -> None:
+    async def on_failure(
+        self, failed: FrameProcessor, error: str, kind: FailureKind = "other"
+    ) -> None:
         if self.escalated:
             return
+        if self._is_llm(failed) and await self._fail_over(failed, kind):
+            return
         # Pipecat marks a service unusable for failures a retry can't fix (bad key, unknown model).
-        if failed is self._llm and failed.is_usable and not self._llm_retried:
+        if self._is_llm(failed) and failed.is_usable and not self._llm_retried:
             started = self._llm_started_at
             if started is None or self._clock() - started < self.timeout_s / 2:
                 self._llm_retried = True
@@ -190,6 +222,22 @@ class ProviderFailureHandler(BaseObserver):
                 self._spawn(reconnect())
             return
         await self.escalate(failed, error)
+
+    async def _fail_over(self, failed: FrameProcessor, kind: FailureKind) -> bool:
+        """A timeout or 5xx: retry this reply on the other LLM, once per reply (D42)."""
+        if not self._failover or not self._failover.owns(failed):
+            return False
+        if self._llm_failed_over:
+            self._failover.record(failed, kind)
+            return False
+        if not await self._failover.fail_over(failed, kind):
+            return False
+        self._llm_failed_over = True
+        logger.warning("LLM failed; retrying on the other LLM", kind=kind)
+        await self._say_filler()
+        self._llm_started_at = self._clock()  # the other LLM gets its own budget
+        await self._worker.queue_frame(LLMRunFrame())
+        return True
 
     def stalled(self, now: float) -> FrameProcessor | None:
         last_stt = getattr(self._stt, "last_message_at", None)

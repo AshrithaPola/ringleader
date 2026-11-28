@@ -37,7 +37,7 @@ from evals.run import main
 from evals.scenario import discover
 from evals.scorers import latency, score
 from evals.sim import Record
-from voice_runtime.pipeline import build_services
+from voice_runtime.pipeline import build_services, without_fallback
 
 SCENARIOS = {s.name: s for s in discover()}
 SPEECH = b"\x00\x30" * 4800  # 0.3 s of 16 kHz audio that is clearly not silence
@@ -176,7 +176,9 @@ class MockClaude:
 
 def _services(voice: FakeVoice, claude: MockClaude, s: Any) -> Any:
     def factory(d: Any, _env: Any) -> tuple[Any, Any, Any]:
-        _, llm, _ = build_services(d, {"DEEPGRAM_API_KEY": "x", "ANTHROPIC_API_KEY": "y"}, s.clock)
+        _, llm, _ = build_services(
+            without_fallback(d), {"DEEPGRAM_API_KEY": "x", "ANTHROPIC_API_KEY": "y"}, s.clock
+        )
         llm._client.beta.messages.create = claude.create
         return FakeFlux(voice), llm, FakeTTS()
 
