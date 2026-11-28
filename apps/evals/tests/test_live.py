@@ -9,6 +9,7 @@ import asyncio
 import copy
 import json
 from collections.abc import AsyncIterator
+from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
 
@@ -359,3 +360,64 @@ def test_live_latency_is_gated_on_the_deployments_budget() -> None:
     assert latency(s, slow).passed is False
     assert latency(s, Record(mode="live")).passed is None
     assert latency(s, Record(response_ms=[3.0])).passed is None  # fake mode: reported only
+
+
+# -- the opening's disclosures (D45) -------------------------------------------------------------
+
+
+class SpokenTTS(FakeTTS):
+    """Audio as long as the text takes to say (15 characters a second), so the opening plays
+    for several seconds and a barge-in lands in the middle of it."""
+
+    async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
+        if isinstance(frame, LLMTextFrame | TTSSpeakFrame):
+            await FrameProcessor.process_frame(self, frame, direction)
+            self.said.append(frame.text)
+            await self.push_frame(TTSTextFrame(frame.text, "sentence"))
+            samples = int(len(frame.text) / 15 * 24000)
+            for i in range(0, samples, 2400):  # 100 ms chunks
+                await self.push_frame(
+                    TTSAudioRawFrame(b"\x00\x30" * min(2400, samples - i), 24000, 1)
+                )
+        else:
+            await super().process_frame(frame, direction)
+
+
+def _barge_in_during_opening(uninterruptible: bool) -> Record:
+    s = copy.deepcopy(SCENARIOS["clinic/asks_for_human"])
+    s.deployment = s.deployment.model_copy(update={"compliance": s.deployment.compliance.model_copy(
+        update={"uninterruptible_opening": uninterruptible})})  # fmt: skip
+    s.caller = [{"interrupt": "Hello? Can I talk to a person?"}]  # while the opening plays
+    voice, claude = FakeVoice(), MockClaude()
+    base = _services(voice, claude, s)
+
+    def services(d: Any, env: Any) -> Any:
+        stt, llm, _ = base(d, env)
+        return stt, llm, SpokenTTS()
+
+    return asyncio.run(run_live(
+        s, env={}, voice=voice, services=services, timeout_s=60, quiet_s=0.6, reply_timeout_s=10,
+    ))  # fmt: skip
+
+
+def test_talking_over_the_opening_does_not_cut_the_disclosures() -> None:
+    record = _barge_in_during_opening(uninterruptible=True)
+    assert record.error is None, record.error
+    assert record.compliance["delivered"] is True and record.compliance["interrupted"] is False
+    started = datetime.fromisoformat(record.compliance["opening_started_at"])
+    finished = datetime.fromisoformat(record.compliance["opening_finished_at"])
+    assert (finished - started).total_seconds() > 10  # it played in full, about 22 s of speech
+    role, text, interrupted = record.transcript[0]  # the opening is the call's first turn
+    assert (role, interrupted) == ("agent", False)
+    assert "This call is recorded" in text and text.endswith("How can I help today?")
+    s = SCENARIOS["clinic/asks_for_human"]
+    assert score(s, record)[-2].name == "compliance_opening"
+    assert score(s, record)[-2].passed is True
+
+
+def test_without_the_safeguard_a_barge_in_cuts_the_opening_and_the_record_says_so() -> None:
+    record = _barge_in_during_opening(uninterruptible=False)
+    assert record.compliance["delivered"] is False and record.compliance["interrupted"] is True
+    s = SCENARIOS["clinic/asks_for_human"]
+    result = {sc.name: sc for sc in score(s, record)}["compliance_opening"]
+    assert result.passed is False and "not delivered" in result.detail

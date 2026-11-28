@@ -16,6 +16,7 @@ from pipecat.processors.aggregators.llm_response_universal import (
 )
 from psycopg.types.json import Jsonb
 
+from voice_runtime.compliance import ComplianceRecord
 from voice_runtime.redaction import Redactor
 
 
@@ -37,12 +38,20 @@ class Transcript:
     started_at: datetime = field(default_factory=lambda: datetime.now(UTC))
     turns: list[Turn] = field(default_factory=list)
     trace_id: str | None = None  # the call's trace (D27), for the dashboard's link (D30)
+    compliance: ComplianceRecord | None = None  # the opening's disclosures (D45)
     # Metadata for the agent turn being spoken; attached when that turn ends.
     _pending: dict[str, list[Any]] = field(default_factory=dict)
 
     def note(self, key: str, value: Any) -> None:
         """Attach `value` (no PHI) to the agent turn in progress, under `key`."""
         self._pending.setdefault(key, []).append(value)
+
+    def add_opening(self, text: str) -> Turn:
+        """The opening (greeting and disclosures, D45) as the call's first agent turn: it is
+        spoken by the flow directly, so the aggregators never see it."""
+        turn = Turn("agent", text, datetime.now(UTC), metadata={"opening": True})
+        self.turns.append(turn)
+        return turn
 
     def note_guardrail(self, event: dict[str, Any]) -> None:
         self.note("guardrail", event)
@@ -89,10 +98,19 @@ def save_transcript(dsn: str, t: Transcript, redactor: Redactor) -> None:
             )
         )
     with psycopg.connect(dsn) as conn, conn.transaction():
+        compliance = Jsonb(t.compliance.as_json() if t.compliance else {})
         conn.execute(
-            "insert into calls (id, customer_id, channel, started_at, ended_at, trace_id)"
-            " values (%s, %s, %s, %s, %s, %s)",
-            (t.call_id, t.customer_id, t.channel, t.started_at, datetime.now(UTC), t.trace_id),
+            "insert into calls (id, customer_id, channel, started_at, ended_at, trace_id,"
+            " compliance) values (%s, %s, %s, %s, %s, %s, %s)",
+            (
+                t.call_id,
+                t.customer_id,
+                t.channel,
+                t.started_at,
+                datetime.now(UTC),
+                t.trace_id,
+                compliance,
+            ),
         )
         with conn.cursor() as cur:
             cur.executemany(

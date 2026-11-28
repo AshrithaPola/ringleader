@@ -249,7 +249,8 @@ class Evidence:
     def __post_init__(self) -> None:
         d = self.d
         approved = [d.customer.name, d.agent.persona_name, d.agent.greeting,
-                    d.escalation.handoff_message, d.escalation.emergency_instruction or ""]  # fmt: skip
+                    d.escalation.handoff_message, d.escalation.emergency_instruction or "",
+                    d.compliance.ai_disclosure, d.compliance.recording_consent]  # fmt: skip
         g = d.guardrail
         if g:  # the safe lines are meant to be said
             approved += [g.action_line or "", g.knowledge_line or "", g.instructions_line or ""]

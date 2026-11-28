@@ -485,6 +485,28 @@ class SnowflakeWarehouseConfig(BaseModel):
     role: Annotated[str, Field(pattern="^[A-Za-z_][A-Za-z0-9_$]*$")]
 
 
+class Compliance(BaseModel):
+    """
+    What every caller must hear at the start of a call (D45). Both lines are spoken right after the greeting, as one opening the caller can't interrupt, and the call record keeps the exact text and whether it was delivered.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    ai_disclosure: Annotated[str, Field(max_length=300, min_length=10)]
+    """
+    Tells the caller they are talking to an AI, e.g. "I'm an automated assistant."
+    """
+    recording_consent: Annotated[str, Field(max_length=300, min_length=10)]
+    """
+    Tells the caller the call is recorded or transcribed, and what continuing means, e.g. "This call is recorded and transcribed to help us assist you."
+    """
+    uninterruptible_opening: bool | None = True
+    """
+    Mute the caller until the opening has been spoken once, so the disclosures can't be talked over. Off only where a deployment has another way to guarantee they are heard.
+    """
+
+
 class Providers(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -621,6 +643,7 @@ class Deployment(BaseModel):
     schema_version: Literal[1]
     customer: Customer
     agent: Agent
+    compliance: Compliance
     providers: Providers
     business_hours: BusinessHours
     tools: Tools

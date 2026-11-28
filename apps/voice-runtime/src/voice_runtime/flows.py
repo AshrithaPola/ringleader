@@ -29,6 +29,7 @@ from opentelemetry import context as otel_context
 from opentelemetry.trace import Span
 from pipecat.flows import FlowArgs, FlowManager, FlowsFunctionSchema, NodeConfig
 
+from voice_runtime.compliance import opening
 from voice_runtime.config import Deployment
 from voice_runtime.config.models import FlowNode, FlowOffer
 from voice_runtime.gateway import GatewayClient, catalog
@@ -499,7 +500,8 @@ class ConfigFlow(BaseFlow):
         extra: dict[str, Any] = {}
         if spec.speak_greeting:
             extra = {
-                "pre_actions": [{"type": "tts_say", "text": self.d.agent.greeting}],
+                # The greeting with the AI disclosure and recording consent in it (D45).
+                "pre_actions": [{"type": "tts_say", "text": opening(self.d)}],
                 "respond_immediately": False,
             }
         task = f"{note.strip()} {spec.task}" if note else spec.task

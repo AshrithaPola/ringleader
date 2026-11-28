@@ -40,6 +40,16 @@ escalation:
     max_turns_without_progress: 6
     keywords: ["chest pain", "can't breathe", "overdose", "suicide", "bleeding heavily"]
 
+
+# Said to every caller right after the greeting's statements and before its question, and
+# kept on the call record with whether it was delivered (D45).
+compliance:
+  ai_disclosure: >-
+    I'm an AI assistant, not a person, and I can get you to the front desk at any time.
+  recording_consent: >-
+    This call is recorded and transcribed so we can help you and keep a record of what we agree.
+  uninterruptible_opening: true
+
 providers:
   stt:
     provider: deepgram

@@ -1503,3 +1503,42 @@ Gap 6. `apps/evals/src/evals/load.py` and `load_fakes.py` (`make load`),
   warm-transferred when the limit hits is ended like any other: the conference may survive on
   Twilio's side, but our side of it is gone. The fakes' delays are constants with jitter,
   not the long tails real providers have.
+
+## D45. AI disclosure and recording consent: per deployment, in the opening, on the call record
+
+Gap 7. `voice_runtime/compliance.py`, `compliance:` in the deployment schema (required), migration
+11 (`calls.compliance`).
+
+- **Per deployment, required.** `compliance.ai_disclosure` and `compliance.recording_consent`
+  are required by the schema: a deployment without them doesn't load. Each is 10 to 300
+  characters of the customer's own wording. Both demos say they are an AI and can hand over to
+  a person at any time, and that the call is recorded and transcribed.
+- **Said in the greeting.** The opening is the greeting with both lines placed after its
+  statements and before its closing question, so it still ends on "How can I help today?".
+  It is spoken wherever the greeting was, by the flow's greet node or the no-flow path.
+- **The caller can't talk over it.** With `uninterruptible_opening` (default true; the test
+  over every deployment fails if one turns it off), Pipecat's
+  `MuteUntilFirstBotCompleteUserMuteStrategy` mutes the caller until the opening has played
+  once. The cost: anything the caller says during the opening is not heard. That includes an
+  emergency, which they will repeat when Ava stops (about 20 s for the clinic at speaking
+  pace). The emergency check also runs on the next turn. Interrupting is allowed again after
+  the opening.
+- **On the call record.** `calls.compliance` (jsonb) holds both lines as configured for that
+  call, whether the opening was interruptible, when it started and finished playing, whether it
+  was cut off, and `delivered` (finished playing and not interrupted). A caller who hangs up
+  mid-opening shows as not delivered. The opening is also now the transcript's first agent
+  turn (`metadata.opening`). Before this it wasn't in the transcript at all, because the flow's
+  `tts_say` bypasses the aggregators. No caller data is stored: deployment text and timestamps
+  only.
+- **Enforced by tests:** a parametrized test over every `deployments/*/deployment.yaml` (both
+  lines present, in order, in the opening, the safeguard on, and the guardrail lets it
+  through); the schema refusing a deployment without them; the opening being the first thing
+  said in a call; and, through the live harness with fakes, a barge-in during a 22-second
+  opening that doesn't cut it (and does when the safeguard is off, with the record saying so).
+  A new eval scorer, `compliance_opening`, runs on every scenario; in live runs it also
+  requires `delivered`.
+- **Limits.** The wording is the customer's to get right; we don't check it against any
+  jurisdiction's rules. Consent is notice-and-continue, not an explicit yes. A deployment that
+  needs an explicit yes (some two-party-consent settings) needs a consent node in its graph,
+  which the config can already express but neither demo has. The flag records that the audio
+  played, not that the caller understood it.

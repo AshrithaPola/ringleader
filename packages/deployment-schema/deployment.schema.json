@@ -9,6 +9,7 @@
     "schema_version",
     "customer",
     "agent",
+    "compliance",
     "providers",
     "business_hours",
     "tools",
@@ -30,6 +31,9 @@
     },
     "agent": {
       "$ref": "#/$defs/Agent"
+    },
+    "compliance": {
+      "$ref": "#/$defs/Compliance"
     },
     "providers": {
       "$ref": "#/$defs/Providers"
@@ -1078,6 +1082,34 @@
         "role": {
           "type": "string",
           "pattern": "^[A-Za-z_][A-Za-z0-9_$]*$"
+        }
+      }
+    },
+    "Compliance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ai_disclosure",
+        "recording_consent"
+      ],
+      "description": "What every caller must hear at the start of a call (D45). Both lines are spoken right after the greeting, as one opening the caller can't interrupt, and the call record keeps the exact text and whether it was delivered.",
+      "properties": {
+        "ai_disclosure": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 300,
+          "description": "Tells the caller they are talking to an AI, e.g. \"I'm an automated assistant.\""
+        },
+        "recording_consent": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 300,
+          "description": "Tells the caller the call is recorded or transcribed, and what continuing means, e.g. \"This call is recorded and transcribed to help us assist you.\""
+        },
+        "uninterruptible_opening": {
+          "type": "boolean",
+          "default": true,
+          "description": "Mute the caller until the opening has been spoken once, so the disclosures can't be talked over. Off only where a deployment has another way to guarantee they are heard."
         }
       }
     }

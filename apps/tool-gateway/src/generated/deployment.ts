@@ -34,6 +34,7 @@ export interface Deployment {
   schema_version: 1;
   customer: Customer;
   agent: Agent;
+  compliance: Compliance;
   providers: Providers;
   business_hours: BusinessHours;
   tools: Tools;
@@ -75,6 +76,26 @@ export interface Agent {
    * BCP-47 tag, e.g. en-US.
    */
   language: string;
+}
+/**
+ * What every caller must hear at the start of a call (D45). Both lines are spoken right after the greeting, as one opening the caller can't interrupt, and the call record keeps the exact text and whether it was delivered.
+ *
+ * This interface was referenced by `Deployment`'s JSON-Schema
+ * via the `definition` "Compliance".
+ */
+export interface Compliance {
+  /**
+   * Tells the caller they are talking to an AI, e.g. "I'm an automated assistant."
+   */
+  ai_disclosure: string;
+  /**
+   * Tells the caller the call is recorded or transcribed, and what continuing means, e.g. "This call is recorded and transcribed to help us assist you."
+   */
+  recording_consent: string;
+  /**
+   * Mute the caller until the opening has been spoken once, so the disclosures can't be talked over. Off only where a deployment has another way to guarantee they are heard.
+   */
+  uninterruptible_opening?: boolean;
 }
 /**
  * This interface was referenced by `Deployment`'s JSON-Schema

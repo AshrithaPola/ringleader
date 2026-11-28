@@ -74,6 +74,7 @@ class Record:
     error: str | None = None
     mode: str = "fake"
     condition: str = "clean"  # live: the audio condition (evals.audio, D43)
+    compliance: dict[str, Any] = field(default_factory=dict)  # the call record's (D45)
     ttfa_ms: list[float] = field(default_factory=list)  # live: production latency observer
     usage: dict[str, float] = field(default_factory=dict)  # live: tokens, chars, STT seconds
 
@@ -380,6 +381,7 @@ async def run_scenario(scenario: Scenario, mode: str = "fake", timeout_s: float 
             await client.aclose()
     record.transcript = [(t.role, t.text, t.interrupted) for t in transcript.turns]
     record.turn_metadata = [t.metadata for t in transcript.turns]
+    record.compliance = transcript.compliance.as_json() if transcript.compliance else {}
     return record
 
 
