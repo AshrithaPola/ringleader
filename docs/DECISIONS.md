@@ -1459,3 +1459,47 @@ writing the red-team set: the gateway's verification lock and the guardrail's ec
   replies, or paraphrased, is not caught. The guardrail stops verbatim leaks; the prompt holds
   nothing secret beyond how the agent behaves, which is the right place for that line. Fixed
   on the way: a rewrite right after a full sentence lost its leading space.
+
+## D44. Load test against a real server process; graceful shutdown that drains calls; capacity per instance
+
+Gap 6. `apps/evals/src/evals/load.py` and `load_fakes.py` (`make load`),
+`voice_runtime/drain.py`, and the server's use of it.
+
+- **The load test is black-box.** The server runs in its own process: the real `create_app`,
+  Twilio media-stream route, websocket transport, mu-law serializer, pipeline, graph,
+  guardrail and the drain-aware server. Callers are websocket clients in another process
+  speaking Twilio's protocol at real-time pace (20 ms mu-law frames). The tool gateway and
+  Postgres are the real ones from `make up` (or none, for CI). Only Flux, Claude and Aura are
+  fakes. They emit the frames the real services emit, with realistic delays: 300 ms of silence
+  before end of turn, 350 ± 100 ms to the first token, 150 ms to the first audio, and speech
+  as long as the text takes to say. In-process alternatives would have skipped the transport
+  and serializer, which are real per-call CPU.
+- **What it reports per level:** time to first audio as the caller hears it (end of their
+  speech to first audio back, so it includes the end-of-turn wait) and as production measures
+  it (the latency observer's `ttfa`), p50/p95/p99 of both. Also gateway latency as the
+  runtime waits for it (from the `tool call` log line, which now carries `ms`; there is also a
+  new histogram, `ringleader_tool_latency_seconds`), the server's event-loop lag, its CPU use,
+  its errors, and the client's own loop lag (so a client-bound run shows as one). Load-test
+  calls never reach the database, Temporal, traces or Loki.
+- **Capacity per instance:** 100 concurrent calls per server process with no measurable TTFA
+  change; at 150 p95 +300 ms and gateway p99 249 ms; at 200 clearly degraded (numbers in the
+  README). Planning number: **50 per process** until re-measured with real providers, whose
+  TLS websockets and streaming responses cost CPU the fakes don't (LIVE_VERIFICATION step 6).
+  Scale out with processes or instances behind a load balancer that watches `/healthz`.
+- **Graceful shutdown.** Uvicorn's shutdown closes every open connection, websockets
+  included, so a plain SIGTERM cut off every call in about 0.1 s. Now the first SIGTERM or
+  SIGINT starts draining. `/healthz` answers 503 with the active call count. A new phone call
+  that still arrives gets TwiML with the call-back line and a hang-up; this happens inside the
+  signed webhook, so unsigned requests still get 403. A new browser session gets 503. A media
+  stream whose call we already answered is still taken. Active calls run for up to
+  `DRAIN_TIMEOUT_S` (default 300 s; set the orchestrator's grace period above it). Calls still
+  going then hear a short apology and get an `EndFrame`, with 10 s to end. Then uvicorn's
+  normal shutdown runs. A second signal skips the wait. Gauge `ringleader_draining`. Tested:
+  the tracker and the server's routes with fakes, the real uvicorn server with signals, and a
+  real SIGTERM to the load-test server process with 100 calls in progress (all of them
+  finished, a new call was refused, exit 0).
+- **Limits.** One event loop per process is the ceiling, so more capacity means more
+  processes. The drain apology isn't configurable per deployment yet. A call that is being
+  warm-transferred when the limit hits is ended like any other: the conference may survive on
+  Twilio's side, but our side of it is gone. The fakes' delays are constants with jitter,
+  not the long tails real providers have.

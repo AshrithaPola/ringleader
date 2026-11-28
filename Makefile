@@ -1,4 +1,4 @@
-.PHONY: help up down migrate seed knowledge-index knowledge-eval evals-plan evals-live postcall postcall-test-large crew-sync crew-test crew-plan worker crew-worker postcall-start warehouse-api evals dashboard dashboard-test test test-unit lint fmt codegen validate talk serve gateway gateway-lint gateway-test
+.PHONY: help up down migrate seed knowledge-index knowledge-eval evals-plan evals-live load postcall postcall-test-large crew-sync crew-test crew-plan worker crew-worker postcall-start warehouse-api evals dashboard dashboard-test test test-unit lint fmt codegen validate talk serve gateway gateway-lint gateway-test
 
 SCHEMA := packages/deployment-schema/deployment.schema.json
 MODELS := apps/voice-runtime/src/voice_runtime/config/models.py
@@ -105,6 +105,9 @@ postcall-start: .env ## Start post-call workflows by hand: CALL=<id> or PENDING=
 
 evals: ## Phase 3 evals with the scripted fake LLM (the CI gate)
 	uv run python -m evals.run
+
+load: .env ## Load test: N concurrent fake phone calls against a real server process (CALLS=1,10,25; needs make up && make seed)
+	uv run --env-file .env python -m evals.load --calls $(or $(CALLS),1,10,25) --drain
 
 evals-plan: ## Live eval plan and estimated cost; calls nothing (CONDITIONS=all for every audio condition)
 	uv run python -m evals.run --mode live --dry-run --runs $(or $(RUNS),3) --conditions $(or $(CONDITIONS),clean)

@@ -117,6 +117,16 @@ def voice_twiml(settings: TwilioSettings, call_sid: str, now: float, caller: str
     return str(response)
 
 
+def draining_twiml(d: Deployment) -> str:
+    """A new call while this instance drains for shutdown (D44): say so and hang up. Behind a
+    load balancer few reach here: /healthz already answers 503."""
+    response = VoiceResponse()
+    response.say(f"Thanks for calling {d.customer.name}. We can't take your call right now. "
+                 f"{CALL_BACK}")  # fmt: skip
+    response.hangup()
+    return str(response)
+
+
 def transfer_twiml(settings: TwilioSettings, d: Deployment, line: str) -> str:
     response = VoiceResponse()
     response.say(line, language=d.agent.language)
@@ -213,6 +223,7 @@ def twilio_router(
     settings: TwilioSettings,
     on_stream: Any,  # async (transport, call_sid, caller: str) -> None
     warm: Any = None,  # warm.WarmTransfers
+    accepting: Any = lambda: True,  # () -> bool: False while draining for shutdown (D44)
 ) -> APIRouter:
     router = APIRouter()
 
@@ -249,6 +260,9 @@ def twilio_router(
         call_sid = form.get("CallSid")
         if not call_sid:
             raise HTTPException(status_code=400, detail="CallSid missing")
+        if not accepting():
+            logger.warning("incoming call refused: draining", call_sid=call_sid)
+            return Response(draining_twiml(deployment), media_type="text/xml")
         logger.info("incoming call", call_sid=call_sid)  # never log From: it's PHI
         caller = caller_number(form.get("From"))
         return Response(voice_twiml(settings, call_sid, time.time(), caller), media_type="text/xml")

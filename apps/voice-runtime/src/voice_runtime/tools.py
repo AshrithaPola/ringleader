@@ -5,6 +5,7 @@ Parameters come from the shared contract (packages/tool-schema). The conversatio
 gateway outcomes into results the LLM can relay to the caller.
 """
 
+import time
 import uuid
 from typing import Any
 
@@ -13,7 +14,7 @@ from opentelemetry.trace import SpanKind, Status, StatusCode
 from pydantic import ValidationError
 
 from voice_runtime.gateway import GatewayClient, GatewayUnavailable, ToolError, catalog, contract
-from voice_runtime.observability import TOOL_CALLS
+from voice_runtime.observability import TOOL_CALLS, TOOL_LATENCY
 from voice_runtime.tracing import tracer
 
 UNAVAILABLE = (
@@ -82,12 +83,16 @@ async def call_tool(client: GatewayClient, tool: str, args: dict[str, Any]) -> d
     with tracer().start_as_current_span(
         f"tool {tool}", kind=SpanKind.CLIENT, attributes=attributes
     ) as span:
+        started = time.perf_counter()
         result, outcome = await _call(client, tool, args)
+        seconds = time.perf_counter() - started
+        TOOL_LATENCY.labels(client.deployment_id, tool).observe(seconds)
         span.set_attribute("tool.outcome", outcome)
         if outcome == "unavailable":
             span.set_status(Status(StatusCode.ERROR, "gateway unavailable"))
     TOOL_CALLS.labels(client.deployment_id, tool, outcome).inc()
-    logger.info("tool call", tool=tool, outcome=outcome)  # never arguments or results: PHI
+    # Never arguments or results: PHI. The duration is what the caller waited (load test, D44).
+    logger.info("tool call", tool=tool, outcome=outcome, ms=round(seconds * 1000, 1))
     return result
 
 

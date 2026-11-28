@@ -7,11 +7,13 @@ from datetime import UTC, datetime
 from typing import Literal
 
 from loguru import logger
+from pipecat.frames.frames import EndFrame, TTSSpeakFrame
 from pipecat.transports.base_transport import BaseTransport
 from pipecat.workers.runner import WorkerRunner
 
 from postcall_models import CallEnded
 from voice_runtime.config import Deployment
+from voice_runtime.drain import CallTracker
 from voice_runtime.failures import Transfer, fallback_message, render_fallback_audio
 from voice_runtime.flows import BaseFlow, WarmTransfer, flow_for
 from voice_runtime.gateway import GatewayClient, GatewaySettings
@@ -65,8 +67,10 @@ async def run_call(
     events: CallEvents | None = None,
     embedder: Embedder | None = None,
     caller_number: str | None = None,
+    tracker: CallTracker | None = None,
 ) -> None:
-    """events: where the call-ended event goes (default: Temporal if TEMPORAL_ADDRESS is set).
+    """tracker: this process's calls, for draining on shutdown (D44).
+    events: where the call-ended event goes (default: Temporal if TEMPORAL_ADDRESS is set).
     gateway: the tool gateway to use (a client is made per call); gateway_client: a ready one.
     caller_number: the calling number (phone only), for the context prefetch (D41)."""
     transcript = Transcript(call_id, deployment.customer.id, channel=channel)
@@ -120,10 +124,18 @@ async def run_call(
         active = ACTIVE_CALLS.labels(deployment.customer.id)
         active.inc()
         logger.info("call started", channel=channel)
+
+        async def stop(line: str) -> None:  # the drain limit: say why, then end the call
+            await worker.queue_frames([TTSSpeakFrame(line), EndFrame()])
+
         try:
             runner = WorkerRunner(handle_sigint=False)  # the web server owns signals
             await runner.add_workers(worker)
-            await runner.run()
+            if tracker:
+                async with tracker.track(call_id, stop):
+                    await runner.run()
+            else:
+                await runner.run()
         finally:
             active.dec()
             if client and not gateway_client:
