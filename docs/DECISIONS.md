@@ -1345,3 +1345,51 @@ and the gateway (`tools/knowledge.ts`); migration 10; `make knowledge-index`, `m
 - **Limits.** One subject kind per deployment (a deployment with two verification kinds gets
   no prefetch). A lookup that returns after verification is not used: it would need a mid-node
   context injection, and saves little by then.
+
+## D42. Fallback LLM: a second provider behind the same switcher, circuit breakers per provider
+
+`voice_runtime/llm_failover.py`; `providers.llm_fallback` and `providers.llm_circuit_breaker` in
+`deployment.yaml`; `FallbackOpenAILLM` and `with_fallback` in `pipeline.py`; the LLM branch of
+`ProviderFailureHandler`.
+
+- **Same interface.** A deployment with `llm_fallback` gets its two LLMs inside one Pipecat
+  `LLMSwitcher` (manual strategy). Flows, the aggregators and the pipeline see one LLM; the
+  switcher keeps every node's tools registered on both. The context is Pipecat's universal
+  `LLMContext`, so a reply can move mid-call from Claude to the fallback and back.
+- **Which provider.** The clinic's fallback is OpenAI `gpt-4.1-mini`, a hosted provider unlike
+  the primary, with a client built the same way: the attempt budget
+  (`provider_timeout_ms`) and no SDK retries. The loader refuses a fallback from the primary's
+  provider. Only OpenAI is wired as a fallback; others raise `UnsupportedProviderError` like
+  any unwired provider. The helpdesk sets no fallback, which shows it is per deployment. The
+  server requires `OPENAI_API_KEY` only when a fallback is configured.
+- **When it switches.** A timeout (the SDK's timeout, or Pipecat's `on_completion_timeout`), a
+  dropped connection or a 5xx (Anthropic's 529 "overloaded" included) from the active LLM.
+  ProviderFailureHandler then switches to the other LLM and retries the reply there, once per
+  reply, with the usual filler line. The other LLM gets its own budget. A 4xx, a 429 or a bad
+  key doesn't switch: those are bugs, limits or configuration to fix, and the existing
+  behaviour (one retry on the same LLM, then escalation) handles them. If the retry on the
+  fallback also fails, D16's escalation applies.
+- **Circuit breaker, per provider and model, process-wide.** After `failures` (3) timeouts or
+  5xx within `window_s` (60 s), the provider is skipped for `open_s` (30 s). Then one trial
+  request decides: success closes the breaker, failure opens it for another period. A trial
+  claimed by a call that never sends a request expires after another `open_s`, so the breaker
+  can't stick half-open. A call that starts while the primary's breaker is open starts on the
+  fallback, with no wait. Each new caller turn moves back to the primary once its breaker
+  allows a trial. Breakers are per process: several instances learn separately, which is
+  fine at this scale.
+- **Per-provider metrics:** `ringleader_llm_requests_total{provider,outcome}` (ok, timeout,
+  server_error, other), `ringleader_llm_first_token_seconds{provider}`,
+  `ringleader_llm_failovers_total{from,to,reason}` (timeout, server_error, breaker, recovered)
+  and `ringleader_llm_breaker_state{provider,model}`. Two Grafana panels show them.
+- **One timeout, one count.** OpenAI's Pipecat service reports a timeout twice (the event,
+  then an error frame). The handler ignores a timeout error frame from the same LLM within
+  0.5 s of its timeout event. Without that, one timeout would use up the reply's failover and
+  its retry together.
+- **Live evals measure the primary** (`without_fallback`). The fallback is a resilience path,
+  tested with mocks only: stand-in LLMs that fail with 5xx, timeouts and 4xx; the breaker on a
+  fake clock; and the whole booking graph carried on by the fallback after the primary returns
+  503 on every request. LIVE_VERIFICATION lists the real checks, including whether the
+  fallback model follows the same prompts and tool schemas well enough.
+- **Limits.** The fallback model's speech style and tool use differ from Claude's, and nothing
+  here checks them. A failover mid-reply restarts the reply, and the filler covers the gap.
+  The OpenAI model id needs checking against what is current when it goes live.

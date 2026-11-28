@@ -114,6 +114,18 @@ local model, never with a real caller)
 - [ ] The replacement lines sound natural in the voice, mid-reply as well as alone.
 - [ ] `transcript_turns.metadata` holds `guardrail` entries for the rewritten turns, with no text.
 
+**Fallback LLM** (D42; **mocks only**, never run against OpenAI; needs `OPENAI_API_KEY`)
+- [ ] `gpt-4.1-mini` is still a current OpenAI model id; update `providers.llm_fallback` if not.
+- [ ] Force a failover: start `make talk` with `ANTHROPIC_BASE_URL=http://127.0.0.1:9` (nothing
+      listens there), ask a question. You hear "One moment." then an answer from the fallback, and
+      `switching LLM` / `ringleader_llm_failovers_total{reason="server_error"}` show it.
+- [ ] Three such failures open the breaker (`ringleader_llm_breaker_state` = 2); the next call
+      starts on the fallback with no filler; after 30 s a turn tries Claude again.
+- [ ] On the fallback, the clinic graph still works end to end (verify, book, cancel) and Ava
+      still sounds like Ava: short replies, spoken dates, no lists. Note anything to tune.
+- [ ] The output guardrail and the knowledge tool behave the same on the fallback.
+- [ ] OpenAI is covered by a BAA with zero data retention before any real caller reaches it.
+
 **Notes:**
 
 ---

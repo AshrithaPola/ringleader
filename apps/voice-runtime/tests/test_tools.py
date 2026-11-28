@@ -18,7 +18,7 @@ from pipecat.workers.runner import WorkerRunner
 
 from voice_runtime.config import load_deployment
 from voice_runtime.gateway import GatewayClient, GatewaySettings, catalog
-from voice_runtime.pipeline import build_services
+from voice_runtime.pipeline import build_services, without_fallback
 from voice_runtime.tools import call_tool, llm_parameters
 
 CLINIC = load_deployment(Path(__file__).parents[3] / "deployments/clinic-demo/deployment.yaml")
@@ -246,7 +246,9 @@ def test_real_anthropic_service_drives_the_flow_through_the_gateway() -> None:
 
     from voice_runtime.flows import ConfigFlow
 
-    _, llm, _ = build_services(CLINIC, {"DEEPGRAM_API_KEY": "x", "ANTHROPIC_API_KEY": "y"})
+    _, llm, _ = build_services(
+        without_fallback(CLINIC), {"DEEPGRAM_API_KEY": "x", "ANTHROPIC_API_KEY": "y"}
+    )
     gw = Gateway(ok({"verified": True, "attempts_remaining": 2}))
     args = {"full_name": "Jordan Testwell", "date_of_birth": "1980-01-02"}
     streams = [_tool_use_stream("verify_caller", args), _text_stream("Thanks, you're verified.")]

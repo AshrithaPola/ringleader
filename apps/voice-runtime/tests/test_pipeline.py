@@ -20,6 +20,7 @@ from voice_runtime.pipeline import (
     build_worker,
     confirmation_rules,
     system_prompt,
+    without_fallback,
 )
 
 CLINIC = Path(__file__).parents[3] / "deployments" / "clinic-demo" / "deployment.yaml"
@@ -44,7 +45,8 @@ class FakeTransport(BaseTransport):
 
 @pytest.fixture
 def clinic() -> Deployment:
-    return load_deployment(CLINIC)
+    """The clinic on its primary LLM; the fallback has its own tests (test_llm_failover.py)."""
+    return without_fallback(load_deployment(CLINIC))
 
 
 def test_services_come_from_config(clinic: Deployment) -> None:

@@ -24,7 +24,7 @@ from test_tools import _text_stream
 
 from voice_runtime.gateway import GatewayClient, GatewaySettings
 from voice_runtime.observability import log_line
-from voice_runtime.pipeline import build_services
+from voice_runtime.pipeline import build_services, without_fallback
 from voice_runtime.session import run_call
 from voice_runtime.tracing import tracer
 
@@ -154,7 +154,9 @@ def test_tool_and_transfer_metrics(
 
 def test_llm_spans_come_from_pipecat_under_the_call(spans: InMemorySpanExporter) -> None:
     """The real AnthropicLLMService (API mocked) inside a worker with tracing on."""
-    _, llm, _ = build_services(CLINIC, {"DEEPGRAM_API_KEY": "x", "ANTHROPIC_API_KEY": "y"})
+    _, llm, _ = build_services(
+        without_fallback(CLINIC), {"DEEPGRAM_API_KEY": "x", "ANTHROPIC_API_KEY": "y"}
+    )
 
     async def create(**_: Any) -> Any:
         async def stream() -> Any:
@@ -197,7 +199,9 @@ def test_llm_spans_come_from_pipecat_under_the_call(spans: InMemorySpanExporter)
 
 
 def test_stt_span_per_caller_turn(spans: InMemorySpanExporter) -> None:
-    stt, _, _ = build_services(CLINIC, {"DEEPGRAM_API_KEY": "x", "ANTHROPIC_API_KEY": "y"})
+    stt, _, _ = build_services(
+        without_fallback(CLINIC), {"DEEPGRAM_API_KEY": "x", "ANTHROPIC_API_KEY": "y"}
+    )
     stt.trace_flux_event(json.dumps({"type": "TurnInfo", "event": "StartOfTurn"}))
     stt.trace_flux_event(json.dumps({"type": "TurnInfo", "event": "Update"}))
     stt.trace_flux_event(

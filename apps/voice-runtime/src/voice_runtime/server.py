@@ -47,11 +47,14 @@ DEFAULT_PORT = 8000  # infra/prometheus/prometheus.yml scrapes this port
 PROVIDER_KEYS = ("DEEPGRAM_API_KEY", "ANTHROPIC_API_KEY")
 TWILIO_KEYS = ("TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN", "PUBLIC_BASE_URL", "TWILIO_PHONE_NUMBER")
 GATEWAY_KEYS = ("TOOL_GATEWAY_URL", "TOOL_GATEWAY_TOKEN")
+FALLBACK_KEYS = {"openai": ("OPENAI_API_KEY",)}  # the fallback LLM's key, when one is set (D42)
 
 
 def required_settings(deployment: Deployment, *, browser: bool) -> list[str]:
+    fallback = deployment.providers.llm_fallback
     return [
         *PROVIDER_KEYS,
+        *(FALLBACK_KEYS.get(fallback.provider, ()) if fallback else ()),
         *(() if browser else TWILIO_KEYS),
         *(GATEWAY_KEYS if deployment.tools.enabled else ()),
     ]

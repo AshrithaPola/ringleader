@@ -20,7 +20,11 @@ from voice_runtime.session import FallbackClip
 
 ROOT = Path(__file__).parents[3]
 CLINIC = load_deployment(ROOT / "deployments/clinic-demo/deployment.yaml")
-KEYS = {"DEEPGRAM_API_KEY": "dg-test", "ANTHROPIC_API_KEY": "sk-test"}
+KEYS = {
+    "DEEPGRAM_API_KEY": "dg-test",
+    "ANTHROPIC_API_KEY": "sk-test",
+    "OPENAI_API_KEY": "sk-oa-test",
+}
 GATEWAY = {"TOOL_GATEWAY_URL": "http://gateway.test", "TOOL_GATEWAY_TOKEN": "t" * 32}
 
 
@@ -40,7 +44,10 @@ def _run_server(cwd: Path, env: dict[str, str], *args: str) -> subprocess.Comple
 def test_startup_names_missing_provider_keys(tmp_path: Path) -> None:
     result = _run_server(tmp_path, {}, "--browser")
     assert result.returncode == 1
-    missing = "DEEPGRAM_API_KEY, ANTHROPIC_API_KEY, TOOL_GATEWAY_URL, TOOL_GATEWAY_TOKEN"
+    # The clinic has a fallback LLM, so its key is required too (D42).
+    missing = (
+        "DEEPGRAM_API_KEY, ANTHROPIC_API_KEY, OPENAI_API_KEY, TOOL_GATEWAY_URL, TOOL_GATEWAY_TOKEN"
+    )
     assert f"missing settings: {missing}" in result.stderr
     assert "Traceback" not in result.stderr
 

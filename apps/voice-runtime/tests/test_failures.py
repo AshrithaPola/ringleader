@@ -33,7 +33,7 @@ from voice_runtime.failures import (
     fallback_message,
     handoff_line,
 )
-from voice_runtime.pipeline import build_services
+from voice_runtime.pipeline import build_services, without_fallback
 
 CLINIC = Path(__file__).parents[3] / "deployments" / "clinic-demo" / "deployment.yaml"
 HANDOFF = "I'll connect you with our front desk team now. Please stay on the line."
@@ -393,6 +393,8 @@ def test_fallback_message_never_promises_a_transfer(clinic: Deployment) -> None:
 def test_llm_attempt_gets_the_whole_budget_and_no_sdk_retries() -> None:
     # Measured: halving the budget per attempt turned slow-but-fine replies into escalations.
     d = load_deployment(CLINIC)
-    _, llm, _ = build_services(d, {"DEEPGRAM_API_KEY": "x", "ANTHROPIC_API_KEY": "y"})
+    _, llm, _ = build_services(
+        without_fallback(d), {"DEEPGRAM_API_KEY": "x", "ANTHROPIC_API_KEY": "y"}
+    )
     assert llm._client.timeout == d.latency_budget.provider_timeout_ms / 1000
     assert llm._client.max_retries == 0
