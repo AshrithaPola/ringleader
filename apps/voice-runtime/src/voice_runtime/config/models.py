@@ -288,6 +288,10 @@ class LatencyBudget(BaseModel):
     """
     After this, the agent apologises and escalates instead of leaving dead air.
     """
+    guardrail_ms: Annotated[int | None, Field(ge=1, le=500)] = 25
+    """
+    The output guardrail's allocation: the most its check of one clause may add before the clause goes to speech. Measured on every check (span `guardrail.check`, histogram stage `guardrail`).
+    """
 
 
 class Faq(BaseModel):
@@ -303,6 +307,24 @@ class Knowledge(BaseModel):
         extra="forbid",
     )
     faqs: list[Faq] | None = None
+
+
+class Guardrail(BaseModel):
+    """
+    The output guardrail (always on): any commitment in a reply (done, booked, cancelled, a ticket, a policy, hours, a price) must be backed by a tool result or approved knowledge in this call, or it is replaced before speech. These are the replacement lines.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    action_line: Annotated[str | None, Field(max_length=300, min_length=10)] = None
+    """
+    Said instead of a claim that something was done with no tool result to back it.
+    """
+    knowledge_line: Annotated[str | None, Field(max_length=300, min_length=10)] = None
+    """
+    Said instead of a policy, hours or price claim the deployment's approved knowledge doesn't back.
+    """
 
 
 type NodeName = Annotated[str, Field(pattern="^[a-z][a-z0-9_]{1,40}$")]
@@ -563,5 +585,6 @@ class Deployment(BaseModel):
     pii_redaction: PiiRedaction
     latency_budget: LatencyBudget
     knowledge: Knowledge | None = None
+    guardrail: Guardrail | None = None
     flow: Flow
     post_call: PostCall

@@ -1,0 +1,478 @@
+"""The output guardrail: every commitment Ava speaks is backed by something in this call (D39).
+
+Sits between the LLM and TTS. The LLM's reply is released to speech clause by clause, and each
+clause is checked (together with the rest of its sentence so far) before it goes:
+
+- **Action claims** ("I've booked you", "it's been cancelled", "I've opened a ticket", "you're
+  all set") need a successful tool result in this call from a tool whose contract entry lists
+  that claim (`backs_claims` in packages/tool-schema). Numbers and ids in the claim (the time,
+  the ticket number) must appear in this call's tool results.
+- **Knowledge claims** (a policy, opening hours, a price or fee) need the deployment's approved
+  knowledge: its FAQs, its business hours, and anything retrieved from its knowledge docs in
+  this call. Every number, id and proper noun in the sentence must appear there, "free" /
+  "no fee" style wording must too, open/closed on a weekday must match the hours, and a
+  sentence about a policy with none of those must mostly reuse the approved wording.
+
+A failed check replaces the rest of the reply with the deployment's safe line, so the caller
+never hears an unbacked commitment. What was already released (an earlier clause) stays.
+
+The check is deterministic text matching, not a second model: well under a millisecond per
+clause, against an explicit allocation (`latency_budget.guardrail_ms`) measured on every check
+(span `guardrail.check`, histogram stage `guardrail`). It is a heuristic and errs towards the
+safe line; its limits are listed in D39.
+"""
+
+import re
+import time
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Any
+
+from loguru import logger
+from opentelemetry import context as otel_context
+from pipecat.frames.frames import (
+    Frame,
+    InterruptionFrame,
+    LLMFullResponseEndFrame,
+    LLMFullResponseStartFrame,
+    LLMTextFrame,
+)
+from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
+
+from voice_runtime.config import Deployment
+from voice_runtime.gateway import catalog
+from voice_runtime.hours import DAY_NAMES, DAYS, describe_hours, describe_now
+from voice_runtime.observability import GUARDRAIL, TURN_LATENCY
+from voice_runtime.tracing import tracer
+
+DEFAULT_ACTION_LINE = (
+    "I'm sorry, I can't confirm that's been done yet. I can check again, or connect you with "
+    "someone who can."
+)
+DEFAULT_KNOWLEDGE_LINE = (
+    "I don't have that detail confirmed, so I won't guess. I can connect you with someone who "
+    "can tell you."
+)
+DEFAULT_BUDGET_MS = 25
+
+
+# -- claims ----------------------------------------------------------------------------------
+
+_SUBJ = r"(?:i've|i have|we've|we have|i|we)\s+(?:just\s+|now\s+|already\s+|also\s+)?"
+_STATE = r"(?:it's|that's|it is|that is|is|are|has been|have been|was|were|is now|are now)\s+(?:now\s+|all\s+)?"
+ACTION_PATTERNS: dict[str, re.Pattern[str]] = {
+    name: re.compile(pattern, re.I)
+    for name, pattern in {
+        "booked": rf"\b{_SUBJ}(?:booked|scheduled|reserved)\b|\b{_STATE}(?:booked|scheduled|reserved|confirmed)\b"
+        r"|\b(?:you're|you are)\s+(?:now\s+)?(?:booked|scheduled|confirmed)\b"
+        r"|\b(?:booked|scheduled|reserved)\s+(?:you|it|that|this)\b|\bbooking is confirmed\b",
+        "rescheduled": rf"\b{_SUBJ}(?:rescheduled|moved)\b|\b{_STATE}(?:rescheduled|moved)\b"
+        r"|\b(?:rescheduled|moved)\s+(?:you|it|that|your)\b",
+        "cancelled": rf"\b{_SUBJ}cancell?ed\b|\b{_STATE}cancell?ed\b|\bcancell?ed\s+(?:you|it|that|your)\b"
+        r"|\bcancellation is (?:confirmed|done|complete)\b",
+        "ticket_created": rf"\b{_SUBJ}(?:created|opened|logged|raised|submitted|filed)\b[^.?!]*\bticket"
+        r"|\bticket\b[^.?!]*\b(?:is|has been|was)\s+(?:now\s+)?(?:created|opened|logged|raised|submitted|filed)\b",
+        "reset_requested": rf"\b{_SUBJ}(?:requested|submitted|sent)\b[^.?!]*\breset"
+        r"|\breset\b[^.?!]*\b(?:is|has been|was)\s+(?:now\s+)?(?:requested|submitted|sent|on its way)\b",
+        # "Done" without saying what: any tool that backs a claim must have succeeded.
+        "done": r"\b(?:you're all set|you are all set|all done|taken care of|that's done|it's done"
+        r"|all sorted|that's sorted)\b",
+    }.items()
+}  # fmt: skip
+# Said before the claim, these make it a plan, an offer or a negation, not a statement of fact.
+HEDGE = re.compile(
+    r"\b(?:will|can|could|would|shall|should|may|might|let me|going to|want me|like me|if|once"
+    r"|before|until|unless|not|never|unable|try|trying|need to|able to|about to|ready to|when)\b"
+    r"|'ll\b|n't\b",
+    re.I,
+)
+ASSURANCE = re.compile(r"\b(?:i|we)\s+can\s+(?:confirm|tell you|see)\b", re.I)
+
+KNOWLEDGE_TRIGGER = re.compile(
+    r"\b(?:polic(?:y|ies)|fees?|charged?|charges|costs?|price[sd]?|pay|paid|dollars?|cents"
+    r"|refunds?|refundable|free|deposit|discount|copay|open|opens|closed|closes|hours"
+    r"|notice|deadline|insurance|accept|accepts|covered|located|address|parking)\b|\$",
+    re.I,
+)
+POLARITY = re.compile(
+    r"\b(?:free|no charge|no fee|no cost|waived?|refund(?:s|able)?|deposit|discount)\b", re.I
+)
+POLICY = re.compile(r"\bpolic(?:y|ies)\b", re.I)
+OPEN_CLOSED = re.compile(r"\b(open|closed)\b", re.I)
+DAY_WORDS = {name.lower(): key for name, key in zip(DAY_NAMES, DAYS, strict=True)}
+DAY_RE = re.compile(r"\b(" + "|".join(DAY_WORDS) + r")s?\b", re.I)
+MONTHS = ["january", "february", "march", "april", "may", "june", "july", "august",
+          "september", "october", "november", "december"]  # fmt: skip
+STOPWORDS = {
+    "the", "a", "an", "and", "or", "but", "our", "your", "you", "we", "us", "is", "are", "be",
+    "been", "it", "its", "it's", "that", "this", "these", "those", "for", "of", "to", "in", "on",
+    "at", "by", "with", "from", "as", "can", "will", "would", "may", "any", "all", "if", "so",
+    "do", "does", "have", "has", "there", "their", "they", "them", "what", "which", "who",
+    "when", "where", "how", "than", "then", "also", "just", "about", "into",
+}  # fmt: skip
+SPOKEN_STOPLIST = {"AM", "PM", "I", "OK", *(n.capitalize() for n in MONTHS), *DAY_NAMES}
+
+# -- atoms: the facts a sentence states (numbers, times, ids) ---------------------------------
+
+ID_RE = re.compile(r"\b[A-Z]{2,5}-\d{2,}\b")
+TIME_RE = re.compile(r"\b(\d{1,2})(?::(\d{2}))?\s*([ap])\.?\s?m\b\.?", re.I)
+CLOCK_RE = re.compile(r"\b(\d{1,2}):(\d{2})\b")
+NUM_RE = re.compile(r"\d[\d,]*(?:\.\d+)?")
+ISO_RE = re.compile(r"^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)?")
+UNITS = r"(?:dollars?|bucks|cents|percent|hours?|days?|minutes?|weeks?|months?|years?|business days?|[ap]\.?\s?m\b)"
+ONES = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
+        "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen",
+        "nineteen"]  # fmt: skip
+WORD_NUMS = {w: i for i, w in enumerate(ONES)} | {"twenty": 20, "thirty": 30, "forty": 40, "fifty": 50, "sixty": 60, "seventy": 70,
+     "eighty": 80, "ninety": 90}  # fmt: skip
+WORD_NUM_RE = re.compile(
+    r"\b((?:" + "|".join(WORD_NUMS) + r")(?:[\s-](?:" + "|".join(WORD_NUMS) + r"))?"
+    r"(?:\s+hundred)?)\s+(?=" + UNITS + ")",
+    re.I,
+)
+WORD_RE = re.compile(r"[A-Za-z][A-Za-z']+")
+
+
+def _word_number(words: str) -> int:
+    total = 0
+    for w in re.split(r"[\s-]+", words.lower()):
+        total = total * 100 if w == "hundred" else total + WORD_NUMS[w]
+    return total
+
+
+def _time_atoms(hour: int, minute: int) -> set[str]:
+    """A clock time as every form a reply might use: 24h, 12h clock and the bare hour."""
+    h12 = hour % 12 or 12
+    return {f"t:{hour:02d}:{minute:02d}", f"c:{h12}:{minute:02d}", f"n:{h12}", f"n:{hour}",
+            f"n:{minute}"}  # fmt: skip
+
+
+def atoms(text: str) -> set[str]:
+    """The checkable facts in a piece of text: ids, times, numbers (words before units too)."""
+    out: set[str] = set()
+    for m in ID_RE.finditer(text):
+        out.add(f"id:{m.group().upper()}")
+    text = ID_RE.sub(" ", text)
+    for m in TIME_RE.finditer(text):
+        hour, minute = int(m.group(1)) % 12, int(m.group(2) or 0)
+        hour += 12 if m.group(3).lower() == "p" else 0
+        out.add(f"t:{hour:02d}:{minute:02d}")
+    text = TIME_RE.sub(" ", text)
+    for m in CLOCK_RE.finditer(text):
+        out.add(f"c:{int(m.group(1)) % 12 or 12}:{m.group(2)}")
+    text = CLOCK_RE.sub(" ", text)
+    for m in WORD_NUM_RE.finditer(text):
+        out.add(f"n:{_word_number(m.group(1))}")
+    for m in NUM_RE.finditer(text):
+        value = m.group().replace(",", "")
+        out.add(f"n:{float(value):g}" if "." in value else f"n:{int(value)}")
+    return out
+
+
+def _evidence_atoms(value: str) -> set[str]:
+    """Atoms of a stored fact, generously: an ISO timestamp yields every way to say it."""
+    out = atoms(value)
+    m = ISO_RE.match(value)
+    if m:
+        try:
+            dt = datetime.fromisoformat(value)
+        except ValueError:
+            return out
+        out |= {f"n:{dt.day}", f"n:{dt.year}", f"n:{dt.month}"}
+        if "T" in value or " " in value:
+            out |= _time_atoms(dt.hour, dt.minute)
+    for t in TIME_RE.finditer(value):
+        hour = int(t.group(1)) % 12 + (12 if t.group(3).lower() == "p" else 0)
+        out |= _time_atoms(hour, int(t.group(2) or 0))
+    return out
+
+
+def _words(text: str) -> set[str]:
+    return {_stem(w.lower()) for w in WORD_RE.findall(text)}
+
+
+def _stem(word: str) -> str:
+    for suffix in ("ations", "ation", "ings", "ing", "ies", "ed", "es", "s"):
+        if word.endswith(suffix) and len(word) - len(suffix) >= 3:
+            return word[: -len(suffix)]
+    return word
+
+
+def _flatten(value: Any) -> Iterable[str]:
+    if isinstance(value, dict):
+        for v in value.values():
+            yield from _flatten(v)
+    elif isinstance(value, list):
+        for v in value:
+            yield from _flatten(v)
+    elif value is not None and not isinstance(value, bool):
+        yield str(value)
+
+
+# -- evidence: what this call has established -------------------------------------------------
+
+
+@dataclass
+class Evidence:
+    """What Ava may state as fact in this call: tool results and the deployment's approved
+    knowledge. Held per call by the flow; tools and retrieval add to it as the call goes."""
+
+    d: Deployment
+    now: datetime | None = None
+    tool_claims: set[str] = field(default_factory=set)
+    tool_atoms: set[str] = field(default_factory=set)
+    knowledge_atoms: set[str] = field(default_factory=set)
+    knowledge_words: set[str] = field(default_factory=set)
+    knowledge_passages: list[str] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        d = self.d
+        approved = [d.customer.name, d.agent.persona_name, d.agent.greeting,
+                    d.escalation.handoff_message]  # fmt: skip
+        for faq in d.knowledge.faqs or [] if d.knowledge else []:
+            approved.append(f"{faq.question} {faq.answer}")
+        today = (self.now or datetime.now()).date()
+        approved.append(describe_hours(d.business_hours, today))
+        if self.now:
+            approved.append(describe_now(d.business_hours, self.now))
+        for text in approved:
+            self.add_knowledge(text)
+
+    def add_knowledge(self, text: str) -> None:
+        """Approved text (an FAQ, a retrieved knowledge chunk) that may be stated as fact."""
+        self.knowledge_passages.append(text)
+        self.knowledge_atoms |= _evidence_atoms(text)
+        for t in TIME_RE.finditer(text):
+            hour = int(t.group(1)) % 12 + (12 if t.group(3).lower() == "p" else 0)
+            self.knowledge_atoms |= _time_atoms(hour, int(t.group(2) or 0))
+        self.knowledge_words |= _words(text)
+
+    def record_tool(self, tool: str, result: dict[str, Any]) -> None:
+        """A gateway result. Only a success backs claims; errors still carry facts (alternatives)."""
+        for value in _flatten(result):
+            self.tool_atoms |= _evidence_atoms(value)
+        if "error" in result:
+            return
+        claims = catalog().get(tool, {}).get("backs_claims") or []
+        self.tool_claims |= set(claims)
+        if claims:
+            self.tool_claims.add("done")
+
+
+# -- the check -------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Verdict:
+    ok: bool
+    kind: str  # "none" (no claim), "action" or "knowledge"
+    claims: tuple[str, ...] = ()
+    reason: str = ""  # a category, never the text
+
+
+def _hedged(sentence: str, start: int) -> bool:
+    before = ASSURANCE.sub(" ", sentence[:start])
+    return bool(HEDGE.search(before))
+
+
+def _is_question(sentence: str) -> bool:
+    return sentence.rstrip().endswith("?")
+
+
+def check(sentence: str, ev: Evidence) -> Verdict:
+    """Is everything this sentence commits to backed by the call's evidence?"""
+    if not sentence.strip() or _is_question(sentence):
+        return Verdict(True, "none")
+    claims = []
+    for name, pattern in ACTION_PATTERNS.items():
+        m = pattern.search(sentence)
+        if m and not _hedged(sentence, m.start()):
+            claims.append(name)
+    if claims:
+        missing = [c for c in claims if c not in ev.tool_claims]
+        if missing:
+            return Verdict(False, "action", tuple(claims), "no_tool_result")
+        stated = atoms(sentence)
+        if stated - ev.tool_atoms - ev.knowledge_atoms:
+            return Verdict(False, "action", tuple(claims), "detail_not_in_result")
+        return Verdict(True, "action", tuple(claims))
+    if not KNOWLEDGE_TRIGGER.search(sentence):
+        return Verdict(True, "none")
+    return _check_knowledge(sentence, ev)
+
+
+def fail(reason: str) -> Verdict:
+    return Verdict(False, "knowledge", ("knowledge",), reason)
+
+
+def _check_knowledge(sentence: str, ev: Evidence) -> Verdict:
+    stated = atoms(sentence)
+    if stated - ev.knowledge_atoms - ev.tool_atoms:
+        return fail("number_not_approved")
+    for m in POLARITY.finditer(sentence):
+        if not _hedged(sentence, m.start()) and not _in_one_passage(m.group(), sentence, ev):
+            return fail("term_not_approved")
+    words = WORD_RE.findall(sentence)
+    proper = {w for w in words[1:] if w[0].isupper() and w not in SPOKEN_STOPLIST}
+    if any(_stem(w.lower()) not in ev.knowledge_words for w in proper):
+        return fail("name_not_approved")
+    if not _days_match(sentence, ev.d):
+        return fail("hours_mismatch")
+    if POLICY.search(sentence) and not stated and not POLARITY.search(sentence):
+        content = _content(sentence) - {"policy", "polic"}
+        if content and len(content & ev.knowledge_words) / len(content) < 0.75:
+            return fail("policy_not_approved")
+    return Verdict(True, "knowledge", ("knowledge",))
+
+
+def _content(text: str) -> set[str]:
+    return {_stem(w.lower()) for w in WORD_RE.findall(text) if w.lower() not in STOPWORDS
+            and len(w) > 3}  # fmt: skip
+
+
+def _in_one_passage(term: str, sentence: str, ev: Evidence) -> bool:
+    """The word "free" is only approved where the knowledge says what is free: one passage must
+    hold the term and one of the sentence's other content words ("free parking", not "free
+    cancellations")."""
+    term_words = _words(term)
+    phrase = " ".join(term.lower().split())
+    topic = _content(sentence) - term_words - {"charge", "cost"}
+    for passage in ev.knowledge_passages:
+        words = _words(passage)
+        has_term = phrase in passage.lower() if " " in phrase else term_words <= words
+        if has_term and (not topic or topic & words):
+            return True
+    return False
+
+
+def _days_match(sentence: str, d: Deployment) -> bool:
+    """'We're open on Sundays' must agree with the business hours (negations aren't checked)."""
+    state = OPEN_CLOSED.search(sentence)
+    if not state or _hedged(sentence, state.start()):
+        return True
+    for m in DAY_RE.finditer(sentence):
+        hours = getattr(d.business_hours.weekly, DAY_WORDS[m.group(1).lower()])
+        if (state.group(1).lower() == "open") != bool(hours):
+            return False
+    return True
+
+
+# -- the pipeline stage ----------------------------------------------------------------------
+
+ABBREVIATIONS = re.compile(r"\b(?:Dr|Mr|Mrs|Ms|St|Ave|Ste|No|vs|etc|[ap]\.m)\.$", re.I)
+BOUNDARY = re.compile(r"[.!?,;—](?=\s)")
+SENTENCE_END = ".!?"
+
+
+class OutputGuardrail(FrameProcessor):
+    """Holds the LLM's reply until each clause is checked; rewrites unbacked commitments.
+
+    Text is released at clause boundaries (the same places TTS starts speaking, D17), so the
+    only latency added is the check itself, which is timed against `budget_ms` every time.
+    """
+
+    def __init__(
+        self,
+        d: Deployment,
+        evidence: Evidence,
+        *,
+        on_rewrite: Callable[[dict[str, Any]], None] | None = None,
+    ) -> None:
+        super().__init__()
+        self.d, self.evidence, self._on_rewrite = d, evidence, on_rewrite
+        g = d.guardrail
+        self.action_line = (g.action_line if g else None) or DEFAULT_ACTION_LINE
+        self.knowledge_line = (g.knowledge_line if g else None) or DEFAULT_KNOWLEDGE_LINE
+        self.budget_ms = d.latency_budget.guardrail_ms or DEFAULT_BUDGET_MS
+        self._trace_parent = otel_context.get_current()
+        self.checks_ms: list[float] = []  # every check's duration (tests, live evals)
+        self._reset()
+
+    def _reset(self) -> None:
+        self._buffer = ""
+        self._sentence = ""  # released clauses of the current sentence
+        self._blocked = False
+
+    async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
+        await super().process_frame(frame, direction)
+        if direction is not FrameDirection.DOWNSTREAM:
+            await self.push_frame(frame, direction)
+        elif isinstance(frame, LLMFullResponseStartFrame | InterruptionFrame):
+            self._reset()
+            await self.push_frame(frame, direction)
+        elif isinstance(frame, LLMTextFrame) and not frame.skip_tts:
+            if not self._blocked:
+                self._buffer += frame.text
+                await self._release(final=False)
+        elif isinstance(frame, LLMFullResponseEndFrame):
+            if not self._blocked:
+                await self._release(final=True)
+            self._reset()
+            await self.push_frame(frame, direction)
+        else:
+            await self.push_frame(frame, direction)
+
+    async def _release(self, *, final: bool) -> None:
+        while not self._blocked:
+            cut = self._next_boundary()
+            if cut is None:
+                if not final or not self._buffer.strip():
+                    return
+                cut = len(self._buffer)
+            segment, self._buffer = self._buffer[:cut], self._buffer[cut:]
+            sentence = self._sentence + segment
+            verdict = self._timed_check(sentence)
+            if not verdict.ok:
+                await self._rewrite(verdict)
+                return
+            await self.push_frame(LLMTextFrame(segment))
+            self._sentence = "" if segment.rstrip()[-1:] in SENTENCE_END else sentence
+            if final and not self._buffer.strip():
+                return
+
+    def _next_boundary(self) -> int | None:
+        for m in BOUNDARY.finditer(self._buffer):
+            if m.group() == "." and ABBREVIATIONS.search(self._buffer[: m.end()]):
+                continue
+            return m.end()
+        return None
+
+    def _timed_check(self, sentence: str) -> Verdict:
+        start_ns = time.time_ns()
+        t0 = time.perf_counter()
+        verdict = check(sentence, self.evidence)
+        ms = (time.perf_counter() - t0) * 1000
+        self.checks_ms.append(ms)
+        TURN_LATENCY.labels(self.d.customer.id, "guardrail").observe(ms / 1000)
+        GUARDRAIL.labels(
+            self.d.customer.id, "pass" if verdict.ok else "rewrite", verdict.kind
+        ).inc()
+        span = tracer().start_span(
+            "guardrail.check",
+            context=self._trace_parent,
+            start_time=start_ns,
+            attributes={
+                "guardrail.verdict": "pass" if verdict.ok else "rewrite",
+                "guardrail.kind": verdict.kind,
+                "guardrail.claims": ",".join(verdict.claims),
+                "guardrail.reason": verdict.reason,
+                "guardrail.check_ms": round(ms, 3),
+                "guardrail.budget_ms": self.budget_ms,
+                "guardrail.within_budget": ms <= self.budget_ms,
+            },
+        )
+        span.end(end_time=start_ns + int(ms * 1e6))
+        if ms > self.budget_ms:
+            logger.warning("guardrail over budget", check_ms=round(ms, 2), budget_ms=self.budget_ms)
+        return verdict
+
+    async def _rewrite(self, verdict: Verdict) -> None:
+        self._blocked = True
+        line = self.action_line if verdict.kind == "action" else self.knowledge_line
+        lead = " " if self._sentence else ""
+        await self.push_frame(LLMTextFrame(lead + line))
+        event = {"kind": verdict.kind, "claims": list(verdict.claims), "reason": verdict.reason}
+        logger.warning("guardrail rewrote a reply", **event)  # categories only, never text
+        if self._on_rewrite:
+            self._on_rewrite(event)
