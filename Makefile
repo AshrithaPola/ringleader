@@ -1,4 +1,4 @@
-.PHONY: help up down migrate seed evals-plan evals-live postcall postcall-test-large evals dashboard dashboard-test test test-unit lint fmt codegen validate talk serve gateway gateway-lint gateway-test
+.PHONY: help up down migrate seed evals-plan evals-live postcall postcall-test-large crew-sync crew-test crew-plan evals dashboard dashboard-test test test-unit lint fmt codegen validate talk serve gateway gateway-lint gateway-test
 
 SCHEMA := packages/deployment-schema/deployment.schema.json
 MODELS := apps/voice-runtime/src/voice_runtime/config/models.py
@@ -70,6 +70,20 @@ talk: .env ## Talk to the agent from your browser: http://localhost:8000/client
 
 serve: .env ## Take phone calls through Twilio (see README)
 	uv run --env-file .env python -m voice_runtime.server
+
+# The post-call crew has its own environment and lockfile (D34): CrewAI pins pydantic and
+# openai below the voice runtime. Its tests clear ANTHROPIC_API_KEY so none can spend money.
+CREW := cd apps/postcall-crew && uv run --locked
+
+crew-sync: ## Install the post-call crew's own environment
+	cd apps/postcall-crew && uv sync --locked
+
+crew-test: ## Crew lint, types and tests (fake LLM and a mocked Anthropic API; calls nothing)
+	$(CREW) mypy
+	$(CREW) env -u ANTHROPIC_API_KEY pytest -q
+
+crew-plan: ## Crew dry run: estimated tokens and cost per call; calls nothing (CALLS=per day)
+	$(CREW) python -m postcall_crew plan $(if $(CALLS),--calls-per-day $(CALLS))
 
 evals: ## Phase 3 evals with the scripted fake LLM (the CI gate)
 	uv run python -m evals.run

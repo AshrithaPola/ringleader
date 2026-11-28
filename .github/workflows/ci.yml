@@ -76,6 +76,20 @@ jobs:
       - name: Evals (fake LLM)
         run: make evals
 
+  # The post-call crew (D34) in its own environment: types, tests with the fake LLM and a
+  # mocked Anthropic API, and the dry-run cost table. No keys.
+  crew:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: astral-sh/setup-uv@v10.3.3
+        with:
+          enable-cache: true
+          cache-dependency-glob: apps/postcall-crew/uv.lock
+      - run: make crew-sync
+      - run: make crew-test
+      - run: make crew-plan
+
   # Operator dashboard (D30): typecheck, component tests, production build. No backend needed.
   dashboard:
     runs-on: ubuntu-latest
