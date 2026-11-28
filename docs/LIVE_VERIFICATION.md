@@ -242,6 +242,8 @@ number in at least one of them. The redaction has only been tested on hand-writt
       show "rule pass".
 - [ ] "Open in Grafana" opens that call's trace, and the configuration page matches each
       `deployment.yaml`.
+- [ ] With `make warehouse-api` running, an analysed call shows its summary, QA score, every
+      checklist item and the draft; the QA page's fail rates match the warehouse (D38).
 
 **Notes:**
 

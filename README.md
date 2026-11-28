@@ -303,6 +303,11 @@ transcript, tool calls and transfers with a link to its trace in Grafana, and ea
 configuration. It reads a read-only admin API on the gateway with its own `ADMIN_TOKEN`
 (DECISIONS D30); transcripts are only ever shown redacted.
 
+With `make warehouse-api` running too, each call's page shows the post-call crew's summary,
+its QA score with every checklist item's result and evidence, and the follow-up draft, and a
+**QA** page shows the fail rate of each checklist item per customer, worst first (D38). Both
+read the local warehouse (DuckDB).
+
 ### Traces and logs
 
 `make up` also starts **Tempo** (traces) and **Loki** (logs). With

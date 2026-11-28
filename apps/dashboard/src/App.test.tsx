@@ -49,11 +49,39 @@ const DETAIL = {
   transfers: [],
 };
 
+const ANALYSIS = {
+  summary: {
+    intent: "book a checkup", outcome: "booked Tuesday 2:30 PM", resolved: true, escalation_reason: null,
+    sentiment: "positive", summary: "The caller booked a checkup for Tuesday.", crew_version: "crew-1",
+    llm_model: "anthropic/claude-haiku-5-5", cost_usd: 0.000585, usage_source: "provider",
+  },
+  qa: {
+    score: 0.5, checks_applicable: 2, checks_failed: 1,
+    checks: [
+      { check_id: "verified_before_changes", check: "Ava confirmed name and DOB first.", result: "pass", evidence: "[3] DOB given before [5] booking" },
+      { check_id: "read_back", check: "Ava read the slot back.", result: "fail", evidence: "[6] booked without reading back" },
+      { check_id: "emergency_handled", check: "Emergencies sent to 911.", result: "n/a", evidence: "no emergency" },
+    ],
+  },
+  followup: { channel: "sms", subject: null, body: "You're booked for Tuesday at 2:30 PM, [NAME].", status: "draft" },
+};
+const QA = [
+  {
+    customer_id: "clinic-demo", name: "Maple Grove Family Clinic", calls: 4,
+    checks: [
+      { check_id: "verified_before_changes", check: "x", applicable: 4, failed: 0, not_applicable: 0, fail_rate: 0 },
+      { check_id: "read_back", check: "x", applicable: 4, failed: 3, not_applicable: 0, fail_rate: 0.75 },
+      { check_id: "emergency_handled", check: "x", applicable: 0, failed: 0, not_applicable: 4, fail_rate: null },
+    ],
+  },
+  { customer_id: "it-helpdesk-demo", name: "Brightline Freight IT Service Desk", calls: 0, checks: [] },
+];
+
 function serve(routes: Record<string, unknown>, status = 200) {
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string) => {
-      const path = url.replace("/api/admin", "").split("?")[0]!;
+      const path = url.replace(/^\/api\/(admin|warehouse)/, (_m, api: string) => (api === "warehouse" ? "/warehouse" : "")).split("?")[0]!;
       const body = routes[path];
       return new Response(JSON.stringify(body ?? { message: "nope" }), { status: body ? status : 404 });
     }),
@@ -61,7 +89,10 @@ function serve(routes: Record<string, unknown>, status = 200) {
 }
 
 beforeEach(() => {
-  serve({ "/deployments": DEPLOYMENTS, "/calls": CALLS, [`/calls/${CALL_ID}`]: DETAIL });
+  serve({
+    "/deployments": DEPLOYMENTS, "/calls": CALLS, [`/calls/${CALL_ID}`]: DETAIL,
+    [`/warehouse/calls/${CALL_ID}`]: ANALYSIS, "/warehouse/qa": QA,
+  });
 });
 afterEach(() => {
   cleanup();
@@ -144,5 +175,47 @@ describe("helpers", () => {
     serve({}, 401);
     render(<App />);
     expect((await screen.findByRole("alert")).textContent).toContain("admin API");
+  });
+});
+
+describe("post-call analysis (D38)", () => {
+  it("shows the summary, the QA score, each checklist result and the draft on a call", async () => {
+    window.location.hash = `#/calls/${CALL_ID}`;
+    render(<App />);
+    expect(await screen.findByText("The caller booked a checkup for Tuesday.")).toBeTruthy();
+    expect(screen.getByLabelText("QA score").textContent).toBe("50%");
+    const checks = within(screen.getByRole("table", { name: "QA checklist" }));
+    expect(checks.getByText("read_back").closest("tr")?.textContent).toContain("✗ fail");
+    expect(checks.getByText("read_back").getAttribute("title")).toBe("Ava read the slot back.");
+    expect(checks.getByText("emergency_handled").closest("tr")?.textContent).toContain("n/a");
+    expect(screen.getByText("sms · draft, never sent")).toBeTruthy();
+    expect(screen.getByText("You're booked for Tuesday at 2:30 PM, [NAME].")).toBeTruthy();
+    expect(screen.getByText(/\$0\.0006/)).toBeTruthy();
+  });
+
+  it("says when a call hasn't been analysed yet", async () => {
+    serve({ "/deployments": DEPLOYMENTS, [`/calls/${CALL_ID}`]: DETAIL });
+    window.location.hash = `#/calls/${CALL_ID}`;
+    render(<App />);
+    expect(await screen.findByText(/Not analysed yet/)).toBeTruthy();
+    expect(screen.getByText("My name is [NAME].")).toBeTruthy(); // the rest of the page still loads
+  });
+
+  it("lists fail rate by checklist item per customer, worst first", async () => {
+    window.location.hash = "#/qa";
+    render(<App />);
+    const table = within(await screen.findByRole("table", { name: "QA fail rates for clinic-demo" }));
+    const rows = table.getAllByRole("row").slice(1).map((r) => r.textContent ?? "");
+    expect(rows[0]).toContain("read_back");
+    expect(rows[0]).toContain("75%");
+    expect(rows[0]).toContain("3 / 4");
+    expect(rows[2]).toContain("emergency_handled");
+    expect(rows[2]).toContain("n/a");
+    expect(screen.getByText("No audited calls yet.")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "QA" }).getAttribute("aria-current")).toBe("page");
+  });
+
+  it("routes #/qa", () => {
+    expect(route("#/qa")).toEqual({ page: "qa" });
   });
 });
