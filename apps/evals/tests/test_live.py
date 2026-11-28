@@ -311,7 +311,7 @@ def test_dry_run_prints_the_plan_and_calls_nothing(
     out = capsys.readouterr().out
     for name in SCENARIOS:
         assert f"| {name} |" in out
-    assert f"{len(SCENARIOS)} scenarios x 3 run(s): estimated total $" in out
+    assert f"{len(SCENARIOS)} scenarios x 3 run(s) x 1 audio condition(s): estimated total $" in out
     assert "Nothing was called" in out and cost.PRICES_AS_OF in out
 
 

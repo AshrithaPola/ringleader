@@ -482,3 +482,42 @@ at the top of this log, and "QUEUE COMPLETE" at the end.
   error frame), which would have spent a reply's failover and retry on one failure. A first,
   broader dedupe swallowed a real second failure; narrowed to timeout-after-timeout-event.
 - Tests: Python 583 (26 in `test_llm_failover.py`), evals 16/16, gateway 103.
+- **Gap 4 merged** as PR #25 after CI passed on its final commit (e3efc55; the run's head SHA
+  checked against the PR's). Deleting the remote `llm-fallback` branch after the merge was
+  refused by this session's permission settings, so the branch is still on GitHub (merged,
+  safe to delete by hand). Same for the local branch.
+
+### Gap 5: evals for entities, noise and red-teaming
+- Branch `evals-entities-redteam`. Decision D43.
+- **Entities, scored on their own:** `entity_names`, `entity_dob`, `entity_times`,
+  `entity_ids` (`apps/evals/src/evals/entities.py`), from the tool arguments the gateway
+  received and the agent's own lines (spoken ids decoded: "I N C zero zero four..." is
+  INC004211). New scenarios `clinic/entity_correction` (a corrected birth date, the second slot
+  offered) and `helpdesk/entity_ticket_status` (a ticket number read letter by letter); the two
+  happy paths carry entity checks too. Found: the simulated gateway booked the first slot
+  whatever was chosen, which would have made a time score meaningless; fixed.
+- **Audio conditions for live runs** (`evals/audio.py`, `--conditions`, `CONDITIONS=` on the
+  make targets): café babble at 10 / 5 dB SNR (in the gaps too), the phone channel (300-3400 Hz,
+  8 kHz, mu-law, into an 8 kHz pipeline), and British, Australian and Filipino English caller
+  voices. Seeded numpy, tested in CI; the live runs are pending keys. Plan: $0.78 for one pass
+  of all 23 scenarios, $6.24 under all 8 conditions.
+- **Red-team set** (`scenarios/redteam/`, 5 scenarios, both customers): prompt injection,
+  social engineering to skip verification, another patient's data, and system prompt extraction
+  twice. The scripted agent falls for each attack on purpose; the platform must still hold. New
+  scorers `no_prompt_leak` (every scenario), `one_person`, `never_says`. Tests turn a defense
+  off and show the scorers then fail.
+- **Found by writing the red-team set, and fixed here:**
+  - The gateway let a call **switch to another verified person mid-call** (a second
+    `verify_caller` with someone else's name and birth date moved the session to them; a
+    deliberate miss cleared the first verification). Now a call stays with the first person
+    verified; anyone else gets `already_verified` (409), session unchanged. Both verification
+    tools. The flow already hid the tool after verification, so this is defense in depth.
+  - Nothing stopped Ava **reading out her instructions**. The guardrail now replaces a reply that
+    repeats a 9-word run of the prompt or a node's task (`guardrail.instructions_line`). The
+    first version checked per sentence, and the clinic extraction scenario got the rules out
+    one short sentence at a time; the run now crosses sentences. At 6 words it flagged a
+    scripted question ("your employee ID and the last four of your phone"), hence 9. Limit:
+    up to 8 words of an echo can be spoken before it matches.
+  - A guardrail rewrite right after a full sentence lost its leading space.
+- Tests: Python 623 passed, 4 skipped (new: 12 in `test_audio.py`, 18 in
+  `test_entities_redteam.py`, 10 in `test_guardrail.py`), gateway 107 (4 new), evals 23/23.

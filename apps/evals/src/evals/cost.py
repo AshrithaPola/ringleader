@@ -14,6 +14,7 @@ the whole call, silence included, because the caller's microphone streams the wh
 from dataclasses import dataclass, field
 from typing import Any
 
+from evals.audio import CONDITIONS, Condition
 from evals.scenario import Scenario
 from voice_runtime.pipeline import system_prompt
 
@@ -130,8 +131,12 @@ def _expects(s: Scenario) -> str:
     return ", ".join(parts) or "-"
 
 
-def plan(scenarios: list[Scenario], runs: int) -> str:
-    """The dry-run report: what each scenario will do and roughly what it will cost."""
+def plan(scenarios: list[Scenario], runs: int, conditions: list[Condition] | None = None) -> str:
+    """The dry-run report: what each scenario will do and roughly what it will cost.
+    Each audio condition (evals.audio) is a full run of every scenario."""
+    conditions = conditions or [CONDITIONS["clean"]]
+    runs_each = runs
+    runs = runs * len(conditions)
     rows = [
         "| scenario | expects | caller lines | est. call | LLM tokens in / out "
         "| agent TTS chars | caller voice chars | est. USD per run |",
@@ -151,13 +156,16 @@ def plan(scenarios: list[Scenario], runs: int) -> str:
     first = scenarios[0].deployment.providers if scenarios else None
     notes = [
         "",
-        f"{len(scenarios)} scenarios x {runs} run(s): estimated total ${total:.2f} "
+        f"{len(scenarios)} scenarios x {runs_each} run(s) x {len(conditions)} audio "
+        f"condition(s): estimated total ${total:.2f} "
         f"(list prices as of {PRICES_AS_OF}; see apps/evals/src/evals/cost.py).",
         "Live: the real LLM, Flux STT and Aura TTS, with the caller's lines synthesized by "
         "Deepgram (aura-2-apollo-en). Simulated: the tool gateway (SimGateway), transfers, the "
         "phone network.",
+        "Audio conditions: " + "; ".join(f"{c.name} ({c.description}, voice {c.voice})"
+                                         for c in conditions) + ".",
         "Nothing was called: this was a dry run.",
-    ]
+    ]  # fmt: skip
     if first:
         notes.insert(2, f"Models: {first.llm.model}, {first.stt.model}, {first.tts.model}.")
     if unpriced:

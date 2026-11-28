@@ -9,7 +9,7 @@
 import type * as T from "../generated/tools.js";
 import { ToolFailure } from "../errors.js";
 import type { Handler, ToolContext } from "./handlers.js";
-import { subjectRef } from "./subject.js";
+import { lockToVerified, subjectRef } from "./subject.js";
 
 const OPEN_STATUSES = ["open", "in_progress", "waiting_on_user"];
 const LIST_LIMIT = 5;
@@ -47,8 +47,8 @@ function employee(ctx: ToolContext): string {
 export const TICKETING_HANDLERS = {
   async verify_employee(ctx: ToolContext, req: T.VerifyEmployeeRequest): Promise<T.VerifyEmployeeResponse> {
     const max = ctx.deployment.verification.max_attempts;
-    const { rows } = await ctx.db.query<{ verification_attempts: number }>(
-      "select verification_attempts from call_sessions where call_id = $1 for update",
+    const { rows } = await ctx.db.query<{ verification_attempts: number; verified_employee_id: string | null }>(
+      "select verification_attempts, verified_employee_id from call_sessions where call_id = $1 for update",
       [ctx.callId],
     );
     const used = rows[0]?.verification_attempts ?? 0;
@@ -65,8 +65,10 @@ export const TICKETING_HANDLERS = {
         limit 2`,
       [ctx.customerId, req.employee_id.trim(), req.phone_last4],
     );
-    if (match.rows.length === 1) {
-      const id = match.rows[0]!.id;
+    const matched = match.rows.length === 1 ? match.rows[0]!.id : null;
+    lockToVerified(rows[0]?.verified_employee_id ?? null, matched); // one person per call (D43)
+    if (matched) {
+      const id = matched;
       await ctx.db.query(
         `update call_sessions set verified_employee_id = $2, verified_at = $3, updated_at = $3
           where call_id = $1`,

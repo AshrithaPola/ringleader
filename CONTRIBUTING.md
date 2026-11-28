@@ -10,7 +10,7 @@ make lint                # ruff, mypy, gateway typecheck, codegen drift, deploym
 make test                # all Python tests (incl. database and gateway contract tests)
 make gateway-test        # tool gateway unit + integration tests
 make dashboard-test      # dashboard typecheck + component tests
-make evals               # the 14 eval scenarios with the scripted fake LLM (the CI gate)
+make evals               # the 23 eval scenarios with the scripted fake LLM (the CI gate)
 ```
 
 - **Schemas are the source of truth.** If you change `packages/deployment-schema` or

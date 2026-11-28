@@ -44,6 +44,7 @@ from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 from pipecat.transports.base_transport import BaseTransport
 from pipecat.workers.runner import WorkerRunner
 
+from evals.audio import CALLER_VOICE, CONDITIONS, CallerLine, Condition
 from evals.scenario import Scenario
 from evals.sim import Passthrough, Record, SimGateway, flow_and_client, record_logs
 from voice_runtime.config import Deployment
@@ -51,7 +52,7 @@ from voice_runtime.pipeline import ServicesFactory, build_services, build_worker
 from voice_runtime.transcripts import Transcript
 
 LIVE_KEYS = ("DEEPGRAM_API_KEY", "ANTHROPIC_API_KEY")
-CALLER_VOICE_MODEL = "aura-2-apollo-en"  # not the agent's voice, so transcripts are unambiguous
+CALLER_VOICE_MODEL = CALLER_VOICE  # not the agent's voice, so transcripts are unambiguous
 MIC_RATE = 16000
 CHUNK_S = 0.02
 CHUNK_BYTES = int(MIC_RATE * CHUNK_S) * 2  # 16-bit mono
@@ -193,10 +194,12 @@ class LiveTransport(BaseTransport):
 
 
 class Microphone:
-    """The caller's microphone: silence, or a queued line, in 20 ms chunks at real-time pace."""
+    """The caller's microphone: silence, or a queued line, in 20 ms chunks at real-time pace,
+    through the run's audio condition (noise, the phone channel; evals.audio, D43)."""
 
-    def __init__(self, worker: Any) -> None:
+    def __init__(self, worker: Any, line: CallerLine | None = None) -> None:
         self.worker = worker
+        self.line = line or CallerLine(CONDITIONS["clean"])
         self._pending = bytearray()
         self.finished = asyncio.Event()  # set when the queued speech has all been sent
         self.finished.set()
@@ -214,7 +217,8 @@ class Microphone:
             if not self._pending:
                 self.finished.set()
             chunk = chunk.ljust(CHUNK_BYTES, b"\x00") if chunk else SILENCE
-            await self.worker.queue_frame(InputAudioRawFrame(chunk, MIC_RATE, 1))
+            heard = self.line.chunk(chunk)
+            await self.worker.queue_frame(InputAudioRawFrame(heard, self.line.condition.rate, 1))
             sent += 1
             await asyncio.sleep(max(0.0, start + sent * CHUNK_S - time.monotonic()))
 
@@ -228,8 +232,11 @@ async def run_live(
     timeout_s: float = 240,
     quiet_s: float = QUIET_S,
     reply_timeout_s: float = REPLY_TIMEOUT_S,
+    condition: Condition = CONDITIONS["clean"],
 ) -> Record:
-    record = Record(mode="live")
+    """`condition`: how the caller's audio reaches the pipeline (evals.audio). The caller's
+    voice model is the caller of this function's business (`voice`); the condition names it."""
+    record = Record(mode="live", condition=condition.name)
     usage: dict[str, float] = dict.fromkeys(
         ("llm_input_tokens", "llm_output_tokens", "stt_seconds", "agent_tts_chars",
          "caller_tts_chars"), 0.0)  # fmt: skip
@@ -243,13 +250,13 @@ async def run_live(
     worker = build_worker(
         transport, scenario.deployment, env, transcript,
         services=services or live_services(scenario), flow=flow, call_id=call_id,
-        usage_metrics=True,
+        usage_metrics=True, sample_rate=condition.rate if condition.phone else None,
     )  # fmt: skip
     with record_logs(record):
         try:
             await asyncio.wait_for(
                 _converse(scenario, worker, transport, output, voice, record, usage,
-                          quiet_s, reply_timeout_s),
+                          quiet_s, reply_timeout_s, CallerLine(condition)),
                 timeout_s,
             )  # fmt: skip
         except TimeoutError:
@@ -278,12 +285,12 @@ async def _wait(cond: Callable[[], bool], timeout_s: float) -> bool:
 async def _converse(
     s: Scenario, worker: Any, transport: LiveTransport, output: PlaybackOutput,
     voice: CallerVoice, record: Record, usage: dict[str, float], quiet_s: float,
-    reply_timeout_s: float,
+    reply_timeout_s: float, line: CallerLine,
 ) -> None:  # fmt: skip
     runner = WorkerRunner(handle_sigint=False)
     await runner.add_workers(worker)
     task = asyncio.create_task(runner.run())
-    mic = Microphone(worker)
+    mic = Microphone(worker, line)
     mic_task: asyncio.Task[None] | None = None
     try:
         await asyncio.sleep(0.05)
@@ -304,7 +311,7 @@ async def _converse(
                 await _wait(lambda: output.busy, reply_timeout_s)
             else:
                 await _wait(quiet, reply_timeout_s * 2)
-            audio = await voice.synthesize(str(text))
+            audio = line.prepare(await voice.synthesize(str(text)))
             usage["caller_tts_chars"] += len(str(text))
             replies_before = len(output.audio_times)
             record.caller_said.append((time.monotonic(), str(text)))

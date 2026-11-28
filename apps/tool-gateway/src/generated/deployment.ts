@@ -352,6 +352,10 @@ export interface Guardrail {
    * Said instead of a policy, hours or price claim the deployment's approved knowledge doesn't back.
    */
   knowledge_line?: string;
+  /**
+   * Said instead of a reply that repeats the agent's own instructions (its system prompt or a node's task) word for word, D43.
+   */
+  instructions_line?: string;
 }
 /**
  * The conversation graph (D26, D31). Required: the runtime has no built-in graph. Escalation to a person is available from every node; tools a node lists must be enabled, and a node that lists a tool needing a verified caller must set requires_verified.

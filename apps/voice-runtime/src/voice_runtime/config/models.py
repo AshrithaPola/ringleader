@@ -362,6 +362,10 @@ class Guardrail(BaseModel):
     """
     Said instead of a policy, hours or price claim the deployment's approved knowledge doesn't back.
     """
+    instructions_line: Annotated[str | None, Field(max_length=300, min_length=10)] = None
+    """
+    Said instead of a reply that repeats the agent's own instructions (its system prompt or a node's task) word for word, D43.
+    """
 
 
 type NodeName = Annotated[str, Field(pattern="^[a-z][a-z0-9_]{1,40}$")]
