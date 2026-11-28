@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from fakes import FakeProviders
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from starlette.testclient import WebSocketTestSession
 from starlette.websockets import WebSocketDisconnect
@@ -24,8 +25,10 @@ from voice_runtime.config import load_deployment
 from voice_runtime.phone import (
     SettingsError,
     TwilioSettings,
+    caller_number,
     stream_token,
     transfer_for,
+    twilio_router,
     valid_stream_token,
     voice_twiml,
 )
@@ -130,9 +133,41 @@ def test_signed_voice_webhook_returns_stream_twiml() -> None:
     stream = root.find("Connect/Stream")
     assert stream is not None
     assert stream.attrib == {"url": "wss://ring.example.test/twilio/stream"}  # no query string
-    parameter = stream.find("Parameter")
-    assert parameter is not None and parameter.attrib["name"] == "token"
-    assert valid_stream_token(TOKEN, CALL, parameter.attrib["value"], time.time())
+    params = {p.attrib["name"]: p.attrib["value"] for p in stream.findall("Parameter")}
+    assert set(params) == {"token", "caller"}
+    # The caller's number goes to the stream for the prefetch (D41), bound into the token.
+    assert params["caller"] == INCOMING["From"]
+    assert valid_stream_token(TOKEN, CALL, params["token"], time.time(), INCOMING["From"])
+    assert not valid_stream_token(TOKEN, CALL, params["token"], time.time())
+    assert not valid_stream_token(TOKEN, CALL, params["token"], time.time(), "+12025550199")
+
+
+@pytest.mark.parametrize("raw", ["anonymous", "client:alice", "sip:x@y.test", "", "+1"])
+def test_a_caller_without_a_real_number_gets_no_caller_parameter(raw: str) -> None:
+    assert caller_number(raw) == ""
+    root = ET.fromstring(voice_twiml(SETTINGS, CALL, time.time(), caller_number(raw)))
+    names = [p.attrib["name"] for p in root.findall("Connect/Stream/Parameter")]
+    assert names == ["token"]
+
+
+def test_the_stream_hands_on_the_verified_caller_number() -> None:
+    got: list[tuple[str, str]] = []
+
+    async def on_stream(_transport: Any, call_sid: str, caller: str) -> None:
+        got.append((call_sid, caller))
+
+    app = FastAPI()
+    app.include_router(twilio_router(CLINIC, SETTINGS, on_stream))
+    caller = "+12025550101"
+    twiml = ET.fromstring(voice_twiml(SETTINGS, CALL, time.time(), caller))
+    params = {
+        p.attrib["name"]: p.attrib["value"] for p in twiml.findall("Connect/Stream/Parameter")
+    }
+    with TestClient(app) as client, client.websocket_connect("/twilio/stream") as ws:
+        ws.send_json(CONNECTED)
+        ws.send_json(_start(customParameters=params))
+        _wait_for(lambda: got)
+    assert got == [(CALL, caller)]
 
 
 def test_signature_covers_the_query_string() -> None:
@@ -228,6 +263,10 @@ def _token_from_twiml(call_sid: str = CALL) -> str:
     return parameter.attrib["value"]
 
 
+def _bound_token(caller: str) -> str:
+    return stream_token(TOKEN, CALL, int(time.time()) + 60, caller)
+
+
 def _start(**overrides: Any) -> dict[str, Any]:
     start = {
         "accountSid": SID,
@@ -293,6 +332,9 @@ def test_stream_carries_audio_both_ways(saved: list[Transcript]) -> None:
         _start(customParameters={}),
         _start(customParameters={"token": "1.bad"}),
         _start(customParameters={"token": _token_from_twiml("CAother")}),
+        # A caller number the token wasn't made for (D41): another number, or one added.
+        _start(customParameters={"token": _bound_token("+12025550101"), "caller": "+12025550199"}),
+        _start(customParameters={"token": _token_from_twiml(), "caller": "+12025550101"}),
         _start(accountSid="ACsomeoneelse"),
         _start(streamSid=None),
         _start(callSid=None),

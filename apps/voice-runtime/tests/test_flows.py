@@ -185,8 +185,10 @@ class Call:
         warm: bool = True,
         cold: bool = True,
         warm_fails: bool = False,
+        caller_number: str | None = None,
+        llm: "ScriptedLLM | None" = None,
     ) -> None:
-        self.llm = ScriptedLLM(script)
+        self.llm = llm or ScriptedLLM(script)
         self.gateway = gateway or FakeGateway()
         self.tts = FakeTTS()
         self.briefings: list[str] = []
@@ -213,7 +215,9 @@ class Call:
         )  # fmt: skip
         self.transport = FakeTransport()
         services = lambda _d, _env: (FakeSTT(), self.llm, self.tts)  # noqa: E731
-        self.worker = build_worker(self.transport, d, {}, services=services, flow=self.flow)
+        self.worker = build_worker(
+            self.transport, d, {}, services=services, flow=self.flow, caller_number=caller_number
+        )
         self.fm: FlowManager | None = None
 
     def run(self, *caller: str, settle: float = 0.3) -> "Call":

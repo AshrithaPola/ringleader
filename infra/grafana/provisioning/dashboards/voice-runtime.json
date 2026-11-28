@@ -263,6 +263,39 @@
         },
         "overrides": []
       }
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "Caller prefetch",
+      "gridPos": {
+        "x": 0,
+        "y": 25,
+        "w": 24,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Caller-number lookups at call start (D41): matched / no_match / timeout / error, then at verification used (same person) / other_person (shared or spoofed number) / late / unused.",
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum by (outcome) (increase(ringleader_prefetch_total[$__rate_interval]))",
+          "legendFormat": "{{outcome}}",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "min": 0
+        },
+        "overrides": []
+      }
     }
   ]
 }

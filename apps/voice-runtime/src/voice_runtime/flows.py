@@ -35,12 +35,13 @@ from voice_runtime.gateway import GatewayClient, catalog
 from voice_runtime.guardrail import Evidence
 from voice_runtime.hours import is_open
 from voice_runtime.knowledge import Embedder, local_embedder
-from voice_runtime.observability import TRANSFERS, TURN_LATENCY
+from voice_runtime.observability import PREFETCH, TRANSFERS, TURN_LATENCY
 from voice_runtime.pipeline import system_prompt
 from voice_runtime.redaction import PLACEHOLDERS, redactor_for
 from voice_runtime.tools import call_tool, llm_parameters, name_fields
 from voice_runtime.tracing import tracer
 
+PREFETCH_TIMEOUT_S = 3.0  # it only matters if it's back before verification, which takes longer
 Transfer = Callable[[str], Awaitable[None]]  # cold: say this line, then dial the front desk
 WarmTransfer = Callable[[str], Awaitable[None]]  # warm: brief the front desk with this summary
 
@@ -106,6 +107,9 @@ class BaseFlow:
         self._heard: list[str] = []
         # Work that must not run inside the pipeline (see on_caller_turn and _escalate).
         self._tasks: set[asyncio.Task[None]] = set()
+        # The caller-number lookup (D41): a task started with the greeting; its result stays
+        # out of the LLM's sight until verification names the same record.
+        self._prefetch_task: asyncio.Task[dict[str, Any] | None] | None = None
         # Node spans are children of whatever span the flow was made in (the call, D27).
         self._trace_parent = otel_context.get_current()
         self._node_span: Span | None = None
@@ -118,6 +122,8 @@ class BaseFlow:
         )
 
     def close(self) -> None:
+        if self._prefetch_task is not None and not self._prefetch_task.done():
+            self._prefetch_task.cancel()
         if self._node_span is not None:
             self._node_span.end()
             self._node_span = None
@@ -165,6 +171,67 @@ class BaseFlow:
         task = asyncio.create_task(coro)
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
+
+    # -- caller context prefetch (D41) ------------------------------------------------------
+
+    def start_prefetch(self, number: str) -> None:
+        """Look up the calling number while the greeting plays. Never awaited by the greeting;
+        never verifies anyone. Does nothing unless the deployment enables lookup_caller."""
+        if "lookup_caller" not in self._enabled or self._prefetch_task is not None:
+            return
+        self._prefetch_task = asyncio.create_task(self._prefetch(number))
+
+    async def _prefetch(self, number: str) -> dict[str, Any] | None:
+        outcome = "error"
+        started = time.perf_counter()
+        with tracer().start_as_current_span("prefetch", context=self._trace_parent) as span:
+            try:
+                result = await asyncio.wait_for(
+                    call_tool(self.client, "lookup_caller", {"phone_e164": number}),
+                    PREFETCH_TIMEOUT_S,
+                )
+                if "error" in result:
+                    return None
+                outcome = "matched" if result.get("matched") else "no_match"
+                return result if result.get("matched") else None
+            except TimeoutError:
+                outcome = "timeout"
+                return None
+            finally:
+                span.set_attribute("prefetch.outcome", outcome)
+                span.set_attribute("prefetch.ms", round((time.perf_counter() - started) * 1000, 1))
+                PREFETCH.labels(self.d.customer.id, outcome).inc()
+                logger.info("caller prefetch", outcome=outcome)  # never the number or the record
+
+    def _release_prefetch(self, fm: FlowManager, verified: dict[str, Any]) -> str | None:
+        """After a successful verification: the prefetched context, if it was for the same
+        record (subject_ref matches) and is already here. A note for the next node, or None."""
+        task = self._prefetch_task
+        if task is None or not task.done() or task.cancelled() or task.exception() is not None:
+            if task is not None:
+                PREFETCH.labels(self.d.customer.id, "late" if not task.done() else "unused").inc()
+            return None
+        found = task.result()
+        if not found or not verified.get("subject_ref"):
+            return None
+        if found.get("subject_ref") != verified["subject_ref"]:
+            PREFETCH.labels(self.d.customer.id, "other_person").inc()  # a shared or spoofed phone
+            return None
+        PREFETCH.labels(self.d.customer.id, "used").inc()
+        parts = []
+        for tool, answer in (found.get("context") or {}).items():
+            if tool in self._enabled and isinstance(answer, dict):
+                self._absorb(tool, answer, fm)  # as if the tool had just been called
+                parts.append(f"{tool}: {answer}")
+        if not parts:
+            return None
+        return (
+            "Already looked up for this verified caller (don't call these tools again for the "
+            "same information): " + "; ".join(parts) + "."
+        )
+
+    def _absorb(self, tool: str, result: dict[str, Any], fm: FlowManager) -> None:
+        self.evidence.record_tool(tool, result)
 
     # -- nodes -----------------------------------------------------------------------------
 
@@ -444,6 +511,10 @@ class ConfigFlow(BaseFlow):
             if choice.label:
                 fm.state["request_label"] = None
 
+    def _absorb(self, tool: str, result: dict[str, Any], fm: FlowManager) -> None:
+        super()._absorb(tool, result, fm)
+        self._remember(tool, result, fm)
+
     def _remember(self, tool: str, result: dict[str, Any], fm: FlowManager) -> None:
         for name, offer in (self.flow.offers or {}).items():
             for source in offer.from_:
@@ -481,10 +552,14 @@ class ConfigFlow(BaseFlow):
             self.evidence.record_tool(tool, result)
             self._remember(tool, result, fm)
             if entry.get("verifies"):
-                target = spec.on_verified
-                return await self._after_verification(
-                    fm, result, lambda: self.node(target, fm) if target else None
-                )
+                target, verified = spec.on_verified, result
+
+                def verified_node() -> NodeConfig | None:
+                    note = self._release_prefetch(fm, verified)  # only now, only if it's them
+                    return self.node(target, fm, note) if target else None
+
+                result = {k: v for k, v in result.items() if k != "subject_ref"}  # not the LLM's
+                return await self._after_verification(fm, result, verified_node)
             if "error" in result:
                 route = (spec.on_error or {}).get(result["error"])
                 if route is not None:

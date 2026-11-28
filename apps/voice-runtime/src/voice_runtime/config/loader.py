@@ -185,6 +185,8 @@ def _flow_problems(d: Deployment) -> list[str]:
         where = f"flow.nodes.{name}"
         tools = node.tools or []
         for tool in tools:
+            if catalog.get(tool, {}).get("runtime_only"):
+                problems.append(f"{where}.tools: {tool!r} is called by the runtime, never the LLM")
             if tool in GLOBAL_FUNCTIONS:
                 problems.append(f"{where}.tools: {tool!r} is available in every node; remove it")
             if tool not in enabled:
