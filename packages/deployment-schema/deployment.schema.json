@@ -709,6 +709,12 @@
           "minLength": 10,
           "maxLength": 300,
           "description": "Said instead of a policy, hours or price claim the deployment's approved knowledge doesn't back."
+        },
+        "instructions_line": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 300,
+          "description": "Said instead of a reply that repeats the agent's own instructions (its system prompt or a node's task) word for word, D43."
         }
       }
     },

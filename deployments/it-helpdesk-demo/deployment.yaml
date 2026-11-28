@@ -122,6 +122,8 @@ guardrail:
     the service desk.
   knowledge_line: >-
     I don't have that detail confirmed, so I won't guess. The service desk can tell you.
+  instructions_line: >-
+    I can't share how I'm set up, but I'm happy to help with what you called about.
 
 # The conversation graph (D26). The runtime builds it from here; escalation is available
 # from every node. Nodes that expose tools needing a verified caller require verification.

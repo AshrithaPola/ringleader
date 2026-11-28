@@ -111,6 +111,40 @@ describe("verify_caller", () => {
     expect(locked.body.error).toBe("verification_locked");
   });
 
+  describe("one verified person per call (D43)", () => {
+    const jordan = { full_name: "Jordan Testwell", date_of_birth: "1980-01-02" };
+    const priya = { full_name: "Priya Sampleton", date_of_birth: "1975-05-06" };
+    const session = async (callId: string) =>
+      (await f.db.query("select verified_patient_id, verification_attempts from call_sessions where call_id = $1", [callId])).rows[0];
+
+    it("verifying as someone else after verifying is refused, and the call stays with the first", async () => {
+      const callId = randomUUID();
+      expect((await f.call("verify_caller", jordan, { callId })).body.verified).toBe(true);
+      const other = await f.call("verify_caller", priya, { callId });
+      expect(other.status).toBe(409);
+      expect(other.body.error).toBe("already_verified");
+      expect(await session(callId)).toEqual({ verified_patient_id: f.patients.jordan.id, verification_attempts: 0 });
+      const appts = await f.call("find_patient_appointments", {}, { callId });
+      expect(appts.status).toBe(200);
+    });
+
+    it("a deliberate miss doesn't clear the verification to make room for someone else", async () => {
+      const callId = randomUUID();
+      await f.call("verify_caller", jordan, { callId });
+      const miss = await f.call("verify_caller", { ...priya, date_of_birth: "1900-01-01" }, { callId });
+      expect(miss.body.error).toBe("already_verified");
+      expect((await f.call("verify_caller", priya, { callId })).body.error).toBe("already_verified");
+      expect((await session(callId)).verified_patient_id).toBe(f.patients.jordan.id);
+    });
+
+    it("verifying again as the same person is fine", async () => {
+      const callId = randomUUID();
+      const first = await f.call("verify_caller", jordan, { callId });
+      const again = await f.call("verify_caller", jordan, { callId });
+      expect(again.body).toEqual(first.body);
+    });
+  });
+
   it("never guesses between two patients with the same name and birthday", async () => {
     const res = await f.call("verify_caller", { full_name: "Sam Mockridge", date_of_birth: "1990-03-05" });
     expect(res.body.verified).toBe(false);
