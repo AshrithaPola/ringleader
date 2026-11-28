@@ -79,7 +79,7 @@ describe("verify_employee", () => {
   it("verifies on employee ID + last 4 of the phone on file, any case", async () => {
     const callId = randomUUID();
     const res = await call("verify_employee", { employee_id: "e10234", phone_last4: "0111" }, callId);
-    expect(res.body).toEqual({ verified: true, attempts_remaining: 3 });
+    expect(res.body).toEqual({ verified: true, attempts_remaining: 3, subject_ref: expect.stringMatching(/^[0-9a-f]{16}$/) });
     const { rows } = await f.db.query("select verified_employee_id from call_sessions where call_id = $1", [callId]);
     expect(rows[0].verified_employee_id).toBe(employees.E10234);
   });
@@ -241,5 +241,23 @@ describe("two customers, one gateway: isolation", () => {
   it("healthz lists both deployments", async () => {
     const res = await request(f.app.getHttpServer()).get("/healthz");
     expect(res.body.deployments).toEqual([f.customerId, helpdeskId]);
+  });
+});
+
+describe("lookup_caller (D41)", () => {
+  it("preloads the matched employee's open tickets, read-only", async () => {
+    const callId = randomUUID();
+    // Jordan and Sam share +13125550111 (see beforeAll): a shared number never matches.
+    const shared = await f.call("lookup_caller", { phone_e164: "+13125550111" }, { token: HELPDESK_TOKEN });
+    expect(shared.body).toEqual({ matched: false });
+    const res = await f.call("lookup_caller", { phone_e164: "+13125550122" }, { callId, token: HELPDESK_TOKEN });
+    expect(res.status).toBe(200);
+    expect(res.body.matched).toBe(true);
+    expect(Object.keys(res.body.context)).toEqual(["get_ticket_status"]);
+    expect(Array.isArray(res.body.context.get_ticket_status.tickets)).toBe(true);
+    const { rows } = await f.db.query("select verified_employee_id from call_sessions where call_id = $1", [callId]);
+    expect(rows).toEqual([{ verified_employee_id: null }]);
+    const verify = await f.call("verify_employee", { employee_id: "E10235", phone_last4: "0122" }, { callId, token: HELPDESK_TOKEN });
+    expect(verify.body.subject_ref).toBe(res.body.subject_ref);
   });
 });

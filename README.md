@@ -211,6 +211,10 @@ Checks on the live path that don't depend on the model behaving:
   gateway searches only that customer's current docs. Answers cite chunk ids in the transcript
   metadata. `make knowledge-eval` shows accuracy on each customer's labeled questions
   (clinic top-1 88%, top-3 94%; helpdesk 93%, 100%).
+- **Caller context prefetch** (D41). On a phone call, the calling number is looked up through
+  the gateway while the greeting plays, read-only. The caller's upcoming appointments or open
+  tickets are held back from the model until verification names the same record. Caller ID is
+  never trusted for verification.
 
 ## Quickstart
 

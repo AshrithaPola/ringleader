@@ -64,9 +64,11 @@ async def run_call(
     warm_transfer: WarmTransfer | None = None,
     events: CallEvents | None = None,
     embedder: Embedder | None = None,
+    caller_number: str | None = None,
 ) -> None:
     """events: where the call-ended event goes (default: Temporal if TEMPORAL_ADDRESS is set).
-    gateway: the tool gateway to use (a client is made per call); gateway_client: a ready one."""
+    gateway: the tool gateway to use (a client is made per call); gateway_client: a ready one.
+    caller_number: the calling number (phone only), for the context prefetch (D41)."""
     transcript = Transcript(call_id, deployment.customer.id, channel=channel)
     client = gateway_client or (
         GatewayClient(gateway, call_id, deployment_id=deployment.customer.id) if gateway else None
@@ -112,6 +114,7 @@ async def run_call(
             services=services,
             call_id=call_id,
             flow=flow,
+            caller_number=caller_number,
         )
         CALLS.labels(deployment.customer.id).inc()
         active = ACTIVE_CALLS.labels(deployment.customer.id)

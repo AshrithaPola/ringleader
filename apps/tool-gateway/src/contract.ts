@@ -20,6 +20,7 @@ export const TOOL_NAMES = [
   "get_ticket_status",
   "request_password_reset",
   "search_knowledge",
+  "lookup_caller",
 ] as const;
 export type ToolName = (typeof TOOL_NAMES)[number];
 
@@ -37,6 +38,10 @@ interface CatalogEntry {
   backs_claims?: string[];
   /** The runtime embeds `from` into `into` with a local model before calling (D40). */
   embeds?: { from: string; into: string; model_field: string };
+  /** Called by the runtime itself, never offered to the LLM (D41). */
+  runtime_only?: boolean;
+  /** Read tools whose answers lookup_caller preloads for the matched record (D41). */
+  prefetches?: ToolName[];
 }
 
 export interface JsonSchema {

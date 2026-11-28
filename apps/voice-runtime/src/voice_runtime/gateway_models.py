@@ -60,6 +60,10 @@ class VerifyCallerResponse(BaseModel):
     """
     0 means verification is locked for this call; offer a transfer.
     """
+    subject_ref: Annotated[str | None, Field(pattern="^[0-9a-f]{16}$")] = None
+    """
+    On success: an opaque reference to whom this call verified as, unique to the call. Matches lookup_caller's subject_ref when the caller's number led to the same record (D41).
+    """
 
 
 class FindPatientAppointmentsRequest(BaseModel):
@@ -280,6 +284,10 @@ class VerifyEmployeeResponse(BaseModel):
     """
     0 means verification is locked for this call; offer a transfer.
     """
+    subject_ref: Annotated[str | None, Field(pattern="^[0-9a-f]{16}$")] = None
+    """
+    On success: an opaque reference to whom this call verified as, unique to the call. Matches lookup_caller's subject_ref when the caller's number led to the same record (D41).
+    """
 
 
 class CreateTicketRequest(BaseModel):
@@ -408,6 +416,47 @@ class SearchKnowledgeResponse(BaseModel):
     chunks: list[KnowledgeChunk]
 
 
+class LookupCallerRequest(BaseModel):
+    """
+    Called by the runtime at call start, never by the LLM: look up the calling number, read-only. Never verifies anyone (D41).
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    phone_e164: Annotated[str, Field(pattern="^\\+[1-9][0-9]{6,14}$")]
+
+
+class Context(BaseModel):
+    """
+    The read tools' answers for that record, keyed by tool, as if called once verified.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    find_patient_appointments: FindPatientAppointmentsResponse | None = None
+    get_ticket_status: GetTicketStatusResponse | None = None
+
+
+class LookupCallerResponse(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    matched: bool
+    """
+    Exactly one record has this number.
+    """
+    subject_ref: Annotated[str | None, Field(pattern="^[0-9a-f]{16}$")] = None
+    """
+    Compare with the verification tool's subject_ref; only a match releases the context.
+    """
+    context: Context | None = None
+    """
+    The read tools' answers for that record, keyed by tool, as if called once verified.
+    """
+
+
 class ToolContract(BaseModel):
     """
     Request and response bodies of the tool gateway's endpoints (POST /tools/{name}). Single source of truth: TypeScript types and Python models are generated from this file. Fields marked x-phi are never written to the audit log.
@@ -441,3 +490,5 @@ class ToolContract(BaseModel):
     request_password_reset_response: RequestPasswordResetResponse | None = None
     search_knowledge: SearchKnowledgeRequest | None = None
     search_knowledge_response: SearchKnowledgeResponse | None = None
+    lookup_caller: LookupCallerRequest | None = None
+    lookup_caller_response: LookupCallerResponse | None = None

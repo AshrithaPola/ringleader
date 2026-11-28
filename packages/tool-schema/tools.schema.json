@@ -80,6 +80,12 @@
     },
     "search_knowledge_response": {
       "$ref": "#/$defs/SearchKnowledgeResponse"
+    },
+    "lookup_caller": {
+      "$ref": "#/$defs/LookupCallerRequest"
+    },
+    "lookup_caller_response": {
+      "$ref": "#/$defs/LookupCallerResponse"
     }
   },
   "x-tools": {
@@ -189,6 +195,18 @@
         "into": "query_embedding",
         "model_field": "embedding_model"
       }
+    },
+    "lookup_caller": {
+      "request": "LookupCallerRequest",
+      "response": "LookupCallerResponse",
+      "requires_verified_caller": false,
+      "changes_records": false,
+      "subject": null,
+      "runtime_only": true,
+      "prefetches": [
+        "find_patient_appointments",
+        "get_ticket_status"
+      ]
     }
   },
   "$defs": {
@@ -310,6 +328,11 @@
           "type": "integer",
           "minimum": 0,
           "description": "0 means verification is locked for this call; offer a transfer."
+        },
+        "subject_ref": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{16}$",
+          "description": "On success: an opaque reference to whom this call verified as, unique to the call. Matches lookup_caller's subject_ref when the caller's number led to the same record (D41)."
         }
       }
     },
@@ -668,6 +691,11 @@
           "type": "integer",
           "minimum": 0,
           "description": "0 means verification is locked for this call; offer a transfer."
+        },
+        "subject_ref": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{16}$",
+          "description": "On success: an opaque reference to whom this call verified as, unique to the call. Matches lookup_caller's subject_ref when the caller's number led to the same record (D41)."
         }
       }
     },
@@ -876,6 +904,52 @@
           "type": "array",
           "items": {
             "$ref": "#/$defs/KnowledgeChunk"
+          }
+        }
+      }
+    },
+    "LookupCallerRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Called by the runtime at call start, never by the LLM: look up the calling number, read-only. Never verifies anyone (D41).",
+      "required": [
+        "phone_e164"
+      ],
+      "properties": {
+        "phone_e164": {
+          "type": "string",
+          "pattern": "^\\+[1-9][0-9]{6,14}$",
+          "x-phi": "[PHONE]"
+        }
+      }
+    },
+    "LookupCallerResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "matched"
+      ],
+      "properties": {
+        "matched": {
+          "type": "boolean",
+          "description": "Exactly one record has this number."
+        },
+        "subject_ref": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{16}$",
+          "description": "Compare with the verification tool's subject_ref; only a match releases the context."
+        },
+        "context": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "The read tools' answers for that record, keyed by tool, as if called once verified.",
+          "properties": {
+            "find_patient_appointments": {
+              "$ref": "#/$defs/FindPatientAppointmentsResponse"
+            },
+            "get_ticket_status": {
+              "$ref": "#/$defs/GetTicketStatusResponse"
+            }
           }
         }
       }

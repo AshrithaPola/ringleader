@@ -1300,3 +1300,48 @@ and the gateway (`tools/knowledge.ts`); migration 10; `make knowledge-index`, `m
 - **Limits:** English only (the model). Pure vector search, with no keyword or hybrid ranking
   yet; the misses above are semantic gaps it might help with. Top 3 chunks, no score cutoff:
   the LLM is told to say it doesn't know when none answers.
+
+## D41. Caller context prefetch: looked up beside the greeting, released only after verification
+
+`lookup_caller` (tool contract, `tools/prefetch.ts`); `BaseFlow.start_prefetch` and
+`_release_prefetch`; `subject_ref` on both verification tools; the caller number in
+`phone.py`.
+
+- **The number.** Twilio's `From` arrives on the signed voice webhook. The TwiML passes it to
+  the media stream as a `caller` parameter, and the stream token's HMAC now covers it. A stream
+  start with a different or added number fails authorization, like a bad token. Withheld,
+  `client:` and `sip:` callers have no E.164 number and get no lookup. The number is never
+  logged, put on a span or given to the LLM. The browser path has no number.
+- **In parallel, never blocking.** The greet handler starts the lookup as a task
+  (`flow.start_prefetch`) and speaks the greeting right away. The lookup has a 3 s timeout:
+  it only matters if it's back before verification, which takes longer than that.
+  Timeouts and errors change nothing for the caller (a `prefetch` span and
+  `ringleader_prefetch_total{outcome}` record them). A test delays the lookup by a second and
+  checks the greeting was spoken first.
+- **Read-only, never trusted for verification.** `lookup_caller` is `runtime_only` in the tool
+  contract. It is never offered to the LLM, and a node can't list it (the loader refuses). The
+  gateway matches the number only if exactly one record of the deployment's subject kind has it
+  (none, or a shared number: no match). It then runs the read tools named in the contract's
+  `prefetches` (`find_patient_appointments`, `get_ticket_status`) for that record, as if
+  verified, and returns their answers. It never writes the session's verified fields, so every
+  gated read and write still needs a real verification (tested at the gateway and in the
+  graph).
+- **Released only to the same person.** Both verification tools now return a `subject_ref`,
+  `sha256(call_id:record_id)[:16]`, and `lookup_caller` returns the same function of its
+  match. The runtime never learns a record id. The ref differs per call, and the LLM never sees
+  it (it is stripped from the verification result). After a successful verification with the
+  same ref, the prefetched answers are absorbed as if those tools had just been called: their
+  ids go on offer for `pick`, and they become guardrail evidence. A note on the next node lists
+  them, so the model can skip the lookup round trip. With a different ref (a family member on
+  a shared phone, or a spoofed number), or a lookup that hasn't returned, nothing is released
+  (outcomes `other_person`, `late`).
+- **Why the runtime holds it, not the gateway.** The alternative was to cache the context in
+  `call_sessions` and return it with the verification response, so record data never leaves
+  the gateway before verification. That needs a write on a read-only lookup and a schema change
+  for every verification tool's response. Here the data reaches our own runtime's memory early,
+  but never the model, logs or traces. ARCHITECTURE's PHI table records it.
+- **Audit.** The lookup is audited like any read: the number as `[PHONE]`, and the matched
+  record's id.
+- **Limits.** One subject kind per deployment (a deployment with two verification kinds gets
+  no prefetch). A lookup that returns after verification is not used: it would need a mid-node
+  context injection, and saves little by then.
