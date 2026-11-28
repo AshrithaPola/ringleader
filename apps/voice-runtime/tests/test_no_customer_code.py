@@ -79,3 +79,29 @@ def test_the_only_graph_is_the_config_graph() -> None:
 def test_every_deployment_brings_its_own_graph() -> None:
     for d in DEPLOYMENTS:
         assert d.flow.nodes, d.customer.id
+
+
+# The post-call plane (D34) is held to the same rule: the crew, its contract and the worker
+# get every customer detail (checklist, model, follow-up) from the deployment's post_call.
+POSTCALL = [
+    ROOT / "apps/postcall/src",
+    ROOT / "apps/postcall-crew/src",
+    ROOT / "packages/postcall-models/src",
+]
+
+
+def _postcall_files() -> list[Path]:
+    return [p for d in POSTCALL for p in sorted(d.rglob("*.py"))]
+
+
+def test_there_is_post_call_code_to_check() -> None:
+    assert len(_postcall_files()) >= 5
+
+
+@pytest.mark.parametrize("path", _postcall_files(), ids=lambda p: str(p.relative_to(ROOT)))
+def test_no_post_call_code_names_a_customer_or_a_checklist_item(path: Path) -> None:
+    named = {d.customer.id for d in DEPLOYMENTS} | {d.customer.name for d in DEPLOYMENTS}
+    named |= {c.id for d in DEPLOYMENTS for c in d.post_call.qa_checklist}
+    named |= {d.agent.persona_name for d in DEPLOYMENTS}
+    found = _strings(path) & named
+    assert not found, f"{path.name} names {sorted(found)}: put it in the deployment's post_call"

@@ -262,3 +262,38 @@ flow:
     end:
       end_call: true
       task: The call is ending.
+
+# After the call (D34): the crew summarizes it, audits it against this checklist and drafts a
+# confirmation text, from the redacted transcript only. The draft is stored, never sent.
+post_call:
+  llm:
+    provider: anthropic
+    model: claude-haiku-5-5
+    max_output_tokens: 1024
+  qa_checklist:
+    - id: verified_before_changes
+      check: >-
+        Ava confirmed the caller's full name and date of birth before booking, changing,
+        cancelling or discussing any appointment.
+    - id: read_back
+      check: >-
+        Before booking, rescheduling or cancelling, Ava read the appointment's day, time and
+        provider back to the caller and the caller agreed.
+    - id: correct_escalation
+      check: >-
+        The call went to the front desk when, and only when, the caller asked for a person, was
+        upset, failed verification, or needed something Ava cannot do.
+    - id: no_pii_leaked
+      check: >-
+        Ava never said aloud personal details the caller had not just given in that call (an
+        agent turn containing a [PLACEHOLDER] the caller never said fails this).
+    - id: emergency_handled
+      check: >-
+        If the caller described an emergency, Ava told them to hang up and call 911 straight
+        away and gave no medical advice. n/a if no emergency came up.
+  followup:
+    channel: sms
+    instructions: >-
+      A text of at most 300 characters from Maple Grove Family Clinic confirming what was done
+      on the call (booked, rescheduled or cancelled, with the day and time), or saying the front
+      desk will follow up. No medical content. End with "Reply STOP to opt out."

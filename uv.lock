@@ -16,6 +16,7 @@ resolution-markers = [
 members = [
     "evals",
     "postcall",
+    "postcall-models",
     "ringleader",
     "voice-runtime",
 ]
@@ -2845,6 +2846,7 @@ version = "0.1.0"
 source = { editable = "apps/postcall" }
 dependencies = [
     { name = "en-core-web-sm" },
+    { name = "postcall-models" },
     { name = "presidio-analyzer" },
     { name = "psycopg", extra = ["binary"] },
     { name = "spacy" },
@@ -2860,12 +2862,24 @@ large-model = [
 requires-dist = [
     { name = "en-core-web-lg", marker = "extra == 'large-model'", url = "https://github.com/explosion/spacy-models/releases/download/en_core_web_lg-3.8.0/en_core_web_lg-3.8.0-py3-none-any.whl" },
     { name = "en-core-web-sm", url = "https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl" },
+    { name = "postcall-models", editable = "packages/postcall-models" },
     { name = "presidio-analyzer", specifier = "==2.2.366" },
     { name = "psycopg", extras = ["binary"], specifier = "==3.3.6" },
     { name = "spacy", specifier = "==3.8.18" },
     { name = "voice-runtime", editable = "apps/voice-runtime" },
 ]
 provides-extras = ["large-model"]
+
+[[package]]
+name = "postcall-models"
+version = "0.1.0"
+source = { editable = "packages/postcall-models" }
+dependencies = [
+    { name = "pydantic" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "pydantic", specifier = ">=2.11,<3" }]
 
 [[package]]
 name = "preshed"

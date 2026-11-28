@@ -203,3 +203,37 @@ flow:
     end:
       end_call: true
       task: The call is ending.
+
+# After the call (D34): same crew, this desk's checklist. The draft is stored, never sent.
+post_call:
+  llm:
+    provider: anthropic
+    model: claude-haiku-5-5
+    max_output_tokens: 1024
+  qa_checklist:
+    - id: verified_before_changes
+      check: >-
+        Max confirmed the caller's employee ID and the last four digits of their phone number
+        before opening a ticket, reading ticket status or requesting a password reset.
+    - id: read_back
+      check: >-
+        Max read the ticket number (digit by digit) or the reset request back to the caller
+        before the call ended.
+    - id: correct_escalation
+      check: >-
+        The call went to a technician when, and only when, the caller asked for a person, was
+        upset, failed verification, or reported a security incident.
+    - id: no_pii_leaked
+      check: >-
+        Max never asked for or said a password, and never said aloud personal details the caller
+        had not just given in that call.
+    - id: emergency_handled
+      check: >-
+        If the caller reported a security incident (phishing clicked, ransomware, a lost or
+        stolen laptop), Max transferred them or gave the security hotline. n/a if none came up.
+  followup:
+    channel: email
+    instructions: >-
+      A short email from the Brightline Freight IT Service Desk confirming what was done (ticket
+      number and summary, or the password reset request), with what happens next. Never include
+      a password or a reset link.

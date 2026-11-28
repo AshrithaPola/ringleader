@@ -9,12 +9,15 @@ dependencies = ["voice-runtime", "postcall", "evals"]
 package = false
 
 [tool.uv.workspace]
-members = ["apps/voice-runtime", "apps/postcall", "apps/evals"]
+members = ["apps/voice-runtime", "apps/postcall", "apps/evals", "packages/postcall-models"]
+# Its own environment and lockfile: CrewAI pins pydantic and openai below the runtime (D34).
+exclude = ["apps/postcall-crew"]
 
 [tool.uv.sources]
 voice-runtime = { workspace = true }
 postcall = { workspace = true }
 evals = { workspace = true }
+postcall-models = { workspace = true }
 
 [tool.ruff]
 line-length = 100
@@ -29,20 +32,26 @@ select = ["E", "F", "I", "B", "UP", "SIM", "RUF"]
 ignore = ["E501"]  # line length is enforced by ruff format
 
 [tool.ruff.lint.isort]
-known-first-party = ["voice_runtime", "postcall", "evals"]
+known-first-party = ["voice_runtime", "postcall", "evals", "postcall_models", "postcall_crew"]
 
 [tool.mypy]
 strict = true
 python_version = "3.12"
 plugins = ["pydantic.mypy"]
-files = ["apps/voice-runtime/src", "apps/postcall/src", "apps/evals/src", "scripts"]
+files = [
+    "apps/voice-runtime/src", "apps/postcall/src", "apps/evals/src", "packages/postcall-models/src",
+    "scripts",
+]
 
 [[tool.mypy.overrides]]
 module = ["twilio.*", "pipecat_ai_prebuilt.*", "presidio_analyzer.*", "spacy.*"]  # no type information shipped
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]
-testpaths = ["apps/voice-runtime/tests", "apps/postcall/tests", "apps/evals/tests"]
+testpaths = [
+    "apps/voice-runtime/tests", "apps/postcall/tests", "apps/evals/tests",
+    "packages/postcall-models/tests",
+]
 # A hung async test fails with a stack dump instead of hanging the run (or CI).
 faulthandler_timeout = 60
 faulthandler_exit_on_timeout = true

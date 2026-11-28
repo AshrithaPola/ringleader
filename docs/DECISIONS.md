@@ -1002,3 +1002,62 @@ tested with fakes; not yet run against the real providers (needs keys).
 - **Not done / to tune on the first real run:** `QUIET_S` and `REPLY_TIMEOUT_S` are guesses
   until real speech runs through them; the cost heuristics should be checked against the actual
   cost; scenarios still have scripted caller lines (no simulated caller that improvises).
+
+## D34. The post-call crew: CrewAI in its own environment, config-driven, never sends
+
+`apps/postcall-crew` (CrewAI 1.15.45), `packages/postcall-models` (the contract);
+`make crew-test`, `make crew-plan`. Built and tested with a fake LLM and a mocked Anthropic API;
+not yet run against a real model (needs a key).
+
+- **Its own environment and lockfile.** CrewAI 1.15.45 requires `pydantic<2.13` and `openai<3`;
+  the platform runs pydantic 2.14.2 and Pipecat brings openai 3.x. They do resolve together, but
+  only by moving the whole platform, phone path included, down to pydantic 2.12 and openai 2.x
+  for a batch job. So the crew is a separate uv project (excluded from the workspace), with its
+  own CI job. Phase 4's workflow (next PR) runs it as a separate Temporal worker on its own task
+  queue, which is the usual Temporal answer to "this step needs different dependencies".
+- **The contract is a shared package.** `postcall_models` holds the crew's input and outputs as
+  Pydantic models with a pydantic range (`>=2.11,<3`), installed in both environments.
+  `CrewInput.from_deployment` is the only mapping from a deployment to the crew's input, so the
+  worker and the dry run can't drift.
+- **Three agents, three tasks.** The summarizer writes a `CallSummary` (intent, outcome,
+  resolved, escalation reason, sentiment, two-sentence summary). The QA auditor writes a
+  `QAScore`: pass / fail / n/a per checklist item with evidence (turn numbers). The follow-up
+  writer drafts a `FollowUpDraft` on the deployment's channel.
+- **The audit is independent of the summary by construction:** its task has no context
+  (`context=[]`), so CrewAI never passes it the summary; a test checks the auditor's prompt for
+  a marker planted in the summary. The follow-up writer does get the summary.
+- **Validated, not trusted.** Every output is the task's `output_pydantic`, re-validated
+  strictly (`extra="forbid"`). The audit must answer each checklist item exactly once
+  (`QAScore.against`); the score (passed / applicable) and the failed list are computed, never
+  model-written. The deployment's follow-up channel overrides whatever the model says.
+- **Redacted text only.** `CrewInput.redaction` can only be `rules+presidio`, so text from just
+  the rule pass is refused at the model. The prompts tell the model that `[PLACEHOLDER]`s were
+  redacted and never to guess them.
+- **Config, not code.** Each deployment's new `post_call` section (required) holds the model
+  (`anthropic` / `claude-haiku-5-5` for both demos), the QA checklist and the follow-up
+  instructions. Both demos audit the five items asked for (verified before changes, read-back,
+  correct escalation, no PII leaked, emergency handled), each in its own customer's terms. The
+  no-customer-code guard now also scans the post-call packages for customer IDs, names,
+  personas and checklist IDs. The loader refuses repeated checklist IDs.
+- **Stored, never sent.** Nothing in the crew can send a message. The draft is data for staff.
+- **Cost per call.** Each result carries `Usage`: tokens, requests and dollars. `source` is
+  `provider` when the API counted the tokens and `estimate` (characters / 4) with the fake LLM.
+  `make crew-plan` is the dry run: it really runs the crew, on the fake LLM, over synthetic
+  redacted calls of 8, 16 and 32 turns per deployment. So input tokens come from the exact
+  prompts CrewAI would send; output tokens come from a deliberately high table. With Haiku 5.5
+  at $0.10 / $0.50 per million tokens (2026-11-27), a typical call is about $0.0008, or $0.82
+  per 1,000 calls. The price table is copied from the evals' (two environments), and a
+  main-workspace test checks the two copies match.
+- **CrewAI's telemetry and hosted tracing are off**, set in the package before CrewAI is
+  imported (`CREWAI_DISABLE_TELEMETRY`, `CREWAI_DISABLE_TRACKING`, `CREWAI_TRACING_ENABLED=false`).
+  `OTEL_SDK_DISABLED` is left alone so our own traces still work.
+- **Seen in the mocked-API test:** CrewAI's Anthropic provider calls the free `count_tokens`
+  endpoint before every request, and uses a forced `structured_output` tool for Haiku 5.5 (its
+  native structured-output list doesn't include that model yet).
+
+## D35. Phase 4 build order: crew, warehouse, then the workflow
+
+The Phase 4 brief numbered the Temporal workflow first, but its steps call the crew and load
+the warehouse. Building those first means the workflow PR wires real activities, not
+placeholders, and each PR stays testable on its own. Order: crew (item 2), warehouse sink
+(item 3), Temporal workflow (item 1), dashboard (item 4), docs (item 5). Still one PR each.

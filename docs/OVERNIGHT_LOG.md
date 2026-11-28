@@ -253,3 +253,16 @@ plus: always wait for CI on the final commit before merging.
   `make evals-live`. Decision D33.
 - Tests: Python 391 (10 new in `test_live.py`, stable over 4 runs; one old test that expected
   "live run pending" narrowed), evals 14/14 fake. Not run against real providers (no keys).
+
+## Phase 4: the post-call plane (2026-11-27)
+
+Rules as before: keyless, one branch and PR per item, merge only after CI is green on the final
+commit. Built in dependency order (D35): crew, warehouse, workflow, dashboard, docs.
+
+- **Item 2, CrewAI crew** (branch `postcall-crew`). CrewAI can't share the platform's environment
+  without dropping it to pydantic 2.12 / openai 2.x, so the crew is its own uv project with its
+  own CI job, and the contract is a shared Pydantic package (D34). Summarizer, QA auditor (no
+  context, so independent of the summary) and follow-up writer; outputs validated; checklist,
+  model and follow-up from each deployment's new `post_call`; guard test extended to the
+  post-call code. `make crew-plan`: about $0.0008 per typical call. Tests: crew 17 (fake LLM,
+  real Anthropic provider on a mocked API), Python 403, gateway 92, dashboard 9.
