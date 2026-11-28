@@ -78,6 +78,8 @@ tools:
     - cancel_appointment
     - escalate_to_human
     - search_knowledge
+    # Called by the runtime at call start, never by the LLM: preloads context (D41).
+    - lookup_caller
 
 verification:
   required_fields: [full_name, date_of_birth]

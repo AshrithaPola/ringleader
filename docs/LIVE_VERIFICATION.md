@@ -215,6 +215,19 @@ a caller ID. All of this is tested only with a mocked Twilio client and fake spe
       Ava gives the call-back apology and hangs up.
 - [ ] With Deepgram TTS broken mid-call, the transfer still works (Twilio speaks the line).
 
+**Caller context prefetch** (D41; tested with fakes and the real gateway, never with a real
+caller ID)
+- [ ] Call from a phone whose number is on a seeded patient (set one with
+      `update patients set phone_e164 = '<your number>' where mrn = 'DEMO-...'`). The
+      `caller prefetch` log line says `matched`; the greeting starts as quickly as without it.
+- [ ] Verify as that patient and ask to cancel: Ava already knows the appointment, with no
+      `find_patient_appointments` call.
+- [ ] Verify as a different patient from the same phone: the first patient's appointments never
+      come up (`ringleader_prefetch_total{outcome="other_person"}`).
+- [ ] Withhold caller ID (`*67`): no lookup, nothing breaks.
+- [ ] Twilio's `start` message carries the `caller` parameter and the stream is accepted (the
+      token binds it).
+
 **Notes:**
 
 ---

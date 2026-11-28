@@ -316,10 +316,12 @@ def build_worker(
     flow: "BaseFlow | None" = None,
     call_id: str | None = None,
     usage_metrics: bool = False,
+    caller_number: str | None = None,
 ) -> PipelineWorker:
     """sample_rate: set for a phone line (8 kHz). services: replaced by fakes in tests.
     flow: the conversation graph (flows.py), which brings the tools; without it Ava can
-    only talk. usage_metrics: Pipecat's token/character/audio-second counts (live evals, D33)."""
+    only talk. usage_metrics: Pipecat's token/character/audio-second counts (live evals, D33).
+    caller_number: looked up while the greeting plays, never blocking it (D41)."""
     stt, llm, tts = services(d, env)
     # Every reply is checked before speech (D39): commitments need this call's evidence.
     evidence = (
@@ -399,6 +401,8 @@ def build_worker(
         failures.start()
         if flow and flow_manager:
             flow.initial_state(flow_manager)
+            if caller_number:
+                flow.start_prefetch(caller_number)  # a task: the greeting doesn't wait for it
             await flow_manager.initialize(flow.initial_node())  # speaks the greeting
         else:
             await worker.queue_frames([TTSSpeakFrame(d.agent.greeting)])

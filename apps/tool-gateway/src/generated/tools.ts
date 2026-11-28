@@ -76,6 +76,8 @@ export interface ToolContract {
   request_password_reset_response?: RequestPasswordResetResponse;
   search_knowledge?: SearchKnowledgeRequest;
   search_knowledge_response?: SearchKnowledgeResponse;
+  lookup_caller?: LookupCallerRequest;
+  lookup_caller_response?: LookupCallerResponse;
 }
 /**
  * Check the caller's identity against the clinic's records. Ask for their full name and date of birth first; convert the date to YYYY-MM-DD. Call this before anything that touches their appointments.
@@ -103,6 +105,10 @@ export interface VerifyCallerResponse {
    * 0 means verification is locked for this call; offer a transfer.
    */
   attempts_remaining: number;
+  /**
+   * On success: an opaque reference to whom this call verified as, unique to the call. Matches lookup_caller's subject_ref when the caller's number led to the same record (D41).
+   */
+  subject_ref?: string;
 }
 /**
  * List the verified caller's upcoming booked appointments.
@@ -292,6 +298,10 @@ export interface VerifyEmployeeResponse {
    * 0 means verification is locked for this call; offer a transfer.
    */
   attempts_remaining: number;
+  /**
+   * On success: an opaque reference to whom this call verified as, unique to the call. Matches lookup_caller's subject_ref when the caller's number led to the same record (D41).
+   */
+  subject_ref?: string;
 }
 /**
  * Open a support ticket for the verified employee, after reading the problem back and getting a yes.
@@ -806,4 +816,34 @@ export interface KnowledgeChunk {
    * Cosine similarity, 1 is identical.
    */
   score: number;
+}
+/**
+ * Called by the runtime at call start, never by the LLM: look up the calling number, read-only. Never verifies anyone (D41).
+ *
+ * This interface was referenced by `ToolContract`'s JSON-Schema
+ * via the `definition` "LookupCallerRequest".
+ */
+export interface LookupCallerRequest {
+  phone_e164: string;
+}
+/**
+ * This interface was referenced by `ToolContract`'s JSON-Schema
+ * via the `definition` "LookupCallerResponse".
+ */
+export interface LookupCallerResponse {
+  /**
+   * Exactly one record has this number.
+   */
+  matched: boolean;
+  /**
+   * Compare with the verification tool's subject_ref; only a match releases the context.
+   */
+  subject_ref?: string;
+  /**
+   * The read tools' answers for that record, keyed by tool, as if called once verified.
+   */
+  context?: {
+    find_patient_appointments?: FindPatientAppointmentsResponse;
+    get_ticket_status?: GetTicketStatusResponse;
+  };
 }

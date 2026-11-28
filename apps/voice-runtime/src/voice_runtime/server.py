@@ -119,7 +119,7 @@ def create_app(
     if twilio:
         settings = twilio
 
-        async def on_stream(transport: BaseTransport, call_sid: str) -> None:
+        async def on_stream(transport: BaseTransport, call_sid: str, caller: str = "") -> None:
             call_id = str(uuid.uuid4())
             await run_call(
                 transport,
@@ -134,6 +134,7 @@ def create_app(
                 services=services,
                 gateway=gateway,
                 embedder=embedder,
+                caller_number=caller or None,
             )
 
         app.include_router(twilio_router(deployment, settings, on_stream, warm))

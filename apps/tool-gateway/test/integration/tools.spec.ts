@@ -89,7 +89,7 @@ describe("verify_caller", () => {
       { full_name: "  JORDAN   testwell ", date_of_birth: "1980-01-02" },
       { callId },
     );
-    expect(res.body).toEqual({ verified: true, attempts_remaining: 2 });
+    expect(res.body).toEqual({ verified: true, attempts_remaining: 2, subject_ref: expect.stringMatching(/^[0-9a-f]{16}$/) });
     const [row] = await auditRows(callId);
     expect(row.patient_id).toBe(f.patients.jordan.id);
   });
