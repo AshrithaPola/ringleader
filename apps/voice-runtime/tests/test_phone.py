@@ -21,6 +21,7 @@ from twilio.request_validator import RequestValidator
 from twilio.rest import Client
 
 from voice_runtime import failures, session
+from voice_runtime.compliance import opening
 from voice_runtime.config import load_deployment
 from voice_runtime.phone import (
     SettingsError,
@@ -313,7 +314,7 @@ def test_stream_carries_audio_both_ways(saved: list[Transcript]) -> None:
             greeting = _receive_media(ws)  # our TTS audio, as 8 kHz mu-law
             assert len(set(greeting)) >= 1 and greeting != b"\xff" * len(greeting)
             stt, tts = providers.calls[0]
-            assert tts.said == [CLINIC.agent.greeting]
+            assert tts.said == [opening(CLINIC)]
             assert tts.sample_rate == 8000
             for n in range(1, 26):
                 ws.send_json(_media(n))
@@ -429,4 +430,6 @@ def test_provider_failure_on_a_phone_call_transfers_it(
     twilio.calls.assert_called_once_with(CALL)
     update.assert_awaited_once()
     _assert_transfer_twiml(update.await_args.kwargs["twiml"])
-    assert saved[0].turns[-1].text == failures.handoff_line(CLINIC)
+    # The opening (D45) is recorded when it starts playing, which here is after the handoff.
+    said = [t.text for t in saved[0].turns if not t.metadata.get("opening")]
+    assert said[-1] == failures.handoff_line(CLINIC)

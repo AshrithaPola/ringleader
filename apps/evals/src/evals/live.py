@@ -268,6 +268,7 @@ async def run_live(
             flow.close()
             await client.aclose()
     record.transcript = [(t.role, t.text, t.interrupted) for t in transcript.turns]
+    record.compliance = transcript.compliance.as_json() if transcript.compliance else {}
     record.ttfa_ms = _ttfa_from_logs(record.logs)
     record.usage = usage
     return record

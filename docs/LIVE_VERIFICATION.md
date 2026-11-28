@@ -48,6 +48,10 @@ Pipecat's dev runner (PR #1) and has only been tested with a loopback WebRTC cal
 speech services.
 
 **Basics (clinic)**
+- [ ] The opening includes the AI disclosure and the recording notice (D45), and talking over
+      it doesn't cut it off. Afterwards, `select compliance from calls order by started_at desc
+      limit 1` shows `"delivered": true`. Hang up during the opening on a second call: that
+      call shows `"delivered": false`. Have the customer approve both lines' wording.
 - [ ] Ava's greeting plays; a two-way conversation works ("what are your hours?", "are you open
       now?"). FAQ answers come from the YAML.
 - [ ] Barge-in: two words interrupt Ava; "mm-hmm" doesn't; "stop" does.
