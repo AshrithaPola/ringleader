@@ -21,6 +21,7 @@ dependencies = [
     "twilio==9.13.0",
     "tzdata==2026.6",
     "uvicorn==0.54.0",
+    "fastembed==0.9.1",
 ]
 
 [tool.uv.sources]

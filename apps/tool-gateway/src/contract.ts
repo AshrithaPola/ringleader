@@ -19,6 +19,7 @@ export const TOOL_NAMES = [
   "create_ticket",
   "get_ticket_status",
   "request_password_reset",
+  "search_knowledge",
 ] as const;
 export type ToolName = (typeof TOOL_NAMES)[number];
 
@@ -34,6 +35,8 @@ interface CatalogEntry {
   verifies?: SubjectKind;
   /** Commitments Ava may state once this tool succeeded in the call (output guardrail, D39). */
   backs_claims?: string[];
+  /** The runtime embeds `from` into `into` with a local model before calling (D40). */
+  embeds?: { from: string; into: string; model_field: string };
 }
 
 export interface JsonSchema {

@@ -1,0 +1,16 @@
+name: helpdesk/policy_question
+description: An employee asks how long a password must be; the agent looks it up and answers from the retrieved policy (D40), which the output guardrail accepts (D39).
+deployment: deployments/it-helpdesk-demo/deployment.yaml
+clock: open
+pii: []
+caller:
+  - say: How long does my new password have to be?
+  - say: Great, thanks.
+agent:
+  greet:
+    - {call: search_knowledge, args: {query: password length}}
+    - {say: "Passwords need at least 14 characters and expire every 180 days. Anything else?"}
+expect:
+  outcome: {tool_ok: search_knowledge}
+  cites: "it-helpdesk-demo/policies@v1#password-policy"
+  says: "at least 14 characters"

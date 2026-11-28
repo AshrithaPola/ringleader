@@ -15,13 +15,14 @@ from pydantic import ValidationError
 from pydantic_core import ErrorDetails
 
 from voice_runtime.config.models import Deployment
+from voice_runtime.knowledge import KnowledgeDocError, doc_paths, load_docs
 
 # Limits of the providers/models the runtime wires, which the provider-neutral schema can't know.
 AURA_SPEED_RANGE = (0.7, 1.5)
 # Anthropic 400s on these for current Claude models (and on every model from API 2026-10-21).
 ANTHROPIC_UNSUPPORTED_PARAMS = {"temperature", "top_p", "top_k"}
 TOOL_SCHEMA = Path(__file__).resolve().parents[5] / "packages/tool-schema/tools.schema.json"
-GLOBAL_FUNCTIONS = {"escalate_to_human"}  # available in every node
+GLOBAL_FUNCTIONS = {"escalate_to_human", "search_knowledge"}  # available in every node
 
 
 @cache
@@ -62,10 +63,33 @@ def load_deployment(path: Path) -> Deployment:
     except ValidationError as e:
         problems = [_explain(err, raw) for err in e.errors()]
         raise DeploymentConfigError(path, problems) from e
-    problems = _semantic_problems(deployment)
+    problems = _semantic_problems(deployment) + _knowledge_problems(deployment, path)
     if problems:
         raise DeploymentConfigError(path, problems)
+    if deployment.knowledge:  # absolute from here on, so any process can read them (D40)
+        k = deployment.knowledge
+        k.docs = [str(p) for p in doc_paths(path, k.docs)] if k.docs else None
+        k.labeled_set = str((path.parent / k.labeled_set).resolve()) if k.labeled_set else None
     return deployment
+
+
+def _knowledge_problems(d: Deployment, path: Path) -> list[str]:
+    """Knowledge docs (D40) must exist and parse; retrieval needs docs, and docs need it."""
+    docs = (d.knowledge.docs if d.knowledge else None) or []
+    labeled = d.knowledge.labeled_set if d.knowledge else None
+    enabled = "search_knowledge" in d.tools.enabled
+    problems = []
+    if docs and not enabled:
+        problems.append("knowledge.docs: add search_knowledge to tools.enabled to use them")
+    if enabled and not docs:
+        problems.append("tools.enabled: search_knowledge needs knowledge.docs")
+    try:
+        load_docs(path, d.customer.id, docs)
+    except (KnowledgeDocError, OSError) as e:
+        problems.append(f"knowledge.docs: {e}")
+    if labeled and not (path.parent / labeled).is_file():
+        problems.append(f"knowledge.labeled_set: no file {labeled}")
+    return problems
 
 
 def _explain(err: ErrorDetails, raw: Any) -> str:
@@ -161,6 +185,8 @@ def _flow_problems(d: Deployment) -> list[str]:
         where = f"flow.nodes.{name}"
         tools = node.tools or []
         for tool in tools:
+            if tool in GLOBAL_FUNCTIONS:
+                problems.append(f"{where}.tools: {tool!r} is available in every node; remove it")
             if tool not in enabled:
                 problems.append(f"{where}.tools: {tool!r} is not in tools.enabled")
             if tool in gated and not node.requires_verified:

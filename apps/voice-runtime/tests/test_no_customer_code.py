@@ -15,8 +15,8 @@ ROOT = Path(__file__).resolve().parents[3]
 RUNTIME = ROOT / "apps/voice-runtime/src/voice_runtime"
 GENERATED = {RUNTIME / "gateway_models.py", RUNTIME / "config/models.py"}
 DEPLOYMENTS = [load_deployment(p) for p in sorted(ROOT.glob("deployments/*/deployment.yaml"))]
-# Tools every deployment shares, which the platform itself drives (escalation, D24).
-PLATFORM_TOOLS = {"escalate_to_human"}
+# Tools the platform itself drives in every graph: escalation (D24), knowledge retrieval (D40).
+PLATFORM_TOOLS = {"escalate_to_human", "search_knowledge"}
 # Nodes the platform adds to every graph (BaseFlow), whatever the deployment says.
 PLATFORM_NODES = {"end", "transfer", "after_hours", "no_transfer"}
 

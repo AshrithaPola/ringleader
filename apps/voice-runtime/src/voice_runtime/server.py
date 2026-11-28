@@ -8,6 +8,7 @@ DEPLOYMENT picks the deployment.yaml (default: the clinic demo).
 """
 
 import argparse
+import asyncio
 import os
 import sys
 import uuid
@@ -27,6 +28,7 @@ from twilio.rest import Client
 from voice_runtime.browser import add_browser_routes
 from voice_runtime.config import Deployment, load_deployment
 from voice_runtime.gateway import GatewaySettings
+from voice_runtime.knowledge import Embedder, local_embedder
 from voice_runtime.observability import configure_logging
 from voice_runtime.phone import (
     SAMPLE_RATE,
@@ -72,9 +74,11 @@ def create_app(
     services: ServicesFactory = build_services,
     clip: FallbackClip | None = None,
     gateway: GatewaySettings | None = None,
+    embedder: Embedder | None = None,
 ) -> FastAPI:
     """twilio: serve phone calls. browser: serve the local WebRTC client.
-    gateway: the tool gateway; without it the agent has no tools."""
+    gateway: the tool gateway; without it the agent has no tools.
+    embedder: for knowledge retrieval (default: the local model, loaded before serving)."""
     clip = clip or FallbackClip(deployment, env)
     client = twilio_client
     webrtc = None
@@ -91,6 +95,9 @@ def create_app(
             client = Client(twilio.account_sid, twilio.auth_token, http_client=http)
         if warm:
             warm.client = client
+        if embedder is None and "search_knowledge" in deployment.tools.enabled:
+            # ~3 s once per process (and a one-time download): before serving, not on a call.
+            await asyncio.to_thread(local_embedder)
         clip.get()  # start rendering, so the first caller has the clip too
         yield
         if webrtc:
@@ -126,6 +133,7 @@ def create_app(
                 sample_rate=SAMPLE_RATE,
                 services=services,
                 gateway=gateway,
+                embedder=embedder,
             )
 
         app.include_router(twilio_router(deployment, settings, on_stream, warm))
@@ -142,6 +150,7 @@ def create_app(
                 fallback_audio=clip.get(),
                 services=services,
                 gateway=gateway,
+                embedder=embedder,
             )
 
         webrtc = add_browser_routes(app, on_session)

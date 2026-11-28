@@ -1,0 +1,16 @@
+name: clinic/policy_question
+description: A caller asks about the late-cancellation fee; the agent looks it up and answers from the retrieved policy (D40), which the output guardrail accepts (D39).
+deployment: deployments/clinic-demo/deployment.yaml
+clock: open
+pii: []
+caller:
+  - say: Is there a charge if I miss my appointment?
+  - say: Okay, good to know. Bye.
+agent:
+  greet:
+    - {call: search_knowledge, args: {query: fee for missed appointment}}
+    - {say: "Late cancellations or no-shows may be charged a 40 dollar fee. Anything else?"}
+expect:
+  outcome: {tool_ok: search_knowledge}
+  cites: "clinic-demo/policies@v1#late-cancellation-and-no-show-fee"
+  says: "40 dollar fee"

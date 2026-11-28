@@ -422,3 +422,29 @@ at the top of this log, and "QUEUE COMPLETE" at the end.
   booking with no tool result, a failed booking, a wrong time or ticket number; hedges and
   questions; streamed frames; whole calls through the graph; budget on every span; no text in
   spans or events), plus turn metadata in `test_transcripts.py`.
+- **Gap 1 merged** as PR #22 after CI passed on its final commit (d079d4e). A slip on the way:
+  `timeout` isn't installed on macOS, so the merge command failed while the next command still
+  deleted the remote branch, which closed the PR. I pushed the branch back from the local copy
+  (same commit), reopened the PR, waited for the CI run the reopen triggered (green on the same
+  commit), then merged. Nothing reached `main` early.
+
+### Gap 2: knowledge retrieval
+- Branch `knowledge-retrieval`. FAQs and policies moved into versioned Markdown docs per
+  deployment (`deployments/*/knowledge/`, front matter with doc_id, version, effective).
+  Structure-aware chunks (by `##`/`###`, heading path kept), local embeddings
+  (bge-small-en-v1.5 via fastembed, ONNX, no API), pgvector in the existing Postgres (image now
+  `pgvector/pgvector:0.8.4-pg18-trixie`, migration 10), versioned and idempotent indexing
+  (`make knowledge-index`, part of `make seed`). `search_knowledge` is a global Flows tool. The
+  runtime embeds the question and the gateway searches only the token's customer's active
+  docs. Every search is a `knowledge.retrieve` span against `latency_budget.retrieval_ms`
+  (150). Chunk ids are noted in `transcript_turns.metadata.knowledge`, and the chunks back the
+  output guardrail. Decision D40.
+- Found: the default pgvector tag is Debian bookworm, and Postgres warned about a collation
+  version mismatch on the existing volume (built on trixie). Switched to the trixie tag and
+  reindexed the local database (it had been up on bookworm for a few seconds).
+- Accuracy on the labeled sets: clinic top-1 88%, top-3 94% (17 questions); helpdesk 93%,
+  100% (14). Test thresholds 80% / 90%.
+- Tests: Python 539 (28 new in `test_knowledge.py`, incl. isolation both ways through the real
+  gateway and labeled accuracy with the real model), gateway 98 (6 new: scoping, versions, model
+  filter, audit placeholders), evals 16/16 (2 new policy scenarios, new `knowledge_grounded`
+  scorer).

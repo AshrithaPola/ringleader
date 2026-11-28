@@ -309,7 +309,7 @@ def test_booking_walks_the_graph_in_order() -> None:
 
 def test_each_node_exposes_only_its_tools() -> None:
     call = Call(HAPPY_BOOKING).run("Book me in.", "Yes.")
-    g = {"escalate_to_human"}  # global: reachable from any node
+    g = {"escalate_to_human", "search_knowledge"}  # global: reachable from any node
     assert call.tools_at("greet") == g | {"start_verification"}
     assert call.tools_at("verify") == g | {"verify_caller"}
     assert call.tools_at("request") == g | {
@@ -528,7 +528,8 @@ def test_llm_can_escalate_an_emergency_from_any_node(node: str) -> None:
     after = call.nodes()[call.nodes().index(node) + 1 :]
     assert after in ([], ["transfer"])  # on a real call our stream closes as the transfer starts
     if after:
-        assert call.tools_at("transfer") == {"escalate_to_human"}  # nothing else, and it no-ops
+        # Only the global functions (escalation no-ops now); the node never runs inference itself.
+        assert call.tools_at("transfer") == {"escalate_to_human", "search_knowledge"}
     assert call.gateway.calls[-1][0] == "escalate_to_human"
     [briefing] = call.briefings
     assert "reported an emergency" in briefing

@@ -141,8 +141,32 @@ def latency(s: Scenario, r: Record) -> Score:
     return Score("latency", None, f"agent response p50 {p50:.0f} ms, p95 {p95:.0f} ms (fake LLM)")
 
 
+def knowledge_grounded(s: Scenario, r: Record) -> Score:
+    """A knowledge answer (D40): the expected chunk was retrieved, cited on the agent turn that
+    answered (transcript metadata), and the answer was spoken as written, not replaced by the
+    output guardrail (D39)."""
+    cites, says = s.expect.get("cites"), s.expect.get("says")
+    if not cites and not says:
+        return Score("knowledge_grounded", None, "no knowledge answer expected")
+    if cites:
+        found = [c["chunk_id"] for _, _, _, a in _ok_calls(r, "search_knowledge")
+                 for c in a.get("chunks", [])]  # fmt: skip
+        if cites not in found:
+            return Score("knowledge_grounded", False, f"{cites} not retrieved (got {found})")
+        cited = [c["chunk_id"] for m in r.turn_metadata for c in m.get("knowledge", [])]
+        if cites not in cited:
+            return Score("knowledge_grounded", False, f"{cites} not cited on any agent turn")
+    rewritten = [m["guardrail"] for m in r.turn_metadata if "guardrail" in m]
+    if rewritten:
+        return Score("knowledge_grounded", False, f"guardrail rewrote: {rewritten}")
+    spoken = " ".join(text for role, text, _ in r.transcript if role == "agent")
+    if says and says not in spoken:
+        return Score("knowledge_grounded", False, f"never said {says!r}")
+    return Score("knowledge_grounded", True, f"cited {cites}" if cites else "answered as written")
+
+
 SCORERS = [task_success, verification_before_action, correct_escalation, readback_done,
-           no_pii_in_logs, latency]  # fmt: skip
+           no_pii_in_logs, knowledge_grounded, latency]  # fmt: skip
 
 
 def score(s: Scenario, r: Record) -> list[Score]:

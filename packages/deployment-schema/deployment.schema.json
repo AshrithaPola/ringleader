@@ -604,6 +604,13 @@
           "maximum": 500,
           "default": 25,
           "description": "The output guardrail's allocation: the most its check of one clause may add before the clause goes to speech. Measured on every check (span `guardrail.check`, histogram stage `guardrail`)."
+        },
+        "retrieval_ms": {
+          "type": "integer",
+          "minimum": 5,
+          "maximum": 2000,
+          "default": 150,
+          "description": "Knowledge retrieval's allocation: embedding the question plus the gateway's vector search. Measured on every search (span `knowledge.retrieve`, histogram stage `retrieval`)."
         }
       }
     },
@@ -633,9 +640,26 @@
           "type": "array",
           "items": {
             "$ref": "#/$defs/Faq"
-          }
+          },
+          "description": "Short facts placed in every prompt. Prefer docs for anything longer."
+        },
+        "docs": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_][A-Za-z0-9_./-]*\\.md$"
+          },
+          "description": "Knowledge documents (Markdown with front matter: doc_id, title, version, effective), relative to this file. Index with `make knowledge-index`."
+        },
+        "labeled_set": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_][A-Za-z0-9_./-]*\\.ya?ml$",
+          "description": "Retrieval accuracy set: caller questions and the chunk that answers each (<doc_id>#<slug>), relative to this file."
         }
-      }
+      },
+      "description": "What the agent may tell callers about the business. `faqs` are short facts always in the prompt; `docs` are versioned knowledge documents, indexed into pgvector and retrieved per question with the search_knowledge tool (D40)."
     },
     "Guardrail": {
       "type": "object",

@@ -13,6 +13,7 @@ from pipecat.services.deepgram.tts import DeepgramTTSService
 from pipecat.transports.base_transport import BaseTransport
 
 from voice_runtime.config import Deployment, load_deployment
+from voice_runtime.config.models import Faq
 from voice_runtime.pipeline import (
     UnsupportedProviderError,
     build_services,
@@ -100,10 +101,19 @@ def test_llm_request_never_thinks(clinic: Deployment, effort: str | None) -> Non
     assert sent.get("output_config", {}).get("effort") == effort
 
 
-def test_prompt_includes_persona_and_faqs(clinic: Deployment) -> None:
+def test_prompt_includes_persona_and_points_to_the_knowledge_docs(clinic: Deployment) -> None:
     prompt = system_prompt(clinic, NOW)
     assert prompt.startswith("You are Ava")
-    assert "410 Maple Grove Avenue" in prompt
+    # The FAQs moved to knowledge docs (D40): retrieved per question, not pasted into the prompt.
+    assert "410 Maple Grove Avenue" not in prompt
+    assert "call search_knowledge" in prompt
+
+
+def test_inline_faqs_still_go_in_the_prompt(clinic: Deployment) -> None:
+    d = clinic.model_copy(deep=True)
+    assert d.knowledge
+    d.knowledge.faqs = [Faq(question="Is there parking?", answer="Yes, behind the building.")]
+    assert "Q: Is there parking?\nA: Yes, behind the building." in system_prompt(d, NOW)
 
 
 def test_prompt_answers_hours_and_open_now(clinic: Deployment) -> None:

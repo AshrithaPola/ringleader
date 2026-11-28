@@ -204,6 +204,13 @@ Checks on the live path that don't depend on the model behaving:
   in this call. A policy, hours or price needs the deployment's approved knowledge. Otherwise
   the deployment's safe line is said instead. Its latency allocation is
   `latency_budget.guardrail_ms`, and every check is timed in the trace.
+- **Knowledge retrieval** (D40). Each customer's FAQs and policies are versioned Markdown docs
+  in `deployments/<customer>/knowledge/`. `make seed` (or `make knowledge-index`) chunks them by
+  section and embeds them with a small local model (bge-small-en-v1.5, no API) into pgvector in
+  the same Postgres. During a call, `search_knowledge` embeds the question in-process, and the
+  gateway searches only that customer's current docs. Answers cite chunk ids in the transcript
+  metadata. `make knowledge-eval` shows accuracy on each customer's labeled questions
+  (clinic top-1 88%, top-3 94%; helpdesk 93%, 100%).
 
 ## Quickstart
 
@@ -212,7 +219,8 @@ Requires [uv](https://docs.astral.sh/uv/), Node.js 24+, Docker, and `make` (Wind
 ```bash
 make up        # copies .env.example → .env, installs deps, starts Postgres, the tool gateway,
                # Prometheus and Grafana
-make seed      # applies migrations (apps/tool-gateway/migrations), loads synthetic clinic data
+make seed      # applies migrations (apps/tool-gateway/migrations), loads synthetic clinic data,
+               # and indexes the knowledge docs (first run downloads a ~67 MB local model)
 make test      # Python unit + DB tests + client/gateway contract tests
 make gateway-test  # tool gateway unit + integration tests
 make lint      # ruff, mypy, gateway typecheck, schema→code drift check, validates deployments

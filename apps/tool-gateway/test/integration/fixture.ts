@@ -141,6 +141,7 @@ export async function setup(
       await c.query("begin");
       await c.query("set local ringleader.audit_purge = 'on'");
       for (const table of [
+        "knowledge_docs", // cascades to knowledge_chunks
         "tool_audit_log",
         "idempotency_keys",
         "call_sessions",
