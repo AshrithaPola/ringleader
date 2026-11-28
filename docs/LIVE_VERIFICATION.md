@@ -1,7 +1,7 @@
 # Live verification: one session, in order
 
 Everything here has so far been tested only with mocks, fakes or synthetic data. Once the keys
-are in, work through the seven steps **in order**, in one sitting. Each step builds on the one
+are in, work through the eight steps **in order**, in one sitting. Each step builds on the one
 before: the browser calls create the traces you check in step 2, the phone calls give the
 transcripts step 5 redacts, and so on. Tick each box, and write the date and anything that
 behaved differently under **Notes** at the end of each step.
@@ -20,7 +20,8 @@ the step where it would be checked, until it has been checked live (CONTRIBUTING
 | 4 | Phone and warm transfer | Twilio number + auth token, ngrok, a second phone | 60 min |
 | 5 | Redaction on real transcripts | steps 1 and 4's calls | 20 min |
 | 6 | Re-measure latency | steps 1 and 4 working | 30 min |
-| 7 | Record a 2-minute demo video | everything above | 30 min |
+| 7 | Post-call plane: crew on real transcripts, Snowflake, Cortex Analyst | steps 1, 4 and 5's calls; a Snowflake trial account | 60 min |
+| 8 | Record a 2-minute demo video | everything above | 30 min |
 
 ---
 
@@ -215,27 +216,6 @@ number in at least one of them. The redaction has only been tested on hand-writt
       worth trying.
 - [ ] No false positives on agent turns: FAQ answers, staff names and appointment times survive.
 
-**Post-call crew** (D34; mock-tested only: the fake LLM and a mocked Anthropic API)
-- [ ] Run one redacted call through the crew on the real model (`cd apps/postcall-crew &&
-      uv run python -m postcall_crew run call.json`, with `ANTHROPIC_API_KEY` set). Check the
-      summary is right, every checklist item is answered with turn numbers as evidence, the
-      draft keeps `[PLACEHOLDER]`s and invents nothing, and `usage.source` is `provider`.
-      Compare `usage.usd` with `make crew-plan`'s estimate.
-
-**Post-call workflow** (D37; run locally against the dev server with the fake crew only)
-- [ ] With `TEMPORAL_ADDRESS` set, `make worker` and `make crew-worker` running, a browser call
-      ends and its workflow appears in the Temporal UI (http://localhost:8233) and completes.
-- [ ] Grafana's "post-call workflows" dashboard counts it; Tempo shows RunWorkflow and the five
-      RunActivity spans inside the call's trace.
-- [ ] Stop `make crew-worker` mid-call, end the call, start it again: the workflow waits, then
-      finishes without redoing the earlier steps.
-
-**Snowflake** (D36; mock-tested only, never connected)
-- [ ] Follow README "Snowflake setup" on a trial account; load one call with a deployment set
-      to `sink: snowflake`, then load it again: row counts don't change.
-- [ ] Run `02_cortex_examples.sql` and `03_semantic_view.sql` (check the `__table` convention in
-      verified queries), then ask Cortex Analyst its three onboarding questions.
-
 **Dashboard** (D30; `make dashboard`, then open http://127.0.0.1:5173)
 - [ ] The test calls are listed with the right outcome.
 - [ ] A call's detail page shows only redacted text; turns the post-call pass hasn't reached
@@ -269,7 +249,54 @@ tools and tracing existed (D17).
 
 ---
 
-## Step 7: record a 2-minute demo video
+## Step 7: post-call plane, crew on real transcripts, Snowflake, Cortex Analyst
+
+Everything after the call (D34–D38) has run only with the fake LLM, Temporal's test server and
+the local dev server, and Snowflake only against a mocked connector. Use the calls from steps
+1, 4 and 5, which have real speech-to-text quirks in them.
+
+**Workflow** (D37)
+- [ ] `TEMPORAL_ADDRESS=localhost:7233` in `.env`; `make worker` and `make crew-worker` (real
+      model) running; `make postcall-start PENDING=50` for the calls made before this step.
+- [ ] Each call's workflow completes in the Temporal UI (http://localhost:8233). Grafana's
+      "post-call workflows" dashboard counts them per customer; Tempo shows RunWorkflow and the
+      five RunActivity spans inside each call's trace.
+- [ ] Stop `make crew-worker`, make one more browser call, start it again: that workflow waits,
+      then finishes without redoing load and redact.
+
+**The crew on real transcripts** (D34)
+- [ ] For each call, read the summary, QA checks and draft on the dashboard (`make
+      warehouse-api`, then a call's page). The summary is right; every checklist item has a
+      result with turn numbers as evidence; n/a only where the situation never came up.
+- [ ] At least one call deliberately fails an item (for example, say yes before Ava reads the
+      slot back), and the audit catches it. The QA page's fail rate moves.
+- [ ] The drafts keep `[PLACEHOLDER]`s, invent nothing, and use the configured channel.
+- [ ] `usage.source` is `provider`; compare the dashboard's crew cost with `make crew-plan`'s
+      estimate (about $0.0008 per typical call).
+
+**Snowflake** (D36; follow README "Snowflake setup", which is marked not yet verified)
+- [ ] Trial account, key pair, `00_setup.sql` and `01_tables.sql` run without edits (note any).
+- [ ] Point the clinic at `sink: snowflake`, restart `make worker`, and make one new clinic call.
+      Its rows appear in `RAW` and `CURATED` (one call, its turns, five QA checks).
+      `make postcall-start CALL=<that id>` then says the workflow already completed, and the
+      row counts don't change.
+- [ ] `02_cortex_examples.sql`: each query runs; note the credits used.
+
+**Cortex Analyst** (D36)
+- [ ] `03_semantic_view.sql` with `TRUE` as a third argument (validate only), then for real.
+      Check the `__table` convention in the verified queries; fix it if Snowflake disagrees.
+- [ ] In Snowsight, ask the three onboarding questions and check each answer against a SQL
+      query of your own:
+      1. Which QA checklist items fail most often, per customer?
+      2. What was the resolution rate per customer each week?
+      3. Why are calls being escalated to a person?
+- [ ] Switch the clinic back to `sink: local`.
+
+**Notes:**
+
+---
+
+## Step 8: record a 2-minute demo video
 
 Record a screen capture with the call audio. Use only seeded `DEMO-` details, and show
 dashboards and traces only for calls made with fake details.
@@ -282,8 +309,8 @@ dashboards and traces only for calls made with fake details.
       connected.
 - [ ] **1:30–1:45.** The same minute in Grafana: the call's trace across both services, with no
       transcript text in it.
-- [ ] **1:45–2:00.** The dashboard: the call with its outcome and redacted transcript; the
-      helpdesk's config page.
+- [ ] **1:45–2:00.** The dashboard: the call with its outcome, redacted transcript, QA score and
+      checklist; the QA overview; the helpdesk's config page.
 - [ ] Watch it back: no real names, numbers or keys on screen (`.env`, terminal history).
 - [ ] Link it from the README.
 
