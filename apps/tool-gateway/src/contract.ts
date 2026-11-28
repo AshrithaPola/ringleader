@@ -32,6 +32,8 @@ interface CatalogEntry {
   changes_records: boolean;
   subject: SubjectKind | null;
   verifies?: SubjectKind;
+  /** Commitments Ava may state once this tool succeeded in the call (output guardrail, D39). */
+  backs_claims?: string[];
 }
 
 export interface JsonSchema {

@@ -11,6 +11,8 @@ exist and which need a verified caller.
 | CI | `make lint` regenerates both and fails if either differs from what's committed |
 
 Custom keywords: `x-tools` (the tool catalog) and `x-phi` (the placeholder the audit log stores
-instead of a field's value).
+instead of a field's value). In `x-tools`, `backs_claims` lists the commitments ("booked",
+"cancelled", ...) a tool's success in the call lets the agent state; the voice runtime's output
+guardrail rewrites any such claim with no backing result (D39).
 
 To change a tool: edit the schema, run `make codegen`, update both sides, commit together.

@@ -41,6 +41,8 @@ def test_collects_caller_and_agent_turns_in_order() -> None:
         await pair.user()._call_event_handler(
             "on_user_turn_stopped", None, UserTurnStoppedMessage(content="", timestamp=TS)
         )
+        await asyncio.sleep(0.05)  # event handlers run as tasks; let the earlier turns land
+        t.note_guardrail({"kind": "knowledge", "claims": ["knowledge"], "reason": "x"})
         await pair.assistant()._call_event_handler(
             "on_assistant_turn_stopped",
             AssistantTurnStoppedMessage(content="We're open", interrupted=True, timestamp=TS),
@@ -53,6 +55,10 @@ def test_collects_caller_and_agent_turns_in_order() -> None:
         ("agent", "We're open", True),
     ]
     assert t.turns[0].spoken_at == datetime(2026, 10, 30, 23, 45, tzinfo=UTC)
+    # A note lands on the agent turn being spoken, and only on that one (D39).
+    assert [x.metadata for x in t.turns] == [
+        {}, {}, {"guardrail": [{"kind": "knowledge", "claims": ["knowledge"], "reason": "x"}]}
+    ]  # fmt: skip
 
 
 @pytest.mark.db
@@ -66,20 +72,20 @@ def test_save_transcript_round_trip() -> None:
     t.turns = [
         Turn("agent", "Thanks for calling.", now),
         Turn("caller", "My name is Jane Doe, born March 5th, 1990.", now),
-        Turn("agent", "Thanks, Jane, we're open", now, interrupted=True),
+        Turn("agent", "Thanks, Jane, we're open", now, interrupted=True, metadata={"g": [1]}),
     ]
     save_transcript(dsn, t, redactor_for(CLINIC))
     with psycopg.connect(dsn) as conn:
         try:
             rows = conn.execute(
-                "select seq, role, text, interrupted, redacted from transcript_turns"
+                "select seq, role, text, interrupted, redacted, metadata from transcript_turns"
                 " where call_id = %s order by seq",
                 (call_id,),
             ).fetchall()
             assert rows == [
-                (0, "agent", "Thanks for calling.", False, True),
-                (1, "caller", "My name is [NAME], born [DOB].", False, True),
-                (2, "agent", "Thanks, [NAME], we're open", True, True),
+                (0, "agent", "Thanks for calling.", False, True, {}),
+                (1, "caller", "My name is [NAME], born [DOB].", False, True, {}),
+                (2, "agent", "Thanks, [NAME], we're open", True, True, {"g": [1]}),
             ]
             row = conn.execute(
                 "select channel, trace_id from calls where id = %s", (call_id,)

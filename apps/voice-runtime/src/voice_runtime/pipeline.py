@@ -34,6 +34,7 @@ from pipecat.turns.user_turn_strategies import UserTurnStrategies
 
 from voice_runtime.config import Deployment
 from voice_runtime.failures import ProviderFailureHandler, Transfer
+from voice_runtime.guardrail import Evidence, OutputGuardrail
 from voice_runtime.hours import describe_hours, describe_now
 from voice_runtime.observability import TurnLatencyObserver
 from voice_runtime.tracing import tracer
@@ -312,6 +313,13 @@ def build_worker(
     flow: the conversation graph (flows.py), which brings the tools; without it Ava can
     only talk. usage_metrics: Pipecat's token/character/audio-second counts (live evals, D33)."""
     stt, llm, tts = services(d, env)
+    # Every reply is checked before speech (D39): commitments need this call's evidence.
+    evidence = (
+        flow.evidence if flow else Evidence(d, datetime.now(ZoneInfo(d.business_hours.timezone)))
+    )
+    guardrail = OutputGuardrail(
+        d, evidence, on_rewrite=transcript.note_guardrail if transcript else None
+    )
     context = LLMContext()
     aggregators = LLMContextAggregatorPair(context, user_params=user_turn_params(d))
     if transcript:
@@ -323,6 +331,7 @@ def build_worker(
             stt,
             aggregators.user(),
             llm,
+            guardrail,
             tts,
             transport.output(),
             aggregators.assistant(),

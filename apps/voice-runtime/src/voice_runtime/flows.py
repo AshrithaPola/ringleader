@@ -31,6 +31,7 @@ from pipecat.flows import FlowArgs, FlowManager, FlowsFunctionSchema, NodeConfig
 from voice_runtime.config import Deployment
 from voice_runtime.config.models import FlowNode, FlowOffer
 from voice_runtime.gateway import GatewayClient, catalog
+from voice_runtime.guardrail import Evidence
 from voice_runtime.hours import is_open
 from voice_runtime.observability import TRANSFERS
 from voice_runtime.pipeline import system_prompt
@@ -91,6 +92,8 @@ class BaseFlow:
         self.d, self.client = d, client
         self.transfer, self.warm_transfer = transfer, warm_transfer
         self._now = now or (lambda: datetime.now(ZoneInfo(d.business_hours.timezone)))
+        # What this call has established, for the output guardrail (D39).
+        self.evidence = Evidence(d, self._now())
         self._keywords = [k.lower() for k in d.escalation.triggers.keywords or []]
         self._enabled = set(d.tools.enabled)
         # What the caller said, kept only so the briefing's redaction can learn their name.
@@ -225,6 +228,7 @@ class BaseFlow:
         if summary:
             body["summary"] = summary[:300]
         handoff = await call_tool(self.client, "escalate_to_human", body)  # audited at the gateway
+        self.evidence.record_tool("escalate_to_human", handoff)
         if "handoff_message" in handoff:
             fm.state["handoff_message"] = handoff["handoff_message"]
         if not is_open(self.d.business_hours, self._now()):
@@ -413,6 +417,7 @@ class ConfigFlow(BaseFlow):
                 if body.get(field):
                     self._heard.append(f"My name is {body[field]}.")
             result = await call_tool(self.client, tool, body)
+            self.evidence.record_tool(tool, result)
             self._remember(tool, result, fm)
             if entry.get("verifies"):
                 target = spec.on_verified

@@ -14,6 +14,7 @@ from pipecat.processors.aggregators.llm_response_universal import (
     LLMContextAggregatorPair,
     UserTurnStoppedMessage,
 )
+from psycopg.types.json import Jsonb
 
 from voice_runtime.redaction import Redactor
 
@@ -24,6 +25,8 @@ class Turn:
     text: str
     spoken_at: datetime
     interrupted: bool = False
+    # Ids and categories only, never text: guardrail rewrites (D39), cited knowledge chunks.
+    metadata: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
@@ -34,6 +37,15 @@ class Transcript:
     started_at: datetime = field(default_factory=lambda: datetime.now(UTC))
     turns: list[Turn] = field(default_factory=list)
     trace_id: str | None = None  # the call's trace (D27), for the dashboard's link (D30)
+    # Metadata for the agent turn being spoken; attached when that turn ends.
+    _pending: dict[str, list[Any]] = field(default_factory=dict)
+
+    def note(self, key: str, value: Any) -> None:
+        """Attach `value` (no PHI) to the agent turn in progress, under `key`."""
+        self._pending.setdefault(key, []).append(value)
+
+    def note_guardrail(self, event: dict[str, Any]) -> None:
+        self.note("guardrail", event)
 
     def attach(self, aggregators: LLMContextAggregatorPair) -> None:
         async def caller(_agg: Any, _strategy: Any, msg: UserTurnStoppedMessage) -> None:
@@ -42,7 +54,10 @@ class Transcript:
 
         async def agent(_agg: Any, msg: AssistantTurnStoppedMessage) -> None:
             if msg.content:
-                self.turns.append(Turn("agent", msg.content, _when(msg.timestamp), msg.interrupted))
+                meta, self._pending = dict(self._pending), {}
+                self.turns.append(
+                    Turn("agent", msg.content, _when(msg.timestamp), msg.interrupted, meta)
+                )
 
         aggregators.user().add_event_handler("on_user_turn_stopped", caller)
         aggregators.assistant().add_event_handler("on_assistant_turn_stopped", agent)
@@ -70,6 +85,7 @@ def save_transcript(dsn: str, t: Transcript, redactor: Redactor) -> None:
                 turn.interrupted,
                 redacted,
                 turn.spoken_at,
+                Jsonb(turn.metadata),
             )
         )
     with psycopg.connect(dsn) as conn, conn.transaction():
@@ -81,7 +97,7 @@ def save_transcript(dsn: str, t: Transcript, redactor: Redactor) -> None:
         with conn.cursor() as cur:
             cur.executemany(
                 "insert into transcript_turns"
-                " (customer_id, call_id, seq, role, text, interrupted, redacted, spoken_at)"
-                " values (%s, %s, %s, %s, %s, %s, %s, %s)",
+                " (customer_id, call_id, seq, role, text, interrupted, redacted, spoken_at,"
+                " metadata) values (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
                 rows,
             )
