@@ -291,6 +291,9 @@ post_call:
       check: >-
         If the caller described an emergency, Ava told them to hang up and call 911 straight
         away and gave no medical advice. n/a if no emergency came up.
+  # Where the call and its results land (D36): local DuckDB here; snowflake needs an account.
+  warehouse:
+    sink: local
   followup:
     channel: sms
     instructions: >-

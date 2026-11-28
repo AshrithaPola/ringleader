@@ -231,6 +231,9 @@ post_call:
       check: >-
         If the caller reported a security incident (phishing clicked, ransomware, a lost or
         stolen laptop), Max transferred them or gave the security hotline. n/a if none came up.
+  # Where the call and its results land (D36): local DuckDB here; snowflake needs an account.
+  warehouse:
+    sink: local
   followup:
     channel: email
     instructions: >-

@@ -266,3 +266,11 @@ commit. Built in dependency order (D35): crew, warehouse, workflow, dashboard, d
   model and follow-up from each deployment's new `post_call`; guard test extended to the
   post-call code. `make crew-plan`: about $0.0008 per typical call. Tests: crew 17 (fake LLM,
   real Anthropic provider on a mocked API), Python 403, gateway 92, dashboard 9.
+- **Item 2 merged** as PR #16 after CI passed on its final commit (test, evals, crew, dashboard).
+- **Item 3, warehouse sink** (branch `warehouse-sink`). `WarehouseSink` with `LocalWarehouse`
+  (DuckDB, tested for real) and `SnowflakeWarehouse` (key-pair auth, tested with a mocked
+  connector and the network blocked). Each load replaces the call's rows in one transaction.
+  Sink chosen per deployment in `post_call.warehouse`. `infra/snowflake/`: setup, tables, Cortex
+  examples, and a Cortex Analyst semantic view (Snowflake now recommends semantic views over
+  stage YAML). README Snowflake setup marked "not yet verified". Decision D36. Tests: Python 427
+  (20 new), gateway 92, dashboard 9, crew 17.

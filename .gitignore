@@ -9,3 +9,6 @@ node_modules/
 dist/
 .coverage
 htmlcov/
+
+# The local warehouse (D36)
+data/
