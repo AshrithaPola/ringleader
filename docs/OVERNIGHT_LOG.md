@@ -1,6 +1,88 @@
 # Overnight log
 
-## Morning summary (2026-11-27)
+## Morning summary: Phase 4, the post-call plane (2026-11-27)
+
+**All five items merged** (PRs #16 to #20), each only after CI passed on its final commit (the
+head commit checked against the CI run) and after a self-review of its diff. Nothing is open or
+blocked. No API keys were used, no paid service was called, and Snowflake was never connected
+to. The order followed dependencies rather than the brief's numbering (D35).
+
+| # | Item | PR | Result |
+|---|---|---|---|
+| 2 | CrewAI crew: summary, independent QA audit, follow-up draft | [#16](https://github.com/AshrithaPola/ringleader/pull/16) | merged (D34) |
+| 3 | Warehouse sink: DuckDB + Snowflake, DDL, Cortex, semantic view | [#17](https://github.com/AshrithaPola/ringleader/pull/17) | merged (D36) |
+| 1 | Temporal post-call workflow | [#18](https://github.com/AshrithaPola/ringleader/pull/18) | merged (D37) |
+| 4 | Dashboard: per-call QA, QA overview | [#19](https://github.com/AshrithaPola/ringleader/pull/19) | merged (D38) |
+| 5 | Docs: architecture, roadmap, live checklist step 7 | [#20](https://github.com/AshrithaPola/ringleader/pull/20) | merged |
+
+**What it does now.** When a call's transcript is saved, the runtime starts one Temporal
+workflow for that call: load → Presidio → crew → write results → warehouse. Each step retries
+with backoff and is idempotent, and a new worker resumes at the step that failed. The crew
+(Claude Haiku 5.5 in config, a fake in tests) writes a summary, scores the call against its
+deployment's checklist without seeing the summary, and drafts a follow-up that is stored and
+never sent. Results land in Postgres and in the deployment's warehouse (DuckDB here). The
+dashboard shows them per call and as fail rates per checklist item. All of it was also run end
+to end against the compose Temporal dev server with both workers, keyless.
+
+**Tests on `main`:** Python 460 (4 skipped: the large-spaCy-model tests), crew 20 (its own
+environment), tool gateway 92, dashboard 13, evals 14/14 with the fake LLM. CI now has four
+jobs: `test`, `evals`, `crew` and `dashboard`. Phase 4 added 93 tests (Python +69, crew 20,
+dashboard +4); the post-call plane has
+none that reach a provider.
+
+**Found along the way** (worth knowing about):
+- **CrewAI can't share the platform's environment** without dropping everything, phone path
+  included, to pydantic 2.12 and openai 2.x. So the crew is its own uv project with its own
+  Temporal worker and task queue (D34). This is the biggest structural choice of the night.
+- **CrewAI phones home by default** (anonymous telemetry, plus hosted tracing if consented).
+  Both are off, forced in the package before CrewAI is imported.
+- **CrewAI's Anthropic provider** calls the free `count_tokens` endpoint before every request
+  (an extra round trip) and uses a forced tool for Haiku 5.5's structured output. Seen in the
+  mocked-API test.
+- **Temporal's history stores step inputs and outputs**, so it holds the redacted transcript
+  (the crew's input). Fine for the dev server; a real deployment needs a payload codec or a
+  BAA-covered Temporal Cloud. Recorded in ARCHITECTURE's PHI table.
+- **Snowflake now recommends semantic views** over stage-hosted semantic-model YAML for Cortex
+  Analyst, so `semantic_model.yaml` uses the semantic-view format.
+- `AT` is a reserved word in DuckDB (the column is `CALLED_AT`). The Temporal image's user can't
+  write a fresh Docker volume (checked; the service runs as root).
+- **One slip, caught before it mattered:** a shell quoting error meant the docs branch was never
+  created. The docs edits sat uncommitted and were stashed during the #19 merge. Nothing reached
+  `main`: it matched `origin`, the edits were restored onto a fresh branch, and they shipped as
+  #20 after green CI.
+
+**Decisions to review**
+1. **D34, a second Python environment** for the crew (a second lockfile, worker and CI job).
+   The alternative is downgrading the platform's pydantic and openai for CrewAI's sake.
+2. **D37, the crew is skipped when a result is stored**, so a re-run never pays twice. The
+   catch: bumping `CREW_VERSION` doesn't re-analyse old calls. Delete their `call_analyses`
+   rows and `make postcall-start PENDING=n`.
+3. **D37, stored results go through the rule redactor again.** It caught a made-up phone number
+   in tests. It may also blank legitimate digits a summary quotes (a ticket number?); check on
+   real transcripts in step 7.
+4. **D36, loads replace a call's rows** (delete + insert in one transaction) rather than MERGE.
+   Identical on both engines and simple, but it rewrites the whole call each time.
+5. **D36, the sink is chosen per deployment**, and `post_call` (with `warehouse`) is now required
+   in every `deployment.yaml`. Database, warehouse and role are in YAML; account and key are in
+   `.env`.
+6. **D38, a separate read-only Python API** (`make warehouse-api`, :8200) feeds the dashboard's
+   QA pages, rather than DuckDB inside the Node gateway: one more process to run locally.
+7. **The QA checklists** in both `deployment.yaml` files are my wording of your five items, in
+   each customer's terms (the helpdesk's "emergency" is a security incident). Worth a read.
+
+**What needs keys or accounts** (all in [LIVE_VERIFICATION](LIVE_VERIFICATION.md), now 8 steps)
+- **Anthropic key** for the crew on real transcripts (`make crew-worker`), about $0.0008 per call
+  by `make crew-plan`. Step 7.
+- **A Snowflake trial account** for `infra/snowflake/` and README "Snowflake setup", both
+  marked not yet verified, then the three Cortex Analyst questions. Step 7. Also check the
+  `__table` convention in the verified queries: I couldn't read the legacy spec page.
+- **Temporal needs nothing:** the dev server is in `make up`. To have the runtime start
+  workflows, add `TEMPORAL_ADDRESS=localhost:7233` to your `.env` (it's in `.env.example`; I
+  didn't edit your `.env`).
+- Unchanged from before: Deepgram and Anthropic for calls and live evals, and Twilio and ngrok
+  for the phone steps.
+
+## Earlier morning summary (overnight run, 2026-11-27)
 
 **All six queue items merged** (PRs #3 to #8), each after green CI and a self-review of its
 diff. Nothing is open or blocked. No API keys were used and no paid service was called.
