@@ -1,4 +1,4 @@
-.PHONY: help up down migrate seed evals-plan evals-live postcall postcall-test-large crew-sync crew-test crew-plan worker crew-worker postcall-start evals dashboard dashboard-test test test-unit lint fmt codegen validate talk serve gateway gateway-lint gateway-test
+.PHONY: help up down migrate seed evals-plan evals-live postcall postcall-test-large crew-sync crew-test crew-plan worker crew-worker postcall-start warehouse-api evals dashboard dashboard-test test test-unit lint fmt codegen validate talk serve gateway gateway-lint gateway-test
 
 SCHEMA := packages/deployment-schema/deployment.schema.json
 MODELS := apps/voice-runtime/src/voice_runtime/config/models.py
@@ -111,7 +111,10 @@ postcall: .env ## Post-call redaction pass (Presidio, production's large spaCy m
 postcall-test-large: .env ## The post-call tests on production's spaCy model (downloads ~380 MB once)
 	POSTCALL_TEST_MODEL=en_core_web_lg uv run --package postcall --extra large-model --env-file .env pytest apps/postcall -q
 
-dashboard: .env ## Operator dashboard dev server: http://127.0.0.1:5173 (needs make up)
+warehouse-api: .env ## The dashboard's read-only view of the local warehouse (D38): :8200
+	$(WITH_ENV) python -m postcall.api
+
+dashboard: .env ## Operator dashboard dev server: http://127.0.0.1:5173 (needs make up; QA pages need make warehouse-api)
 	npm --prefix apps/dashboard ci --no-audit --no-fund --silent
 	$(WITH_ENV) npm --prefix apps/dashboard run dev
 

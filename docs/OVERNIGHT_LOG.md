@@ -283,3 +283,7 @@ commit. Built in dependency order (D35): crew, warehouse, workflow, dashboard, d
   call, the outcome metric and trace linking. Real Postgres and DuckDB re-runs duplicate
   nothing. Grafana dashboard checked against a real worker's metrics. Also run end to end
   against the compose dev server with both workers (crew on the fake LLM). Decision D37.
+- **Item 4, dashboard** (branch `dashboard-qa`). Call pages show the summary, QA score, each
+  checklist result with evidence, and the follow-up draft; a new QA page shows fail rate by
+  checklist item per customer. Both read the local warehouse through a small read-only Python
+  API (`make warehouse-api`) with the admin token (D38). Tests: dashboard 13 (4 new), API 7.

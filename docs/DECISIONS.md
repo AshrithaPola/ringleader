@@ -1151,3 +1151,26 @@ server (both workers, the crew on the fake LLM); not yet run with a real model.
 - **Test detail:** the resume test turns off the workers' sticky cache. Otherwise the stopped
   worker holds the next workflow task until the sticky timeout, which the time-skipping test
   server doesn't skip.
+
+## D38. The dashboard reads the warehouse through a small Python API
+
+`apps/postcall/src/postcall/api.py` (`make warehouse-api`, :8200); `Analysis.tsx`, `Qa.tsx`.
+
+- **Why Python, not the gateway.** DuckDB allows one writer or many readers per file, across
+  processes. The worker writes in short open/close bursts, and `LocalWarehouse` retries a
+  locked file. Reading through that same class keeps one locking discipline. Putting DuckDB in
+  the Node gateway would add a second implementation and a container bind mount, where
+  file-locking across Docker on macOS is unreliable. The read side also stays next to the
+  table spec it reads.
+- **Same rules as the admin API (D30):** bearer `ADMIN_TOKEN` (the same token and local default,
+  constant-time compare), GET only, nothing but the warehouse's contents, which are redacted
+  by both passes. The Vite proxy routes `/api/warehouse/*` here and adds the token server
+  side, so the browser never holds it.
+- **What it shows.** Per call: the summary, the QA score, every checklist item's result and
+  evidence (with the item's full text from `deployment.yaml` as a tooltip), the follow-up draft
+  marked "draft, never sent", and the crew's cost. Overview: fail rate (failed / applicable;
+  n/a excluded) per checklist item per customer, worst first. Every item in a deployment's
+  checklist is listed, even with no data, and an item since removed still shows its history.
+- **Local warehouse only.** A customer set to `sink: snowflake` won't appear. Its call pages say
+  "not analysed yet, or this customer loads a different warehouse". The pages degrade on their
+  own: if the warehouse API is down, the rest of the call page still loads.
