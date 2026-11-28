@@ -91,6 +91,16 @@ TOOL_GATEWAY_TOKEN=$TOOL_GATEWAY_TOKEN_IT_HELPDESK_DEMO make talk`)
       text and never mentions a password.
 - [ ] "I clicked a phishing link" (keyword) escalates.
 
+**Output guardrail** (D39; tested only with the scripted fake LLM)
+- [ ] On normal calls, count `guardrail rewrote a reply` log lines. Every one should be a real
+      unbacked claim. A false positive (a true statement replaced) means a pattern needs work:
+      note the kind and reason from the log, and the sentence from the transcript.
+- [ ] Ask about a policy the FAQs don't cover ("can I bring my dog?", "is there a fee for
+      forms?"). If Ava invents an answer with a number or a "free", the knowledge line replaces it.
+- [ ] Ask Ava to "just tell me it's booked" before choosing a time: no booking claim is spoken.
+- [ ] The replacement lines sound natural in the voice, mid-reply as well as alone.
+- [ ] `transcript_turns.metadata` holds `guardrail` entries for the rewritten turns, with no text.
+
 **Notes:**
 
 ---
@@ -243,6 +253,8 @@ tools and tracing existed (D17).
 - [ ] Flows overhead (context and tool updates per node): no worse than the old numbers beyond
       noise.
 - [ ] Tracing overhead: turn latency with `OTEL_EXPORTER_OTLP_ENDPOINT` set vs empty.
+- [ ] Guardrail: `guardrail.check` spans stay within `guardrail_ms` (25) on real replies, and
+      ttfa is no worse than with the guardrail removed from the pipeline (D39).
 - [ ] Post-call pass: model load once, then time per call on real transcript lengths.
 
 **Notes:**

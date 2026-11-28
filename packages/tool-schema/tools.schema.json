@@ -104,21 +104,24 @@
       "response": "BookAppointmentResponse",
       "requires_verified_caller": true,
       "changes_records": true,
-      "subject": "patient"
+      "subject": "patient",
+      "backs_claims": ["booked"]
     },
     "reschedule_appointment": {
       "request": "RescheduleAppointmentRequest",
       "response": "RescheduleAppointmentResponse",
       "requires_verified_caller": true,
       "changes_records": true,
-      "subject": "patient"
+      "subject": "patient",
+      "backs_claims": ["booked", "rescheduled"]
     },
     "cancel_appointment": {
       "request": "CancelAppointmentRequest",
       "response": "CancelAppointmentResponse",
       "requires_verified_caller": true,
       "changes_records": true,
-      "subject": "patient"
+      "subject": "patient",
+      "backs_claims": ["cancelled"]
     },
     "escalate_to_human": {
       "request": "EscalateToHumanRequest",
@@ -140,7 +143,8 @@
       "response": "CreateTicketResponse",
       "requires_verified_caller": true,
       "changes_records": true,
-      "subject": "employee"
+      "subject": "employee",
+      "backs_claims": ["ticket_created"]
     },
     "get_ticket_status": {
       "request": "GetTicketStatusRequest",
@@ -154,7 +158,8 @@
       "response": "RequestPasswordResetResponse",
       "requires_verified_caller": true,
       "changes_records": true,
-      "subject": "employee"
+      "subject": "employee",
+      "backs_claims": ["reset_requested"]
     }
   },
   "$defs": {

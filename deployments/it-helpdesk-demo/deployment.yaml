@@ -115,6 +115,15 @@ knowledge:
     - question: Who do I call after hours?
       answer: The service desk is open weekdays 7 AM to 7 PM and Saturday mornings. For a security incident, the security hotline is answered around the clock.
 
+# Said instead of an unbacked commitment (D39): a change claimed with no tool result in this call,
+# or a policy, hours or price that isn't in the knowledge above. The check is always on.
+guardrail:
+  action_line: >-
+    I'm sorry, I can't confirm that's been done yet. I can check again, or connect you with
+    the service desk.
+  knowledge_line: >-
+    I don't have that detail confirmed, so I won't guess. The service desk can tell you.
+
 # The conversation graph (D26). The runtime builds it from here; escalation is available
 # from every node. Nodes that expose tools needing a verified caller require verification.
 flow:
