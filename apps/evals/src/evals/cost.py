@@ -16,6 +16,7 @@ from typing import Any
 
 from evals.audio import CONDITIONS, Condition
 from evals.scenario import Scenario
+from voice_runtime.compliance import opening
 from voice_runtime.pipeline import system_prompt
 
 PRICES_AS_OF = "2026-11-27"
@@ -82,7 +83,7 @@ def estimate(s: Scenario) -> Cost:
     llm, stt, tts, unpriced = _models(s)
     lines = [str(next(iter(step.values()))) for step in s.caller]
     caller_chars = sum(len(t) for t in lines)
-    greeting = len(s.deployment.agent.greeting)
+    greeting = len(opening(s.deployment))  # with the disclosures (D45)
     agent_chars = greeting + AGENT_REPLY_CHARS * len(lines)
     base = len(system_prompt(s.deployment, s.clock)) // CHARS_PER_TOKEN + TOOLS_AND_TASK_TOKENS
     history = greeting // CHARS_PER_TOKEN

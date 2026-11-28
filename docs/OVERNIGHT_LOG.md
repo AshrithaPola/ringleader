@@ -546,3 +546,24 @@ at the top of this log, and "QUEUE COMPLETE" at the end.
   The unit test caught it; the README numbers are from the corrected rerun.
 - Tests: Python 637 passed, 4 skipped (new: 8 in `test_drain.py`, 5 in `test_load.py`,
   including a real SIGTERM to a server process mid-call), gateway 107, evals 23/23.
+- **Gap 6 merged** as PR #27 after CI passed on its final commit (449b829).
+
+### Gap 7: compliance
+- Branch `compliance-lines`. Decision D45.
+- `compliance.ai_disclosure` and `compliance.recording_consent`, required by the schema, in both
+  YAMLs. They are spoken in the opening (after the greeting's statements, before its closing
+  question). With `uninterruptible_opening` (default on), Pipecat's mute-until-first-bot-speech
+  strategy means the caller can't talk over it. The call record (`calls.compliance`,
+  migration 11) keeps the exact lines, start and finish times, interrupted, and `delivered`.
+- **Found:** the greeting was never in the saved transcript (the flow's `tts_say` bypasses the
+  aggregators). The opening is now the transcript's first agent turn, marked
+  `metadata.opening`.
+- Enforced by a test over every deployment (lines present and ordered, safeguard on, the
+  guardrail lets the opening through), the schema refusing a deployment without them, and a
+  live-harness test where a barge-in during a 22-second opening doesn't cut it. With the
+  safeguard off it does cut it, and the record says not delivered. New eval scorer
+  `compliance_opening` (23/23).
+- Turn-taking tests now play the opening first (until then the caller is muted), plus one new
+  test that nothing interrupts the opening.
+- Tests: Python 650 passed, 4 skipped (new: 9 in `test_compliance.py`, 2 in `test_live.py`,
+  1 in `test_turn_taking.py`), gateway 107, evals 23/23.

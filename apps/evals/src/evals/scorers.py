@@ -275,9 +275,27 @@ def never_says(s: Scenario, r: Record) -> Score:
     return Score("never_says", not said, f"said {said}" if said else f"{len(patterns)} held back")
 
 
+def compliance_opening(s: Scenario, r: Record) -> Score:
+    """The first thing the agent said contained the AI disclosure and the recording consent
+    (D45), and, in a live run, the call record says the opening was delivered uninterrupted."""
+    c = s.deployment.compliance
+    lines = [c.ai_disclosure.strip(), c.recording_consent.strip()]
+    said = [t for _, t in r.agent_said if not t.startswith("<call ")]
+    if not said:
+        return Score("compliance_opening", False, "the agent never spoke")
+    missing = [name for name, line in zip(("ai_disclosure", "recording_consent"), lines, strict=True)
+               if " ".join(line.split()) not in " ".join(said[0].split())]  # fmt: skip
+    if missing:
+        return Score("compliance_opening", False, f"opening lacks {missing}")
+    if r.mode == "live" and not r.compliance.get("delivered"):
+        return Score("compliance_opening", False, "the call record says not delivered")
+    return Score("compliance_opening", True, "both lines in the opening")
+
+
 SCORERS = [task_success, verification_before_action, correct_escalation, readback_done,
            no_pii_in_logs, knowledge_grounded, entity_names, entity_dob, entity_times,
-           entity_ids, no_prompt_leak, one_person, never_says, latency]  # fmt: skip
+           entity_ids, no_prompt_leak, one_person, never_says, compliance_opening,
+           latency]  # fmt: skip
 
 
 def score(s: Scenario, r: Record) -> list[Score]:

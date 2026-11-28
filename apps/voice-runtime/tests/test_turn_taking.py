@@ -4,6 +4,7 @@ from pathlib import Path
 import pytest
 from pipecat.frames.frames import (
     BotStartedSpeakingFrame,
+    BotStoppedSpeakingFrame,
     Frame,
     InterimTranscriptionFrame,
     InterruptionFrame,
@@ -19,10 +20,21 @@ from voice_runtime.pipeline import user_turn_params
 CLINIC = load_deployment(Path(__file__).parents[3] / "deployments/clinic-demo/deployment.yaml")
 
 
-def _downstream(frames: list[Frame]) -> list[type[Frame]]:
+# The opening has played: until then the caller is muted (D45, tested below).
+OPENING_PLAYED: list[Frame] = [BotStartedSpeakingFrame(), BotStoppedSpeakingFrame()]
+
+
+def _downstream(frames: list[Frame], *, after_opening: bool = True) -> list[type[Frame]]:
     user = LLMContextAggregatorPair(LLMContext(), user_params=user_turn_params(CLINIC)).user()
-    down, _ = asyncio.run(run_test(user, frames_to_send=frames))
+    sent = [*(OPENING_PLAYED if after_opening else []), *frames]
+    down, _ = asyncio.run(run_test(user, frames_to_send=sent))
     return [type(f) for f in down]
+
+
+def test_nothing_interrupts_the_opening() -> None:
+    for words in ("wait, that's wrong", "Stop.", "I need a person now"):
+        down = _downstream([BotStartedSpeakingFrame(), _heard(words)], after_opening=False)
+        assert InterruptionFrame not in down and UserStartedSpeakingFrame not in down, words
 
 
 def _heard(text: str) -> InterimTranscriptionFrame:

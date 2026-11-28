@@ -14,6 +14,7 @@ from aiortc.mediastreams import AudioStreamTrack
 from fakes import FakeProviders
 from fastapi.testclient import TestClient
 
+from voice_runtime.compliance import opening
 from voice_runtime.config import load_deployment
 from voice_runtime.server import create_app
 from voice_runtime.session import FallbackClip
@@ -152,4 +153,4 @@ def test_browser_call_over_loopback_webrtc(monkeypatch: pytest.MonkeyPatch) -> N
     finally:
         server.should_exit = True
         thread.join(timeout=10)
-    assert providers.calls[0][1].said == [CLINIC.agent.greeting]
+    assert providers.calls[0][1].said == [opening(CLINIC)]
