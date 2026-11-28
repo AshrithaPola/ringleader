@@ -1,5 +1,60 @@
 # Overnight log
 
+## Morning summary: production gap pass (2026-11-28)
+
+**All eight items merged** (PRs #22 to #29, plus this docs PR), each only after CI passed on
+its final commit (the head SHA checked against the run) and after a review of its own diff.
+Nothing is open or blocked. No API keys were used and no paid service was called: the fallback
+LLM is mock-tested only, and every live check is in [LIVE_VERIFICATION](LIVE_VERIFICATION.md).
+
+| # | Item | PR | Decision |
+|---|---|---|---|
+| 1 | Output guardrail before speech | [#22](https://github.com/AshrithaPola/ringleader/pull/22) | D39 |
+| 2 | Knowledge retrieval: versioned docs, pgvector, local embeddings | [#23](https://github.com/AshrithaPola/ringleader/pull/23) | D40 |
+| 3 | Caller context prefetch | [#24](https://github.com/AshrithaPola/ringleader/pull/24) | D41 |
+| 4 | Fallback LLM with circuit breakers (mocks only) | [#25](https://github.com/AshrithaPola/ringleader/pull/25) | D42 |
+| 5 | Evals: entities, audio conditions, red team | [#26](https://github.com/AshrithaPola/ringleader/pull/26) | D43 |
+| 6 | Load test, graceful shutdown, capacity | [#27](https://github.com/AshrithaPola/ringleader/pull/27) | D44 |
+| 7 | AI disclosure and recording consent | [#28](https://github.com/AshrithaPola/ringleader/pull/28) | D45 |
+| 8 | Staged rollout: shadow, assisted, full, approval queue | [#29](https://github.com/AshrithaPola/ringleader/pull/29) | D46 |
+
+**Tests on `main`:** Python 658 passed (4 skipped: the large-spaCy-model tests), tool gateway
+118, dashboard 18, crew 20, evals 23/23 with the fake LLM.
+
+**Found along the way, and fixed** (details under each gap below):
+- A call could **switch to another verified person** mid-call with a second verification. A
+  call now stays with the first person it verifies (Gap 5).
+- Nothing stopped Ava **reading out her instructions**. The guardrail now replaces a reply that
+  repeats 9 words of the prompt (Gap 5).
+- **uvicorn's shutdown dropped every live call** in about 0.1 s on SIGTERM. Calls now drain
+  (Gap 6).
+- The **greeting was never in the saved transcript**. The opening is now the first agent turn
+  (Gap 7).
+- The eval harness's simulated gateway **booked the first slot whatever was chosen** (Gap 5).
+- OpenAI's Pipecat service **reports one timeout twice** (Gap 4).
+
+**Decisions to review**
+1. **D46: the admin token can now approve writes.** The dashboard API was GET-only (D30). A
+   separate operator token would be cleaner, and is worth adding along with sign-in.
+   `decided_by` is not an authenticated identity.
+2. **D46: an assisted hold blocks the caller for up to 45 s** while the gateway polls the
+   database. The dashboard has no notification, so assisted mode needs someone watching the
+   Approvals page. If the caller hangs up, an approval still makes the write.
+3. **D44: plan on 50 calls per process** (100 measured with fake providers) until it is
+   re-measured with real ones.
+4. **D45: the caller is muted during the opening** (about 20 s for the clinic), so an emergency
+   said then is heard only on the next turn.
+5. **D43: the instruction-echo check needs a 9-word run.** Up to 8 words of an echo can be
+   spoken before it matches.
+6. **D42: OpenAI as the clinic's fallback** needs a BAA with zero retention before any real
+   caller reaches it.
+
+**Loose ends:** the merged branches of Gaps 4 to 8 are still on GitHub (`llm-fallback`,
+`evals-entities-redteam`, `load-and-shutdown`, `compliance-lines`, `staged-rollout`). Deleting
+the first was refused by this session's permissions, so the later ones were left as well. All
+are safe to delete by hand. A one-off `test_phone.py` flake
+(Gap 3) didn't recur.
+
 ## Morning summary: Phase 4, the post-call plane (2026-11-27)
 
 **All five items merged** (PRs #16 to #20), each only after CI passed on its final commit (the
@@ -592,3 +647,12 @@ at the top of this log, and "QUEUE COMPLETE" at the end.
 - Tests: Python 658 passed, 4 skipped (new: 8 in `test_rollout.py`), gateway 118 (11 new in
   `rollout.spec.ts`: each mode, approve, reject, timeout, slot gone while holding, replay, admin
   guards), dashboard 18 (5 new), evals 23/23.
+- **Gap 8 merged** as PR #29 after CI passed on its final commit (06a738e).
+
+### Final docs
+- ARCHITECTURE: the guardrail and knowledge layers were already in the diagrams (Gaps 1, 2).
+  Added the rollout gate to the overview and the tool call path, a components row, and a PHI
+  row for `pending_writes`. README: staged rollout under production safeguards and the
+  dashboard section (in #29). This morning summary.
+
+QUEUE COMPLETE
