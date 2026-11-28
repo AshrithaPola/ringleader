@@ -33,7 +33,7 @@ commit) is in [CONTRIBUTING.md](CONTRIBUTING.md).
 | 2 | TypeScript tool gateway: verify/lookup/search/book/reschedule/cancel/escalate, auth, audit log; true warm transfer (Ava briefs the front desk in a Twilio conference before connecting the caller) alongside Pipecat Flows | ⏳ built and tested with mocks (gateway, Flows graph, warm transfer); live checks pending ([LIVE_VERIFICATION](docs/LIVE_VERIFICATION.md)) |
 | 3 | Evals: simulated callers, p50/p95 time-to-first-audio, task success, escalation P/R | ⏳ harness, scenarios and scorers built; CI gates on the fake-LLM run; live run pending keys |
 | 4 | Post-call plane: Temporal workflow per call, Presidio second redaction pass, CrewAI crew (summary, QA audit against each deployment's checklist, follow-up draft), warehouse (DuckDB locally, Snowflake with Cortex and a Cortex Analyst semantic view) | ✅ done in code, tested with fakes and mocks (D28, D32, D34–D38); real model, real transcripts and a Snowflake account pending ([LIVE_VERIFICATION](docs/LIVE_VERIFICATION.md) step 7) |
-| 5 | React dashboard: live calls, transcripts, outcomes, per-customer config | ⏳ calls list, call detail (redacted transcript, outcome, transfers, trace link), config viewer on a read-only gateway API (`make dashboard`, D30), per-call QA and a QA overview from the warehouse (D38); live updates and sign-in not started |
+| 5 | React dashboard: live calls, transcripts, outcomes, per-customer config | ⏳ calls list, call detail (redacted transcript, outcome, transfers, trace link), config viewer on the gateway's admin API (`make dashboard`, D30), per-call QA and a QA overview from the warehouse (D38), a staged-rollout approval queue (D46); live updates and sign-in not started |
 
 ## Evals
 
@@ -243,6 +243,12 @@ Checks on the live path that don't depend on the model behaving:
   required by the schema. They are spoken in the opening, which the caller can't talk over, and
   the call record (`calls.compliance`) keeps the exact text and whether the opening was delivered.
   A test over every deployment enforces it.
+- **Staged rollout** (D46). `rollout_mode` per deployment, enforced by the gateway for every
+  tool that changes records. `shadow`: Ava talks, but each write is checked and handed to a
+  person instead of made (the caller hears that the team will follow up). `assisted`: each
+  write waits, with the caller on hold, for an operator to approve or reject it on the
+  dashboard's **Approvals** page, up to `rollout_approval_timeout_s`. `full`: writes happen at
+  once (both demos). The guardrail never lets Ava say a routed or unapproved write is done.
 - **Graceful shutdown** (D44). The first SIGTERM stops new calls (`/healthz` answers 503, a new
   phone call hears a call-back line), lets active calls finish for up to `DRAIN_TIMEOUT_S`
   (300 s), ends any still going with an apology, then exits. A second signal exits at once.
@@ -390,8 +396,10 @@ means its start message failed the token check (usually TwiML from a different s
 `make dashboard` (after `make up && make seed`) opens the operator dashboard at
 http://127.0.0.1:5173: every call for both customers with its outcome, each call's redacted
 transcript, tool calls and transfers with a link to its trace in Grafana, and each customer's
-configuration. It reads a read-only admin API on the gateway with its own `ADMIN_TOKEN`
-(DECISIONS D30); transcripts are only ever shown redacted.
+configuration. It reads the gateway's admin API with its own `ADMIN_TOKEN` (DECISIONS D30);
+transcripts are only ever shown redacted. The **Approvals** page is the staged-rollout queue
+(D46): approve or reject writes that callers are holding for, and mark writes handed to a person
+done. It refreshes every 2 seconds. Those decisions are the API's only writes.
 
 With `make warehouse-api` running too, each call's page shows the post-call crew's summary,
 its QA score with every checklist item's result and evidence, and the follow-up draft, and a
@@ -435,7 +443,7 @@ apps/tool-gateway/            TypeScript (NestJS) tools over Postgres; owns the 
 apps/postcall/                Post-call plane: Presidio redaction pass -> redacted_transcripts
 apps/postcall-crew/           Post-call crew (CrewAI, its own environment, D34): summary, QA, follow-up
 packages/postcall-models/     The crew's contract: input and outputs as Pydantic models
-apps/dashboard/               React + TypeScript operator dashboard (read-only, D30)
+apps/dashboard/               React + TypeScript operator dashboard (D30; approvals, D46)
 packages/deployment-schema/   JSON Schema: single source of truth for deployment.yaml
 packages/tool-schema/         JSON Schema: single source of truth for the tool gateway's API
 deployments/clinic-demo/      First customer (appointment scheduling)

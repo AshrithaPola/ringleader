@@ -574,11 +574,14 @@
         "outside_business_hours",
         "slot_in_past",
         "idempotency_key_reused",
+        "routed_to_human",
+        "write_rejected",
+        "approval_timeout",
         "internal"
       ]
     },
     "ToolError": {
-      "description": "Body of every non-2xx response.",
+      "description": "Body of every response but a 200 (202: a write routed to a person in shadow mode, D46).",
       "type": "object",
       "additionalProperties": false,
       "required": [
