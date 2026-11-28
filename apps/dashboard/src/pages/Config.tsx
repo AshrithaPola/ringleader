@@ -37,6 +37,16 @@ export function Config({ deployments, selected }: { deployments: DeploymentSumma
         <dd>{d.escalation.handoff_number}</dd>
         <dt>Escalation keywords</dt>
         <dd>{d.escalation.keywords.join(", ") || "none"}</dd>
+        <dt>Rollout</dt>
+        <dd>
+          {d.rollout
+            ? d.rollout.mode === "assisted"
+              ? `assisted: writes wait up to ${d.rollout.approval_timeout_s}s for approval`
+              : d.rollout.mode === "shadow"
+                ? "shadow: writes go to a person"
+                : "full: writes happen at once"
+            : "full"}
+        </dd>
         <dt>Redacted entities</dt>
         <dd>{d.pii_entities.join(", ")}</dd>
       </dl>

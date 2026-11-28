@@ -17,6 +17,7 @@ from opentelemetry import propagate
 from pydantic import BaseModel, ValidationError
 
 from voice_runtime import gateway_models
+from voice_runtime.config import Deployment
 from voice_runtime.phone import SettingsError
 
 SCHEMA_PATH = Path(__file__).resolve().parents[4] / "packages/tool-schema/tools.schema.json"
@@ -54,6 +55,13 @@ class GatewaySettings:
         return cls(env["TOOL_GATEWAY_URL"].strip().rstrip("/"), env["TOOL_GATEWAY_TOKEN"].strip())
 
 
+def hold_seconds(d: Deployment) -> float | None:
+    """How long a write may wait for approval at the gateway: assisted deployments only (D46)."""
+    if d.rollout_mode != "assisted":
+        return None
+    return float(d.rollout_approval_timeout_s or 45)
+
+
 class ToolError(Exception):
     """The gateway refused (a ToolError body). Safe to tell the LLM: messages hold no PHI."""
 
@@ -75,9 +83,13 @@ class GatewayClient:
         http: httpx.AsyncClient | None = None,
         retries: int = 1,
         deployment_id: str = "unknown",
+        hold_s: float | None = None,
     ) -> None:
         self.call_id = call_id
         self.deployment_id = deployment_id  # metric label only
+        # Staged rollout, assisted (D46): a write waits up to this long for an operator at the
+        # gateway, so its request may take that long plus the usual allowance.
+        self.hold_s = hold_s
         self._settings = settings
         self._retries = retries
         self._http = http or httpx.AsyncClient(timeout=TIMEOUT_S)
@@ -101,9 +113,16 @@ class GatewayClient:
         }
         propagate.inject(headers)  # traceparent: the gateway's span joins this call's trace
         url = f"{self._settings.url}/tools/{tool}"
+        held = bool(self.hold_s) and entry["changes_records"]
+        timeout = httpx.Timeout(TIMEOUT_S + self.hold_s) if held and self.hold_s else None
         for attempt in range(self._retries + 1):
             try:
-                response = await self._http.post(url, json=body, headers=headers)
+                if timeout is not None:
+                    response = await self._http.post(
+                        url, json=body, headers=headers, timeout=timeout
+                    )
+                else:
+                    response = await self._http.post(url, json=body, headers=headers)
             except httpx.TransportError as e:
                 logger.warning("tool gateway unreachable", tool=tool, error=type(e).__name__)
                 if attempt < self._retries:

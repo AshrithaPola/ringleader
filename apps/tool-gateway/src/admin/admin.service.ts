@@ -1,6 +1,6 @@
 /**
- * Read-only views for the operator dashboard (D30). Transcripts only ever leave redacted:
- * after both passes (redacted_transcripts, D28) when available, else after the rule pass
+ * Views for the operator dashboard (D30), read-only but for staged-rollout decisions (D46).
+ * Transcripts only ever leave redacted: after both passes (redacted_transcripts, D28) when available, else after the rule pass
  * (transcript_turns.redacted), and never raw text: an unredacted turn comes back withheld.
  */
 import { Inject, Injectable } from "@nestjs/common";
@@ -39,6 +39,11 @@ export function callOutcome(tools: ToolRow[], transfers: TransferRow[]): string 
   }
   const done = tools.filter((r) => r.outcome === "ok" && OUTCOME_LABEL[r.tool]);
   if (done.length) return [...new Set(done.map((r) => OUTCOME_LABEL[r.tool]!))].join(", ");
+  // Staged rollout (D46): a write handed to a person, or one an operator didn't approve.
+  if (tools.some((r) => r.outcome === "routed_to_human")) return "routed to a person";
+  if (tools.some((r) => r.outcome === "write_rejected" || r.outcome === "approval_timeout")) {
+    return "change not approved";
+  }
   if (tools.some((r) => r.tool === "escalate_to_human" && r.outcome === "ok")) return "escalated";
   if (tools.some((r) => CATALOG[r.tool]?.verifies && r.outcome === "ok")) return "verified, no change";
   return "information only";
@@ -69,6 +74,7 @@ export class AdminService {
       escalation: { handoff_number: d.escalation.handoff_number, keywords: d.escalation.triggers.keywords ?? [] },
       pii_entities: d.pii_redaction.entities,
       flow: { kind: "yaml", start: d.flow.start, nodes: Object.keys(d.flow.nodes) },
+      rollout: { mode: d.rollout_mode ?? "full", approval_timeout_s: d.rollout_approval_timeout_s ?? 45 },
     }));
   }
 
@@ -150,5 +156,64 @@ export class AdminService {
       tool_calls: tools.rows, // requests are stored redacted (D23)
       transfers: transfers.rows,
     };
+  }
+
+  /**
+   * Staged-rollout writes (D46): open ones (assisted: pending; shadow: routed, not yet done),
+   * or all, newest first. Only the summary leaves: the request with PHI as placeholders and
+   * the slot's time; the stored request (which may hold a visit reason) never does.
+   */
+  async approvals(customer: string | undefined, which: "open" | "all") {
+    const ids = customer ? this.customers.filter((c) => c === customer) : this.customers;
+    const { rows } = await this.pool.query(
+      `select id, customer_id, call_id, tool, mode, status, summary, decided_by, decided_at,
+              reason, outcome, created_at
+         from pending_writes
+        where customer_id = any($1)
+          and ($2 = 'all' or status in ('pending', 'routed'))
+        order by created_at desc
+        limit 200`,
+      [ids, which],
+    );
+    return rows;
+  }
+
+  /**
+   * approve or reject a pending assisted write (the held call then goes on), or mark a routed
+   * shadow write done once a person has made it. A decision only moves a row out of its open
+   * status, so two operators (or an operator and the timeout) can't both decide one write.
+   */
+  async decide(id: string, decision: string, body: unknown) {
+    const moves: Record<string, { from: string; to: string; mode: string }> = {
+      approve: { from: "pending", to: "approved", mode: "assisted" },
+      reject: { from: "pending", to: "rejected", mode: "assisted" },
+      done: { from: "routed", to: "done", mode: "shadow" },
+    };
+    const move = moves[decision];
+    if (!move) throw new ToolFailure("not_found", "Decisions are approve, reject and done.");
+    const b = (typeof body === "object" && body !== null ? body : {}) as Record<string, unknown>;
+    const by = typeof b.by === "string" && b.by.trim() ? b.by.trim() : "dashboard";
+    const reason = typeof b.reason === "string" && b.reason.trim() ? b.reason.trim() : null;
+    if (by.length > 80 || (reason?.length ?? 0) > 300) {
+      throw new ToolFailure("invalid_request", "by is at most 80 characters, reason 300.");
+    }
+    const { rows } = await this.pool.query(
+      `update pending_writes set status = $3, decided_by = $4, decided_at = now(), reason = $5
+        where id = $1 and customer_id = any($2) and status = $6 and mode = $7
+        returning id, customer_id, call_id, tool, mode, status, summary, decided_by, decided_at,
+                  reason, outcome, created_at`,
+      [id, this.customers, move.to, by, reason, move.from, move.mode],
+    );
+    if (rows[0]) return rows[0];
+    const { rows: found } = await this.pool.query<{ status: string; mode: string }>(
+      "select status, mode from pending_writes where id = $1 and customer_id = any($2)",
+      [id, this.customers],
+    );
+    const row = found[0];
+    if (!row) throw new ToolFailure("not_found", "No such write here.");
+    throw new ToolFailure(
+      "invalid_request",
+      `Can't ${decision} a ${row.mode} write that is ${row.status}.`,
+    );
   }
 }
