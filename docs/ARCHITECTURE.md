@@ -20,7 +20,7 @@ flowchart LR
         llm -->|reply, clause by clause| guard[output guardrail<br/>claims need tool results<br/>or approved knowledge]
         guard -->|checked text| tts[TTS]
         tts --> rt
-        rt <-->|typed tool calls<br/>bearer token + call id| gw[tool-gateway<br/>NestJS]
+        rt <-->|typed tool calls<br/>bearer token + call id| gw[tool-gateway<br/>NestJS<br/>verification + rollout gate]
         gw <--> pg[(Postgres<br/>+ pgvector)]
         emb[local embedding model<br/>bge-small, in-process] -.->|query vector| rt
     end
@@ -37,7 +37,7 @@ flowchart LR
         workers <--> pg
         workers --> wh[(Warehouse<br/>DuckDB or Snowflake)]
     end
-    dash[dashboard] --> gw
+    dash[dashboard] -->|views, approval queue| gw
     dash --> whapi[warehouse API] --> wh
 ```
 
@@ -59,6 +59,7 @@ flowchart LR
 | `voice_runtime/compliance.py` | gap | The opening: greeting plus the AI disclosure and recording consent, uninterruptible; `calls.compliance` records the text and whether it was delivered (D45) |
 | `voice_runtime/drain.py` | gap | Graceful shutdown: the first SIGTERM stops new calls (health 503), lets active calls finish up to `DRAIN_TIMEOUT_S`, ends the rest with an apology, then exits (D44) |
 | `evals/load.py` | gap | Load test: N concurrent Twilio-protocol callers against a real server process with fake providers; TTFA, gateway latency, loop lag, CPU per level (D44) |
+| Staged rollout (gateway `ToolsService`, `/admin/approvals`) | gap | `rollout_mode` per deployment: shadow routes every write to a person after a dry run, assisted holds it for an operator's approval in the dashboard, full writes at once (D46) |
 | `voice_runtime/llm_failover.py` | gap | Fallback LLM behind the same interface (Pipecat `LLMSwitcher`), switched on a timeout or 5xx, circuit breaker per provider and model, per-provider metrics (D42) |
 | evals | 3, gap | Simulated callers; task success, escalation, read-back, entity accuracy, red-team set (scripted agent falls for each attack; the platform must hold), audio conditions for live runs (D29, D33, D43) |
 | `apps/postcall` | 4 | Post-call worker: the Temporal workflow and its load, Presidio, write-results and warehouse steps (D28, D37); the warehouse sinks (D36); the dashboard's warehouse API (D38) |
@@ -66,7 +67,7 @@ flowchart LR
 | `packages/postcall-models` | 4 | The crew's contract as Pydantic models, shared by both environments |
 | Temporal | 4 | Runs one post-call workflow per call: retries, resumption, history (D37) |
 | Warehouse (DuckDB / Snowflake) | 4 | Post-call analytics only: redacted calls and crew results; Cortex functions and Cortex Analyst on Snowflake (D36) |
-| `apps/dashboard` | 5 | Operator UI: calls, redacted transcripts, outcomes, config (gateway admin API, D30); per-call QA and a QA overview (warehouse API, D38) |
+| `apps/dashboard` | 5 | Operator UI: calls, redacted transcripts, outcomes, config (gateway admin API, D30); per-call QA and a QA overview (warehouse API, D38); the staged-rollout approval queue (D46) |
 
 ## Why Snowflake is never on the live path
 
@@ -147,6 +148,7 @@ and how each hop is protected. (Designed with HIPAA in mind; not a compliance cl
 | `patients`, `appointments.reason` | Identity, visit reason | Postgres encryption at rest + TLS in prod; access only through the tool gateway's scoped service token |
 | Tool gateway audit log | Who did what to which record | Record IDs, not values: names, DOBs and free text become placeholders before insert; append-only trigger (D23) |
 | `calls.compliance` (D45) | **None** | The deployment's disclosure lines as said, and when the opening played; no caller data |
+| `pending_writes` (D46) | Request as the agent made it (may hold a visit reason) | Kept so an approved write can be made; the admin API returns only a summary (PHI fields as placeholders, the slot's time and provider), never the request or who the caller is |
 | Gateway call sessions | Which patient a call verified as | A patient id per call id; no names or dates |
 | Transcripts table (Phase 1) | Redacted conversation | Rule-based redaction before insert (D18); names said without a cue can slip through, so treat the table as PHI |
 | `redacted_transcripts` (Phase 4) | Much less | Transcripts after both passes (rules at insert, Presidio post-call, D28); the only transcript source for the crew and the warehouse |
@@ -292,9 +294,22 @@ sequenceDiagram
     RT->>GW: POST /tools/book_appointment<br/>Bearer token, X-Call-Id, idempotency_key = call:tool_call_id
     GW->>GW: token, tool enabled, body valid (shared schema)
     GW->>PG: begin; verified patient for this call?
-    GW->>PG: claim idempotency key (or replay the stored answer)
-    GW->>PG: slot in future, in hours, not a holiday; insert booking<br/>(partial unique index decides races)
-    GW->>PG: audit row (redacted) + stored answer; commit
-    GW-->>RT: 200 appointment, or 403/404/409/422 ToolError
+    GW->>PG: claim idempotency key, or replay the stored answer<br/>(assisted: claimed by the write after approval)
+    alt rollout_mode full
+        GW->>PG: slot in future, in hours, not a holiday; insert booking<br/>(partial unique index decides races)
+        GW->>PG: audit row (redacted) + stored answer; commit
+        GW-->>RT: 200 appointment, or 403/404/409/422 ToolError
+    else shadow (D46)
+        GW->>PG: dry run in a savepoint, rolled back; queue as routed; commit
+        GW-->>RT: 202 routed_to_human (a person makes it)
+    else assisted (D46)
+        GW->>PG: dry run; queue as pending; commit
+        Note over GW,PG: caller hears the hold line; operator approves or rejects<br/>on the dashboard, up to rollout_approval_timeout_s
+        GW->>PG: approved: the write as in full mode
+        GW-->>RT: 200, or 409 write_rejected / 408 approval_timeout
+    end
     RT-->>LLM: tool_result (refusals in words it can relay)
 ```
+
+Only a 200 backs a claim in the output guardrail (D39), so Ava can't say a routed, rejected or
+expired write is done.
