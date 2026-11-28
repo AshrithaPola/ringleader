@@ -317,6 +317,16 @@ tools and tracing existed (D17).
 - [ ] Guardrail: `guardrail.check` spans stay within `guardrail_ms` (25) on real replies, and
       ttfa is no worse than with the guardrail removed from the pipeline (D39).
 - [ ] Post-call pass: model load once, then time per call on real transcript lengths.
+- [ ] Capacity with real providers (D44). The load test (`make load`) uses fake providers;
+      their CPU cost is not the real one. With real keys, run 10 and then 25 concurrent real
+      browser or phone calls (or `scripts/test_call.py --calls` in parallel) and compare server
+      CPU per call with the load test's (about 0.5% of a core per call). Update the README's
+      "Capacity per instance" if the planning number of 50 per process doesn't hold. This costs
+      real minutes: about $0.01 per call at list prices.
+- [ ] Graceful shutdown on a real phone call: during a call, `kill -TERM` the server. The call
+      goes on, `/healthz` answers 503, a second call to the number hears the call-back line,
+      and the server exits once the first call hangs up. Then with `DRAIN_TIMEOUT_S=20`: at the
+      limit, the caller hears the apology and the call ends cleanly (no Twilio error message).
 
 **Notes:**
 

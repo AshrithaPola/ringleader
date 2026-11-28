@@ -521,3 +521,28 @@ at the top of this log, and "QUEUE COMPLETE" at the end.
   - A guardrail rewrite right after a full sentence lost its leading space.
 - Tests: Python 623 passed, 4 skipped (new: 12 in `test_audio.py`, 18 in
   `test_entities_redteam.py`, 10 in `test_guardrail.py`), gateway 107 (4 new), evals 23/23.
+- **Gap 5 merged** as PR #26 after CI passed on its final commit (c77d45a). Its remote branch
+  is left on GitHub too: same permission limit as Gap 4.
+
+### Gap 6: load and scaling
+- Branch `load-and-shutdown`. Decision D44.
+- **Load test** (`make load`, `evals/load.py`): the real server in its own process, fake Flux,
+  Claude and Aura with realistic delays, the real gateway and Postgres, and N concurrent
+  websocket callers speaking Twilio's media-stream protocol at real-time pace. Reports TTFA
+  (as heard and as the production observer measures it), gateway latency (the `tool call` log
+  line now carries `ms`, plus a new `ringleader_tool_latency_seconds` histogram), server loop
+  lag, CPU and errors, and the client's own loop lag.
+- **Result** (10-core laptop, one process): TTFA flat from 1 to 100 concurrent calls (pipeline
+  p95 1,254 → 1,365 ms), gateway p99 40 ms at 100; at 150 p95 +300 ms and gateway p99 249 ms; at
+  200 clearly degraded. **Capacity: 100 per process measured, 50 per process to plan on**
+  until re-measured with real providers (LIVE_VERIFICATION step 6).
+- **Found:** uvicorn's shutdown closes every connection, websockets included, so a SIGTERM
+  dropped every call in about 0.1 s. **Graceful shutdown:** the first signal drains. Health
+  answers 503, new phone calls hear a call-back line, active calls finish up to
+  `DRAIN_TIMEOUT_S` (300 s), the rest hear an apology and end, then the process exits. A
+  second signal exits at once. Checked under load: SIGTERM with 100 calls in progress, all 100
+  finished, a new call was refused, exit 0, 0.4 s after the last call.
+- Found on the way: my first percentile function drifted up a rank (p95 of 1..100 gave 96).
+  The unit test caught it; the README numbers are from the corrected rerun.
+- Tests: Python 637 passed, 4 skipped (new: 8 in `test_drain.py`, 5 in `test_load.py`,
+  including a real SIGTERM to a server process mid-call), gateway 107, evals 23/23.

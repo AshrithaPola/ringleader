@@ -239,6 +239,46 @@ Checks on the live path that don't depend on the model behaving:
   timeout or 5xx the reply moves to it, behind the same interface. A circuit breaker per
   provider skips a failing one for a while, and metrics are kept per provider. Mock-tested
   only.
+- **Graceful shutdown** (D44). The first SIGTERM stops new calls (`/healthz` answers 503, a new
+  phone call hears a call-back line), lets active calls finish for up to `DRAIN_TIMEOUT_S`
+  (300 s), ends any still going with an apology, then exits. A second signal exits at once.
+
+## Load and capacity
+
+`make load` (needs `make up && make seed`) starts the real server in its own process with fake
+Flux, Claude and Aura that keep realistic delays (300 ms end of turn, 350 ± 100 ms to the first
+token, 150 ms to the first audio). It sends N concurrent callers speaking Twilio's media-stream
+protocol in real time, and it uses the real tool gateway and Postgres. Each call is a
+verification and an appointment lookup (three gateway calls). It finishes with a SIGTERM while
+calls are in progress (D44). One run on a 10-core laptop, one server process:
+
+| concurrent calls | completed | TTFA heard by caller p50 / p95 / p99 (ms) | TTFA pipeline p50 / p95 / p99 (ms) | gateway p50 / p95 / p99 (ms) | server loop lag p99 / max (ms) | server CPU |
+|---|---|---|---|---|---|---|
+| 1 | 1/1 | 1171 / 1552 / 1552 | 870 / 1254 / 1254 | 16 / 22 / 22 | 2 / 7 | 4% |
+| 10 | 10/10 | 1173 / 1621 / 1742 | 872 / 1319 / 1441 | 11 / 17 / 19 | 2 / 80 | 24% |
+| 25 | 25/25 | 1187 / 1622 / 1785 | 886 / 1321 / 1482 | 10 / 18 / 21 | 2 / 8 | 35% |
+| 50 | 50/50 | 1130 / 1625 / 1695 | 827 / 1323 / 1394 | 8 / 14 / 23 | 2 / 78 | 36% |
+| 75 | 75/75 | 1160 / 1663 / 1730 | 861 / 1363 / 1433 | 8 / 19 / 30 | 2 / 115 | 43% |
+| 100 | 100/100 | 1154 / 1665 / 1729 | 855 / 1365 / 1428 | 8 / 20 / 40 | 2 / 123 | 52% |
+| 150 | 150/150 | 1181 / 1974 / 2153 | 877 / 1659 / 1847 | 19 / 180 / 249 | 12 / 126 | 68% |
+| 200 | 200/200 | 1407 / 2860 / 2965 | 972 / 2339 / 2471 | 159 / 576 / 692 | 51 / 195 | 86% |
+
+SIGTERM with 100 calls in progress: all 100 finished, health turned 503, a new call was refused,
+and the process exited 0.4 s after the last call ended. No level had a failed call or a server
+error, and the load client's own event loop never lagged more than 1 ms (p99), so the client
+was not the limit.
+
+TTFA here is the fakes' delays plus our own overhead. Tool turns chain two or three model
+requests, which is why the pipeline p50 is above the 350 ms per request. Read it for how it
+changes with load, not as the real number (that is LIVE_VERIFICATION step 6).
+
+**Capacity per instance:** one server process held **100 concurrent calls** with no measurable
+change in time to first audio. At 150, p95 rose by about 300 ms and the gateway's p99 reached
+249 ms. At 200 it was clearly degraded. The runtime is one Python process on one event loop, so
+this is per process, not per machine. Plan on **50 calls per process** until it is re-measured
+with real providers: each real call adds two TLS websockets to Deepgram and HTTPS streaming
+from Anthropic, which cost CPU the fakes don't. The gateway and Postgres shared the laptop here,
+so part of the degradation above 100 may be theirs.
 
 ## Quickstart
 
