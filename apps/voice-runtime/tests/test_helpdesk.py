@@ -31,7 +31,7 @@ CLINIC_TOOLS = {t for t, e in catalog().items() if e.get("subject") == "patient"
     "search_open_slots"
 }
 HELPDESK_TOOLS = {t for t, e in catalog().items() if e.get("subject") == "employee"}
-G = {"escalate_to_human"}
+G = {"escalate_to_human", "search_knowledge"}
 
 NEW_TICKET: dict[str, list[Action]] = {
     "greet": [("call", "start_verification", {})],

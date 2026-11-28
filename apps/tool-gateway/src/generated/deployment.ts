@@ -274,13 +274,32 @@ export interface LatencyBudget {
    * The output guardrail's allocation: the most its check of one clause may add before the clause goes to speech. Measured on every check (span `guardrail.check`, histogram stage `guardrail`).
    */
   guardrail_ms?: number;
+  /**
+   * Knowledge retrieval's allocation: embedding the question plus the gateway's vector search. Measured on every search (span `knowledge.retrieve`, histogram stage `retrieval`).
+   */
+  retrieval_ms?: number;
 }
 /**
+ * What the agent may tell callers about the business. `faqs` are short facts always in the prompt; `docs` are versioned knowledge documents, indexed into pgvector and retrieved per question with the search_knowledge tool (D40).
+ *
  * This interface was referenced by `Deployment`'s JSON-Schema
  * via the `definition` "Knowledge".
  */
 export interface Knowledge {
+  /**
+   * Short facts placed in every prompt. Prefer docs for anything longer.
+   */
   faqs?: Faq[];
+  /**
+   * Knowledge documents (Markdown with front matter: doc_id, title, version, effective), relative to this file. Index with `make knowledge-index`.
+   *
+   * @minItems 1
+   */
+  docs?: [string, ...string[]];
+  /**
+   * Retrieval accuracy set: caller questions and the chunk that answers each (<doc_id>#<slug>), relative to this file.
+   */
+  labeled_set?: string;
 }
 /**
  * This interface was referenced by `Deployment`'s JSON-Schema

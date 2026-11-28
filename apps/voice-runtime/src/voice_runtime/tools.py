@@ -49,12 +49,16 @@ def _inline(schema: dict[str, Any]) -> dict[str, Any]:
 
 def llm_parameters(tool: str) -> tuple[str, dict[str, Any], list[str]]:
     """(description, properties, required) for a contract tool, self-contained for the LLM."""
-    request = contract()["$defs"][catalog()[tool]["request"]]
+    entry = catalog()[tool]
+    request = contract()["$defs"][entry["request"]]
     params = _inline(request)
+    # Fields the runtime fills from another (an embedding, its model): never the LLM's (D40).
+    embeds = entry.get("embeds") or {}
+    hidden = {embeds.get("into"), embeds.get("model_field")} - {None}
     return (
         request.get("description", tool),
-        params.get("properties", {}),
-        params.get("required", []),
+        {k: v for k, v in params.get("properties", {}).items() if k not in hidden},
+        [r for r in params.get("required", []) if r not in hidden],
     )
 
 

@@ -78,6 +78,7 @@ tools:
     - get_ticket_status
     - request_password_reset
     - escalate_to_human
+    - search_knowledge
 
 verification:
   required_fields: [employee_id, phone_last4]
@@ -104,16 +105,12 @@ latency_budget:
   tts_first_byte_ms: 200
   provider_timeout_ms: 4000
 
+# What Max may tell callers about IT (D40): versioned docs, chunked by section, embedded
+# by a local model into pgvector (`make knowledge-index`) and retrieved per question with
+# search_knowledge. labeled_set is the retrieval accuracy check (test_knowledge.py).
 knowledge:
-  faqs:
-    - question: How do I connect to the VPN?
-      answer: Open the GlobalProtect app, choose the Brightline portal, and sign in with your SSO username. It asks for a code from your authenticator app. The VPN is required for the warehouse systems but not for email.
-    - question: What is the password policy?
-      answer: Passwords need at least 14 characters and expire every 180 days. You can't reuse your last 10. A reset link always goes to the phone number on file, never to email.
-    - question: How do I get on the Wi-Fi?
-      answer: Company laptops join BLF-Corp automatically. Phones and visitors use BLF-Guest; the password is posted at reception and changes every Monday.
-    - question: Who do I call after hours?
-      answer: The service desk is open weekdays 7 AM to 7 PM and Saturday mornings. For a security incident, the security hotline is answered around the clock.
+  docs: [knowledge/faq.md, knowledge/policies.md]
+  labeled_set: knowledge/labeled.yaml
 
 # Said instead of an unbacked commitment (D39): a change claimed with no tool result in this call,
 # or a policy, hours or price that isn't in the knowledge above. The check is always on.

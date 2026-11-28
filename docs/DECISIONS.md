@@ -1231,3 +1231,72 @@ contract; `guardrail:` and `latency_budget.guardrail_ms` in `deployment.yaml`; m
     news," and then the safe line.
   - Read-backs of what the caller said aren't claims, so they aren't checked. A knowledge
     sentence quoting a caller's number ("you said 75 dollars?") is a question and passes.
+
+## D40. Knowledge retrieval: versioned docs, pgvector in our Postgres, a local model, scoped by token
+
+`voice_runtime/knowledge.py`; `deployments/*/knowledge/`; `search_knowledge` in the tool contract
+and the gateway (`tools/knowledge.ts`); migration 10; `make knowledge-index`, `make knowledge-eval`.
+
+- **Docs.** Each deployment's FAQs and policies moved out of `deployment.yaml` into Markdown
+  docs (`knowledge.docs`) with front matter: `doc_id`, `title`, `version`, `effective`. The
+  YAML's inline `faqs` still work (they go in every prompt) for very small deployments; both
+  demos now use docs only. The loader checks each doc parses and that `search_knowledge` is
+  enabled exactly when docs exist, and resolves doc paths to absolute paths.
+- **Structure-aware chunks.** One chunk per `##` section, or per `###` subsection where a
+  section has them, with the heading path kept ("Cancellations and missed appointments > Late
+  cancellation and no-show fee") and embedded with the text. A section over 120 words splits
+  between paragraphs, never inside one. HTML comments are dropped. Metadata per chunk:
+  customer_id, doc_id, doc_version, section, ordinal. Ids are stable and readable:
+  `clinic-demo/policies@v1#late-cancellation-and-no-show-fee`.
+- **Versioning.** Indexing is one transaction per customer. A new `(doc_id, version)` becomes
+  the active version and older ones stay inactive (a past call's citation still resolves).
+  Changed content under an unchanged version is refused ("bump version"), and so is a version
+  lower than the active one. A doc the deployment no longer lists is retired. Chunks embedded
+  by a different model are re-embedded. Re-running with nothing changed does nothing.
+- **pgvector in the existing Postgres.** The image is now `pgvector/pgvector:0.8.4-pg18-trixie`
+  in compose and CI. It is Postgres 18 with the extension, on Debian trixie like the official
+  image. The bookworm variant changes glibc, and Postgres warns about a collation version
+  mismatch on an existing volume. Tables: `knowledge_docs` (one active version per doc, by
+  partial unique index) and `knowledge_chunks` (`vector(384)`, HNSW cosine index). No new
+  service.
+- **Local embedding model.** `BAAI/bge-small-en-v1.5` through fastembed (ONNX on CPU, no torch,
+  no API): 384 dimensions, a ~67 MB one-time download into `~/.cache/ringleader/fastembed` (CI
+  caches it), about 3 s to load and about 2 ms per query. Queries get the model's retrieval
+  instruction prefix, passages don't (prefixing gave better top-1 on both labeled sets). The
+  server loads the model before it starts serving, so no caller waits for it.
+- **Retrieval is a Flows tool, and the gateway does the search.** `search_knowledge` is a
+  global function (every node, like escalation). The flow embeds the question in-process and
+  calls the gateway with the text, the vector and the model name. The gateway takes the
+  customer from the token, never the request, and searches only active versions with the same
+  embedding model. That keeps the rule that the database is reached only through the gateway
+  on the live path (transcripts are saved after the call). It also keeps tenant isolation in
+  one place. The LLM sees only `query`; the vector and model fields are hidden (contract key
+  `embeds`). Query text and vector are `x-phi`, so audit rows keep `[TEXT]` and `[EMBEDDING]`.
+- **Latency budget.** `latency_budget.retrieval_ms` (default 150). Every search is a
+  `knowledge.retrieve` span (with `knowledge.embed` and the gateway's `tool` span inside it).
+  It carries `embed_ms`, `total_ms`, `budget_ms`, `within_budget` and the chunk ids, plus a
+  `stage="retrieval"` histogram sample (on Grafana's stage panel). Over budget logs a warning.
+- **Citations.** The returned chunk ids and scores are noted on the agent turn that answers
+  (`transcript_turns.metadata.knowledge`). These are the chunks Ava was given. Nothing checks
+  which one she used, so the metadata cites what she could have relied on. The chunk texts
+  become approved knowledge for the output guardrail (D39). Only what was retrieved in this
+  call counts, so a true policy stated without looking it up is rewritten.
+- **Accuracy, measured.** Each deployment has a labeled set (`knowledge.labeled_set`, 17 and
+  14 caller-style questions worded unlike the headings). `make knowledge-eval` prints top-1
+  and top-3; a test requires top-1 ≥ 80% and top-3 ≥ 90%. At writing: clinic 88% / 94%,
+  helpdesk 93% / 100%. Misses: "I need more of my blood pressure pills" (refills), "how much
+  notice do you need if I can't make it" (cancellation notice), "can I install Photoshop"
+  (software requests). One FAQ was reworded to say "address", which a real FAQ would.
+- **Isolation, tested both ways.** In the gateway's integration tests, one tenant never gets
+  another's chunk, even when searching with that chunk's exact vector. Superseded versions and
+  other models' vectors are excluded too. In the Python contract tests, the real gateway
+  serving both demos is searched with each customer's stored chunk vectors, and only the
+  caller's own chunks come back.
+- **Keyless evals.** The eval gate doesn't download the model. `HashEmbedder` (a deterministic
+  bag of words, a different model name, so its vectors are never compared with real ones) ranks
+  the real doc chunks in the simulated gateway. Two new scenarios ask a policy question per
+  customer, and a `knowledge_grounded` scorer checks that the expected chunk was retrieved, was
+  cited on the answering turn, and that the answer was spoken unrewritten.
+- **Limits:** English only (the model). Pure vector search, with no keyword or hybrid ranking
+  yet; the misses above are semantic gaps it might help with. Top 3 chunks, no score cutoff:
+  the LLM is told to say it doesn't know when none answers.

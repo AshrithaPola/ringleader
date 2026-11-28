@@ -13,6 +13,8 @@ import re
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import date
+from functools import cache
+from pathlib import Path
 
 from voice_runtime.config import Deployment
 from voice_runtime.config.models import PiiRedaction
@@ -730,11 +732,22 @@ def _luhn(number: str) -> bool:
     return total % 10 == 0
 
 
+@cache
+def knowledge_texts(paths: tuple[str, ...]) -> list[str]:
+    """The text of a deployment's knowledge docs (D40): the business's own words, not PHI."""
+    texts = []
+    for path in paths:
+        body = Path(path).read_text(encoding="utf-8").split("\n---\n", 1)[-1]
+        texts += [p.strip() for p in re.split(r"\n\s*\n", body) if p.strip()]
+    return texts
+
+
 def redactor_for(d: Deployment, today: date | None = None) -> Redactor:
     public_names = [d.customer.name, d.agent.persona_name, *(d.providers.stt.keywords or [])]
     faqs = (d.knowledge.faqs if d.knowledge else None) or []
     faq_text = [f.answer for f in faqs] + [f.question for f in faqs]
-    # Capitalized words in the business's own FAQ: Aetna, Medicare, Maple Grove...
+    faq_text += knowledge_texts(tuple((d.knowledge.docs if d.knowledge else None) or []))
+    # Capitalized words in the business's own FAQ and docs: Aetna, Medicare, Maple Grove...
     public_names += [w for t in faq_text for w in re.findall(r"\b[A-Z][a-z]+\b", t)]
     public_text = [*faq_text, d.customer.name, d.escalation.handoff_number]
     return Redactor(

@@ -1,0 +1,19 @@
+# Retrieval accuracy set (D40): caller-style questions and the chunk that answers each,
+# as <doc_id>#<slug>. Worded unlike the headings on purpose. Checked by test_knowledge.py.
+- { question: "where do I park when I come in", expected: "faq#where-is-the-clinic-and-is-there-parking" }
+- { question: "what's your address", expected: "faq#where-is-the-clinic-and-is-there-parking" }
+- { question: "do you take Cigna", expected: "faq#what-insurance-do-you-accept" }
+- { question: "can I see the doctor over video", expected: "faq#do-you-offer-telehealth" }
+- { question: "I just moved here, can I sign up as a new patient", expected: "faq#are-you-accepting-new-patients" }
+- { question: "how do I get my blood work results", expected: "faq#how-do-i-get-my-test-results-or-a-prescription-refill" }
+- { question: "I need more of my blood pressure pills", expected: "faq#how-do-i-get-my-test-results-or-a-prescription-refill" }
+- { question: "what do I need to have with me for my first appointment", expected: "faq#what-should-i-bring-to-my-first-visit" }
+- { question: "my mother only speaks Spanish, can someone translate", expected: "faq#do-you-have-interpreters" }
+- { question: "how much notice do you need if I can't make it", expected: "policies#cancellation-notice" }
+- { question: "is there a charge if I miss my appointment", expected: "policies#late-cancellation-and-no-show-fee" }
+- { question: "what happens if I'm running twenty minutes behind", expected: "policies#late-arrivals" }
+- { question: "how much is a visit if I don't have insurance", expected: "policies#payments-and-billing" }
+- { question: "do you take credit cards", expected: "policies#payments-and-billing" }
+- { question: "how can I get a copy of my chart sent to my new doctor", expected: "policies#requesting-your-records" }
+- { question: "can you fill out a sports physical form for my son", expected: "policies#forms-and-letters" }
+- { question: "can my 16 year old come in by herself", expected: "policies#minors" }

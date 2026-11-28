@@ -200,7 +200,7 @@ def test_a_live_run_drives_the_real_llm_with_a_synthesized_caller() -> None:
     assert voice.lines == []  # FakeFlux heard every line
     assert len(claude.requests) >= 3
     first_tools = {t["name"] for t in claude.requests[0]["tools"]}
-    assert first_tools == {"start_verification", "escalate_to_human"}
+    assert first_tools == {"start_verification", "escalate_to_human", "search_knowledge"}
     # The graph moved on the model's tool calls and ended in a warm transfer with a briefing.
     assert record.nodes[:2] == ["greet", "verify"]
     assert record.warm_briefings and "asked to speak with someone" in record.warm_briefings[0]
