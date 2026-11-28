@@ -59,10 +59,53 @@ export interface CallDetail extends Omit<CallSummary, "turns"> {
   }[];
 }
 
-export class ApiError extends Error {}
+/** Post-call analysis of one call, from the local warehouse (D34, D36, D38). */
+export interface CheckResult {
+  check_id: string;
+  check: string | null; // the item's text from deployment.yaml
+  result: "pass" | "fail" | "n/a";
+  evidence: string;
+}
 
-async function get<T>(path: string): Promise<T> {
-  const res = await fetch(`/api/admin${path}`);
+export interface CallAnalysis {
+  summary: {
+    intent: string;
+    outcome: string;
+    resolved: boolean;
+    escalation_reason: string | null;
+    sentiment: "positive" | "neutral" | "negative" | "mixed";
+    summary: string;
+    crew_version: string;
+    llm_model: string;
+    cost_usd: number;
+    usage_source: "provider" | "estimate";
+  };
+  qa: { score: number | null; checks_applicable: number; checks_failed: number; checks: CheckResult[] };
+  followup: { channel: "sms" | "email"; subject: string | null; body: string; status: string } | null;
+}
+
+export interface QaItem {
+  check_id: string;
+  check: string | null;
+  applicable: number;
+  failed: number;
+  not_applicable: number;
+  fail_rate: number | null;
+}
+
+export interface QaCustomer {
+  customer_id: string;
+  name: string;
+  calls: number;
+  checks: QaItem[];
+}
+
+export class ApiError extends Error {}
+export class NotFound extends ApiError {}
+
+async function get<T>(path: string, base = "/api/admin"): Promise<T> {
+  const res = await fetch(`${base}${path}`);
+  if (res.status === 404 && base === "/api/warehouse") throw new NotFound("not analysed yet");
   if (!res.ok) {
     const body = (await res.json().catch(() => ({}))) as { message?: string };
     throw new ApiError(body.message ?? `HTTP ${res.status}`);
@@ -75,6 +118,8 @@ export const api = {
   calls: (customer?: string) =>
     get<CallSummary[]>(`/calls${customer ? `?customer=${encodeURIComponent(customer)}` : ""}`),
   call: (id: string) => get<CallDetail>(`/calls/${encodeURIComponent(id)}`),
+  analysis: (id: string) => get<CallAnalysis>(`/calls/${encodeURIComponent(id)}`, "/api/warehouse"),
+  qa: () => get<QaCustomer[]>("/qa", "/api/warehouse"),
 };
 
 /** A link to the call's trace in Grafana's Explore (Tempo datasource, D27). */
