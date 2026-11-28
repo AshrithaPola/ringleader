@@ -17,7 +17,9 @@ flowchart LR
         rt[voice-runtime<br/>FastAPI + Pipecat]
         rt <--> stt[STT]
         rt <--> llm[LLM]
-        rt <--> tts[TTS]
+        llm -->|reply, clause by clause| guard[output guardrail<br/>claims need tool results<br/>or approved knowledge]
+        guard -->|checked text| tts[TTS]
+        tts --> rt
         rt <-->|typed tool calls<br/>bearer token + call id| gw[tool-gateway<br/>NestJS]
         gw <--> pg[(Postgres)]
     end
@@ -48,6 +50,7 @@ flowchart LR
 | `packages/tool-schema` | 2 | JSON Schema for every tool's request/response; source for TS types and Python models |
 | `deployments/it-helpdesk-demo` | 2 | Second customer: ticketing tools, conversation graph in YAML (D26) |
 | `deployments/clinic-demo` `flow:` | 2 | The clinic's graph, moved from code into YAML (D31); no built-in graph remains |
+| `voice_runtime/guardrail.py` | gap | Output guardrail between LLM and TTS: commitments need this call's tool results or approved knowledge, or they become a safe line (D39) |
 | evals | 3 | Simulated callers; latency, task success, escalation precision/recall |
 | `apps/postcall` | 4 | Post-call worker: the Temporal workflow and its load, Presidio, write-results and warehouse steps (D28, D37); the warehouse sinks (D36); the dashboard's warehouse API (D38) |
 | `apps/postcall-crew` | 4 | CrewAI crew (summary, QA audit, follow-up draft) and its Temporal worker, in its own environment (D34) |
@@ -174,6 +177,30 @@ Nodes after `verify` can't be built until the gateway has verified the caller, a
 exposes only its own tools (plus `escalate_to_human`). "A listed appointment" and "an offered
 slot" are config (`offers` + `pick`), enforced in code; the confirm nodes' tools take those ids
 from code (`fill`), never from the LLM.
+
+## Output guardrail (D39)
+
+Every reply is checked before it is spoken. The evidence is per call: what the gateway
+returned in this call and what the deployment has approved.
+
+```mermaid
+flowchart LR
+    llm[LLM reply<br/>streamed] --> split[split at clause<br/>boundaries]
+    split --> chk{claim?}
+    chk -->|none| tts[TTS]
+    chk -->|"action: booked, cancelled,<br/>ticket, reset, all set"| tr{successful tool in this call<br/>that backs_claims it,<br/>details match?}
+    chk -->|"knowledge: policy, fee,<br/>price, hours"| kn{numbers, names, terms<br/>in approved knowledge?<br/>open days match hours?}
+    tr -->|yes| tts
+    kn -->|yes| tts
+    tr -->|no| safe[deployment's safe line;<br/>rest of the reply dropped]
+    kn -->|no| safe
+    safe --> tts
+    tools[(tool results<br/>this call)] -.-> tr
+    know[(FAQs, hours,<br/>retrieved chunks)] -.-> kn
+```
+
+Each check is a `guardrail.check` span timed against `latency_budget.guardrail_ms`. A rewrite
+is recorded on the agent turn (`transcript_turns.metadata`, categories only).
 
 ## Tool call path (Phase 2)
 

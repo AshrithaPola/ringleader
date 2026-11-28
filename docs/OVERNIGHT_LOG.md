@@ -376,3 +376,49 @@ commit. Built in dependency order (D35): crew, warehouse, workflow, dashboard, d
   `call_analyses` and the warehouse. README roadmap: Phase 4 done in code. LIVE_VERIFICATION:
   new step 7 (workflow, crew on real transcripts, Snowflake, three Cortex Analyst questions),
   collecting the post-call boxes added along the way; the demo video is now step 8.
+
+## Production gap pass (2026-11-28)
+
+Queue (from `~/ringleader-overnight/prompt.md`, copied so a stopped run can resume). Rules: no
+real providers or paid services, one branch and PR per item, merge only after CI passes on the
+final commit, keep this log and LIVE_VERIFICATION updated, decisions in DECISIONS.md, log a
+blocked item and move on, work without asking. Start Docker with `make up` if needed.
+
+1. Output guardrail before speech (commitments backed by a tool result or approved knowledge;
+   explicit latency allocation measured in traces; tests: fabricated policy, claimed booking
+   with no tool result).
+2. Knowledge retrieval: versioned knowledge docs per deployment, pgvector in the existing
+   Postgres, structure-aware chunking with metadata, small local embedding model, a Flows tool
+   scoped by customer_id with a latency budget in traces, chunk ids cited in transcript
+   metadata. Tests: retrieval accuracy on a labeled set per customer, cross-customer isolation.
+3. Caller context prefetch on call start through the gateway (read-only, never trusted for
+   verification), in parallel with the greeting, never blocking it.
+4. Fallback LLM: a second hosted provider behind the same interface, per deployment; switch on
+   timeout or 5xx, circuit breaker, per-provider metrics. Mocks only.
+5. Evals: entity accuracy scored separately; audio conditions for live runs; red-team set.
+   Fake-LLM plumbing in CI; live runs pending.
+6. Load test (N concurrent fake calls, p50/p95/p99 time-to-first-audio, gateway latency under
+   load); graceful shutdown on SIGTERM; capacity per instance documented.
+7. Compliance: AI disclosure and recording-consent lines per deployment, in the greeting,
+   logged in the call record, enforced by a test.
+8. Staged rollout: rollout_mode shadow | assisted | full per deployment, tests per mode, a
+   dashboard approval queue.
+
+Then: ARCHITECTURE (guardrail and knowledge layers in the diagrams), README, the morning summary
+at the top of this log, and "QUEUE COMPLETE" at the end.
+
+### Gap 1: output guardrail
+- Branch `output-guardrail`. `voice_runtime/guardrail.py`, a processor between the LLM and TTS.
+  Clause-by-clause release, each clause checked with its sentence so far. Action claims need a
+  successful tool whose contract entry lists the claim (`backs_claims`, new in
+  `tools.schema.json`), with matching details. Knowledge claims need the deployment's FAQs,
+  hours or (from item 2) retrieved chunks. A failure becomes the deployment's safe line
+  (`guardrail:` in both YAMLs). Allocation: `latency_budget.guardrail_ms` (25), every check a
+  `guardrail.check` span, a histogram stage and a counter; Grafana panels. Rewrites recorded in
+  `transcript_turns.metadata` (migration 9). Decision D39 (limits listed).
+- Measured 4 to 25 µs per clause. Evals 14/14 with the guardrail in the pipeline, no rewrites
+  of the scripted lines.
+- Tests: 47 new in `test_guardrail.py` (fabricated policy, fee, hours and insurance; a claimed
+  booking with no tool result, a failed booking, a wrong time or ticket number; hedges and
+  questions; streamed frames; whole calls through the graph; budget on every span; no text in
+  spans or events), plus turn metadata in `test_transcripts.py`.

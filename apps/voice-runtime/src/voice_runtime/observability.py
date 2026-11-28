@@ -48,6 +48,11 @@ TOOL_CALLS = Counter(
     "Gateway tool calls by outcome (ok, or the error code).",
     ["deployment", "tool", "outcome"],
 )
+GUARDRAIL = Counter(
+    "ringleader_guardrail_checks_total",
+    "Output guardrail checks (D39): verdict pass|rewrite, kind none|action|knowledge.",
+    ["deployment", "verdict", "kind"],
+)
 TRANSFERS = Counter(
     "ringleader_transfers_total",
     "Calls handed to a person: kind warm|cold, outcome started|connected|fallback|caller_gone|failed.",

@@ -5,6 +5,7 @@
      ├─ stt                               per caller turn, from Flux's StartOfTurn to EndOfTurn
      ├─ flow.node <name>                  each conversation-graph node, while it's current
      ├─ tool <name>                       each gateway call; traceparent continues it there
+ ├─ guardrail.check                   each clause checked before speech; its duration is the check (D39)
      └─ transfer.warm / transfer.cold     handing the call to a person
 
 Exported over OTLP/HTTP when OTEL_EXPORTER_OTLP_ENDPOINT is set (e.g. Tempo); otherwise the

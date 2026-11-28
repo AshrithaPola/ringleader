@@ -195,6 +195,16 @@ DEPLOYMENT=deployments/it-helpdesk-demo/deployment.yaml \
   TOOL_GATEWAY_TOKEN=$TOOL_GATEWAY_TOKEN_IT_HELPDESK_DEMO make talk   # the helpdesk
 ```
 
+## Production safeguards
+
+Checks on the live path that don't depend on the model behaving:
+
+- **Output guardrail** (D39). Every reply is checked between the LLM and TTS. A claim that
+  something was done ("you're booked", "I've opened a ticket") needs a successful tool result
+  in this call. A policy, hours or price needs the deployment's approved knowledge. Otherwise
+  the deployment's safe line is said instead. Its latency allocation is
+  `latency_budget.guardrail_ms`, and every check is timed in the trace.
+
 ## Quickstart
 
 Requires [uv](https://docs.astral.sh/uv/), Node.js 24+, Docker, and `make` (Windows: `winget install ezwinports.make`).

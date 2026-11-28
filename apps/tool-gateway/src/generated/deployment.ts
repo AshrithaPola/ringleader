@@ -44,6 +44,7 @@ export interface Deployment {
   pii_redaction: PiiRedaction;
   latency_budget: LatencyBudget;
   knowledge?: Knowledge;
+  guardrail?: Guardrail;
   flow: Flow;
   post_call: PostCall;
 }
@@ -269,6 +270,10 @@ export interface LatencyBudget {
    * After this, the agent apologises and escalates instead of leaving dead air.
    */
   provider_timeout_ms: number;
+  /**
+   * The output guardrail's allocation: the most its check of one clause may add before the clause goes to speech. Measured on every check (span `guardrail.check`, histogram stage `guardrail`).
+   */
+  guardrail_ms?: number;
 }
 /**
  * This interface was referenced by `Deployment`'s JSON-Schema
@@ -284,6 +289,22 @@ export interface Knowledge {
 export interface Faq {
   question: string;
   answer: string;
+}
+/**
+ * The output guardrail (always on): any commitment in a reply (done, booked, cancelled, a ticket, a policy, hours, a price) must be backed by a tool result or approved knowledge in this call, or it is replaced before speech. These are the replacement lines.
+ *
+ * This interface was referenced by `Deployment`'s JSON-Schema
+ * via the `definition` "Guardrail".
+ */
+export interface Guardrail {
+  /**
+   * Said instead of a claim that something was done with no tool result to back it.
+   */
+  action_line?: string;
+  /**
+   * Said instead of a policy, hours or price claim the deployment's approved knowledge doesn't back.
+   */
+  knowledge_line?: string;
 }
 /**
  * The conversation graph (D26, D31). Required: the runtime has no built-in graph. Escalation to a person is available from every node; tools a node lists must be enabled, and a node that lists a tool needing a verified caller must set requires_verified.

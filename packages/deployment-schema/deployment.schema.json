@@ -61,6 +61,9 @@
     "knowledge": {
       "$ref": "#/$defs/Knowledge"
     },
+    "guardrail": {
+      "$ref": "#/$defs/Guardrail"
+    },
     "flow": {
       "$ref": "#/$defs/Flow"
     },
@@ -594,6 +597,13 @@
           "minimum": 500,
           "maximum": 15000,
           "description": "After this, the agent apologises and escalates instead of leaving dead air."
+        },
+        "guardrail_ms": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 500,
+          "default": 25,
+          "description": "The output guardrail's allocation: the most its check of one clause may add before the clause goes to speech. Measured on every check (span `guardrail.check`, histogram stage `guardrail`)."
         }
       }
     },
@@ -624,6 +634,25 @@
           "items": {
             "$ref": "#/$defs/Faq"
           }
+        }
+      }
+    },
+    "Guardrail": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "The output guardrail (always on): any commitment in a reply (done, booked, cancelled, a ticket, a policy, hours, a price) must be backed by a tool result or approved knowledge in this call, or it is replaced before speech. These are the replacement lines.",
+      "properties": {
+        "action_line": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 300,
+          "description": "Said instead of a claim that something was done with no tool result to back it."
+        },
+        "knowledge_line": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 300,
+          "description": "Said instead of a policy, hours or price claim the deployment's approved knowledge doesn't back."
         }
       }
     },

@@ -122,6 +122,15 @@ knowledge:
     - question: How do I get my test results or a prescription refill?
       answer: Results and refill requests go through the patient portal, or the care team will call you back within one business day.
 
+# Said instead of an unbacked commitment (D39): a change claimed with no tool result in this call,
+# or a policy, hours or price that isn't in the knowledge above. The check is always on.
+guardrail:
+  action_line: >-
+    I'm sorry, I can't confirm that's been done yet. I can check again, or connect you with
+    the front desk.
+  knowledge_line: >-
+    I don't have that detail confirmed, so I won't guess. The front desk can tell you.
+
 # The conversation graph (D26, D31). Ids the gateway offered in this call are remembered
 # (`offers`); a choice can only pick one of them (`pick`); and the tools that change records take
 # their ids from those picks in code (`fill`), so the LLM never names an appointment or a slot.

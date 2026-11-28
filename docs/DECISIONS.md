@@ -1174,3 +1174,60 @@ server (both workers, the crew on the fake LLM); not yet run with a real model.
 - **Local warehouse only.** A customer set to `sink: snowflake` won't appear. Its call pages say
   "not analysed yet, or this customer loads a different warehouse". The pages degrade on their
   own: if the warehouse API is down, the rest of the call page still loads.
+
+## D39. Output guardrail: commitments need evidence from this call, checked before speech
+
+`voice_runtime/guardrail.py`; pipeline `llm → guardrail → tts`; `backs_claims` in the tool
+contract; `guardrail:` and `latency_budget.guardrail_ms` in `deployment.yaml`; migration 9.
+
+- **Where.** A frame processor between the LLM and TTS. The reply is released clause by clause
+  (at `, ; — . ! ?` followed by a space), the same places TTS would start speaking anyway
+  (D17), so the only added wait is the check itself. Each clause is checked together with the
+  rest of its sentence so far, so "a cancellation fee, of 75 dollars" is caught on the second
+  clause. Greetings and other `TTSSpeakFrame`s come from config and are not checked.
+- **Action claims** ("I've booked", "it's been cancelled", "I've opened a ticket", "your reset
+  has been requested", "you're all set") need a successful result in this call from a tool
+  whose contract entry lists the claim in `backs_claims`. The claim→tool mapping is in the
+  shared tool contract, not in any deployment or in the runtime, so a new tool declares what
+  its success lets the agent say. An error result never backs a claim. Numbers and ids in the
+  claim (the time, the ticket number) must appear in the call's tool results, so "booked for
+  3 PM" after a 10 AM booking is rewritten.
+- **Knowledge claims** are sentences about a policy, fee, price, hours, insurance, parking or
+  an address. Every number, id and proper noun must be in the approved knowledge (the
+  deployment's FAQs, its business hours and the time now, its name and handoff message, and,
+  from D40, chunks retrieved in this call). "Free" or "no fee" must appear in one approved
+  passage that also shares a topic word with the sentence ("free parking" doesn't back "free
+  cancellations"). Open/closed on a weekday is checked against `business_hours`. A sentence
+  about a policy with no number must reuse at least 75% of its content words from the
+  knowledge.
+- **Not claims:** questions, and anything after a hedge in the same sentence (will, can,
+  would, shall, if, once, before, not, n't, let me, ...). "Shall I book Tuesday at 10?", "Once
+  you confirm, it's booked" and "I haven't booked anything" all pass.
+- **What happens.** The failing clause and everything after it in that reply are replaced by
+  the deployment's `guardrail.action_line` or `knowledge_line` (defaults in the module).
+  Earlier clauses already went to TTS and stay. The LLM context gets the replacement, because
+  the assistant aggregator records what was spoken, so the model sees what the caller heard.
+- **Latency allocation.** `latency_budget.guardrail_ms` (default 25, both demos use the
+  default) is the most one check may add. Every check is a `guardrail.check` span (its duration
+  is the check, with `check_ms`, `budget_ms`, `within_budget`, verdict, kind and reason), a
+  `stage="guardrail"` sample on the turn latency histogram, and `ringleader_guardrail_checks_total`.
+  Grafana's stage panel and a rewrites panel show them. Measured: 4 to 25 µs per
+  clause; a test runs 30+ checks and requires each under budget. Over budget only logs a
+  warning, because holding speech longer would be worse.
+- **Recorded.** A rewrite is logged (kind, claim categories, reason, never text) and attached
+  to the agent turn as `transcript_turns.metadata.guardrail` (new `jsonb` column, ids and
+  categories only).
+- **Why rules, not a second model.** A model check would cost 200+ ms per reply on the live
+  path. Deterministic matching is fast, testable and explainable, and it errs toward the safe
+  line. A model-based post-call check belongs in the QA crew (D34), which already audits calls.
+- **Limits** (pinned by tests where possible):
+  - English phrasing only. A claim worded unlike the patterns ("we've got you down for
+    Tuesday") passes. The system prompt still tells the model never to claim unconfirmed work.
+  - A policy claim with no number, name or "free"-type word only gets the 75% overlap test,
+    which a fluent paraphrase of an invented policy can pass.
+  - "That 10 AM slot is booked" (meaning taken) after a slot-taken error reads as a booking
+    claim and is replaced. Ava's slot-taken note says "taken", so it should be rare.
+  - Something already released can't be taken back: "Great news, you're booked" speaks "Great
+    news," and then the safe line.
+  - Read-backs of what the caller said aren't claims, so they aren't checked. A knowledge
+    sentence quoting a caller's number ("you said 75 dollars?") is a question and passes.
