@@ -50,6 +50,11 @@ compliance:
     This call is recorded and transcribed so we can help you and keep a record of what we agree.
   uninterruptible_opening: true
 
+# Staged rollout (D46): shadow (writes go to a person), assisted (an operator approves each
+# write in the dashboard while the caller holds), or full (writes happen at once).
+rollout_mode: full
+rollout_approval_timeout_s: 45
+
 providers:
   stt:
     provider: deepgram

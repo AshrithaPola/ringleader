@@ -1,6 +1,7 @@
 /**
  * Dev server for the operator dashboard (D30). /api/warehouse/* is proxied to the post-call
- * warehouse API (D38) and the rest of /api/* to the gateway's read-only admin API. The proxy
+ * warehouse API (D38) and the rest of /api/* to the gateway's admin API (read-only but for
+ * staged-rollout decisions, D46). The proxy
  * adds the admin token on the server side, so the token is never in the browser or the bundle.
  *
  *   ADMIN_TOKEN=... GATEWAY_URL=http://localhost:8100 WAREHOUSE_API_URL=http://localhost:8200 npm run dev

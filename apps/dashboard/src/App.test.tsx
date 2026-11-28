@@ -1,4 +1,4 @@
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { traceUrl } from "./api";
 import { App, route } from "./App";
@@ -18,6 +18,7 @@ const DEPLOYMENTS = [
     escalation: { handoff_number: "+12025550143", keywords: ["chest pain"] },
     pii_entities: ["person_name"],
     flow: { kind: "yaml", start: "greet", nodes: ["greet", "verify", "request", "offer_slots"] },
+    rollout: { mode: "assisted", approval_timeout_s: 45 },
   },
   {
     customer_id: "it-helpdesk-demo",
@@ -32,6 +33,7 @@ const DEPLOYMENTS = [
     escalation: { handoff_number: "+13125550142", keywords: ["ransomware"] },
     pii_entities: ["employee_id"],
     flow: { kind: "yaml", start: "greet", nodes: ["greet", "verify", "triage"] },
+    rollout: { mode: "shadow", approval_timeout_s: 45 },
   },
 ];
 const CALL_ID = "0b0e7a5e-7f4e-4b3e-9a51-3c6b8a2f7d10";
@@ -217,5 +219,86 @@ describe("post-call analysis (D38)", () => {
 
   it("routes #/qa", () => {
     expect(route("#/qa")).toEqual({ page: "qa" });
+  });
+});
+
+const PENDING = {
+  id: "0190f0a0-0000-7000-8000-000000000001", customer_id: "clinic-demo", call_id: CALL_ID,
+  tool: "book_appointment", mode: "assisted", status: "pending",
+  summary: { request: { slot_id: "s1", reason: "[TEXT]" }, preview: { starts_at: "2030-03-05T10:00:00-05:00", provider_name: "Dr. Adaeze Okafor", visit_type: "in_person" } },
+  decided_by: null, decided_at: null, reason: null, outcome: null, created_at: "2030-03-04T15:00:00Z",
+};
+const ROUTED = {
+  ...PENDING, id: "0190f0a0-0000-7000-8000-000000000002", customer_id: "it-helpdesk-demo",
+  tool: "create_ticket", mode: "shadow", status: "routed", summary: { preview: { category: "vpn", priority: "high" } },
+};
+
+/** GETs as serve() does; POSTs recorded and answered with the decided row. */
+function serveApprovals(rows: unknown[]) {
+  const posts: { url: string; body: unknown }[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string, init?: RequestInit) => {
+      if (init?.method === "POST") {
+        posts.push({ url, body: JSON.parse(String(init.body)) });
+        return new Response(JSON.stringify({ ...PENDING, status: "approved" }), { status: 200 });
+      }
+      const path = url.replace(/^\/api\/admin/, "").split("?")[0]!;
+      const body = path === "/deployments" ? DEPLOYMENTS : path === "/approvals" ? rows : undefined;
+      return new Response(JSON.stringify(body ?? { message: "nope" }), { status: body ? 200 : 404 });
+    }),
+  );
+  return posts;
+}
+
+describe("approval queue (D46)", () => {
+  it("routes #/approvals", () => {
+    expect(route("#/approvals")).toEqual({ page: "approvals" });
+  });
+
+  it("lists held and routed writes with PHI-free details and each customer's mode", async () => {
+    serveApprovals([PENDING, ROUTED]);
+    window.location.hash = "#/approvals";
+    render(<App />);
+    const table = within(await screen.findByRole("table", { name: "Approval queue" }));
+    const held = table.getByText("Book appointment").closest("tr")!;
+    expect(held.textContent).toContain("Dr. Adaeze Okafor");
+    expect(held.textContent).toContain("caller holding");
+    expect(held.textContent).not.toContain("[TEXT]");
+    const routed = table.getByText("Create ticket").closest("tr")!;
+    expect(routed.textContent).toContain("vpn · high");
+    expect(within(routed).getByRole("button", { name: "Mark done" })).toBeTruthy();
+    expect(within(routed).queryByRole("button", { name: "Approve" })).toBeNull();
+    expect(screen.getByText(/Maple Grove Family Clinic: assisted/)).toBeTruthy();
+  });
+
+  it("approves, and rejects with a reason, through the admin API", async () => {
+    const posts = serveApprovals([PENDING]);
+    window.location.hash = "#/approvals";
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "Approve" }));
+    await vi.waitFor(() => expect(posts).toHaveLength(1));
+    expect(posts[0]).toEqual({ url: `/api/admin/approvals/${PENDING.id}/approve`, body: {} });
+
+    fireEvent.change(screen.getByLabelText("Reason"), { target: { value: "slot held for a surgery" } });
+    fireEvent.click(screen.getByRole("button", { name: "Reject" }));
+    await vi.waitFor(() => expect(posts).toHaveLength(2));
+    expect(posts[1]).toEqual({
+      url: `/api/admin/approvals/${PENDING.id}/reject`,
+      body: { reason: "slot held for a surgery" },
+    });
+  });
+
+  it("says when nothing is waiting", async () => {
+    serveApprovals([]);
+    window.location.hash = "#/approvals";
+    render(<App />);
+    expect(await screen.findByText("Nothing waiting.")).toBeTruthy();
+  });
+
+  it("shows the rollout mode in the configuration", async () => {
+    window.location.hash = "#/config/clinic-demo";
+    render(<App />);
+    expect(await screen.findByText("assisted: writes wait up to 45s for approval")).toBeTruthy();
   });
 });

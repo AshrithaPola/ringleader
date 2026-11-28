@@ -16,7 +16,7 @@ from voice_runtime.config import Deployment
 from voice_runtime.drain import CallTracker
 from voice_runtime.failures import Transfer, fallback_message, render_fallback_audio
 from voice_runtime.flows import BaseFlow, WarmTransfer, flow_for
-from voice_runtime.gateway import GatewayClient, GatewaySettings
+from voice_runtime.gateway import GatewayClient, GatewaySettings, hold_seconds
 from voice_runtime.knowledge import Embedder
 from voice_runtime.observability import ACTIVE_CALLS, CALLS, ERRORS
 from voice_runtime.pipeline import ServicesFactory, build_services, build_worker
@@ -75,7 +75,11 @@ async def run_call(
     caller_number: the calling number (phone only), for the context prefetch (D41)."""
     transcript = Transcript(call_id, deployment.customer.id, channel=channel)
     client = gateway_client or (
-        GatewayClient(gateway, call_id, deployment_id=deployment.customer.id) if gateway else None
+        GatewayClient(
+            gateway, call_id, deployment_id=deployment.customer.id, hold_s=hold_seconds(deployment)
+        )
+        if gateway
+        else None
     )
 
     async def transfer_and_record(line: str) -> None:

@@ -28,6 +28,7 @@ from loguru import logger
 from opentelemetry import context as otel_context
 from opentelemetry.trace import Span
 from pipecat.flows import FlowArgs, FlowManager, FlowsFunctionSchema, NodeConfig
+from pipecat.frames.frames import TTSSpeakFrame
 
 from voice_runtime.compliance import opening
 from voice_runtime.config import Deployment
@@ -67,6 +68,10 @@ SPOKEN_PLACEHOLDERS = {
     "[ADDRESS]": "an address",
     "[EMPLOYEE_ID]": "their employee ID",
 }
+
+
+# Said before a write that waits for an operator's approval (assisted rollout, D46).
+HOLD_LINE = "One moment while I check that with the team."
 
 
 class FlowGateError(RuntimeError):
@@ -552,6 +557,9 @@ class ConfigFlow(BaseFlow):
             for field in names:  # a cue the briefing's redactor learns the name from
                 if body.get(field):
                     self._heard.append(f"My name is {body[field]}.")
+            if entry["changes_records"] and self.d.rollout_mode == "assisted":
+                # The write waits for an operator (D46): tell the caller why it's quiet.
+                await fm.worker.queue_frame(TTSSpeakFrame(HOLD_LINE, append_to_context=False))
             result = await call_tool(self.client, tool, body)
             self.evidence.record_tool(tool, result)
             self._remember(tool, result, fm)

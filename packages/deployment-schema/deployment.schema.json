@@ -35,6 +35,22 @@
     "compliance": {
       "$ref": "#/$defs/Compliance"
     },
+    "rollout_mode": {
+      "enum": [
+        "shadow",
+        "assisted",
+        "full"
+      ],
+      "default": "full",
+      "description": "Staged rollout (D46). shadow: Ava talks, but every write (a tool that changes records) is routed to a person instead of happening. assisted: each write waits for an operator to approve it in the dashboard, then happens. full: writes happen as soon as Ava decides them. Enforced by the tool gateway."
+    },
+    "rollout_approval_timeout_s": {
+      "type": "integer",
+      "minimum": 2,
+      "maximum": 120,
+      "default": 45,
+      "description": "assisted: how long a write waits for approval while the caller holds. Past it, the write is not done and the caller is told someone will follow up."
+    },
     "providers": {
       "$ref": "#/$defs/Providers"
     },

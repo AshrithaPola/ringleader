@@ -111,6 +111,12 @@ def system_prompt(d: Deployment, now: datetime) -> str:
             "created, requested) after the tool confirms it. If a tool returns an error, explain it simply and offer "
             "what you can (other times, or a transfer). Never read out ids."
         )
+        if d.rollout_mode in ("shadow", "assisted"):
+            prompt += (
+                "\n- Some changes go to the team before they happen. If a tool says a change "
+                "was passed to the team, wasn't approved, or timed out, tell the caller plainly "
+                "that it isn't done yet and that a team member will follow up."
+            )
     if "search_knowledge" in d.tools.enabled:
         prompt += (
             "\n\nAnswering questions about us:\n- For any question about policies, fees, "

@@ -216,7 +216,7 @@ class EscalateToHumanResponse(BaseModel):
 
 class ToolError(BaseModel):
     """
-    Body of every non-2xx response.
+    Body of every response but a 200 (202: a write routed to a person in shadow mode, D46).
     """
 
     model_config = ConfigDict(
@@ -235,6 +235,9 @@ class ToolError(BaseModel):
         "outside_business_hours",
         "slot_in_past",
         "idempotency_key_reused",
+        "routed_to_human",
+        "write_rejected",
+        "approval_timeout",
         "internal",
     ]
     message: str

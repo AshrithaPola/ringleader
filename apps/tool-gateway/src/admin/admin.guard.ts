@@ -9,9 +9,10 @@ import { CONFIG } from "../tokens.js";
 const digest = (s: string) => createHash("sha256").update(s).digest();
 
 /**
- * The dashboard's read-only API (D30): `Authorization: Bearer <ADMIN_TOKEN>`. A separate token
- * from every deployment's, so a voice runtime can never read the dashboard's views and the
- * dashboard can never call tools. Without ADMIN_TOKEN the admin routes are off (404).
+ * The dashboard's API (D30): `Authorization: Bearer <ADMIN_TOKEN>`. Read-only but for
+ * staged-rollout decisions (D46). A separate token from every deployment's, so a voice runtime
+ * can never read the dashboard's views and the dashboard can never call tools. Without
+ * ADMIN_TOKEN the admin routes are off (404).
  */
 @Injectable()
 export class AdminTokenGuard implements CanActivate {
