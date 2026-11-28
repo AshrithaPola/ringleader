@@ -36,7 +36,7 @@ def by_name(spans: InMemorySpanExporter) -> dict[str, list[ReadableSpan]]:
     return out
 
 
-def scripted_call(gw: FakeGateway, monkeypatch: pytest.MonkeyPatch) -> str:
+def scripted_call(gw: FakeGateway, monkeypatch: pytest.MonkeyPatch, events: Any = None) -> str:
     """A whole booking call through session.run_call (the real entry point), fake services."""
     monkeypatch.delenv("DATABASE_URL", raising=False)
     llm = ScriptedLLM(HAPPY_BOOKING)
@@ -54,6 +54,7 @@ def scripted_call(gw: FakeGateway, monkeypatch: pytest.MonkeyPatch) -> str:
             run_call(
                 transport, CLINIC, {}, call_id=call_id, channel="webrtc",
                 services=lambda _d, _e: (FakeSTT(), llm, FakeTTS()), gateway_client=client,
+                events=events,
             )
         )  # fmt: skip
         await asyncio.sleep(0.1)
