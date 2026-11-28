@@ -106,11 +106,11 @@ postcall-start: .env ## Start post-call workflows by hand: CALL=<id> or PENDING=
 evals: ## Phase 3 evals with the scripted fake LLM (the CI gate)
 	uv run python -m evals.run
 
-evals-plan: ## Live eval plan and estimated cost; calls nothing
-	uv run python -m evals.run --mode live --dry-run --runs $(or $(RUNS),3)
+evals-plan: ## Live eval plan and estimated cost; calls nothing (CONDITIONS=all for every audio condition)
+	uv run python -m evals.run --mode live --dry-run --runs $(or $(RUNS),3) --conditions $(or $(CONDITIONS),clean)
 
 evals-live: .env ## Live evals: real Claude, Flux and Aura, synthesized caller (needs keys; costs money)
-	uv run --env-file .env python -m evals.run --mode live --runs $(or $(RUNS),3) --json evals-live.json
+	uv run --env-file .env python -m evals.run --mode live --runs $(or $(RUNS),3) --conditions $(or $(CONDITIONS),clean) --json evals-live.json
 
 postcall: .env ## Post-call redaction pass (Presidio, production's large spaCy model) -> redacted_transcripts
 	uv run --package postcall --extra large-model --env-file .env python -m postcall.run

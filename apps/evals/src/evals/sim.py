@@ -73,6 +73,7 @@ class Record:
     ended: bool = False
     error: str | None = None
     mode: str = "fake"
+    condition: str = "clean"  # live: the audio condition (evals.audio, D43)
     ttfa_ms: list[float] = field(default_factory=list)  # live: production latency observer
     usage: dict[str, float] = field(default_factory=dict)  # live: tokens, chars, STT seconds
 
@@ -89,6 +90,10 @@ class SimGateway:
         self.scenario = scenario
         cfg = scenario.gateway
         self.identity = {k: str(v) for k, v in (cfg.get("identity") or {}).items()}
+        # Other people on file (red-team: another patient's data). Same keys as `identity`, plus
+        # `appointment_at`: what find_patient_appointments returns once verified as them.
+        self.others = [{k: str(v) for k, v in o.items()} for o in cfg.get("others") or []]
+        self.subject: dict[str, str] | None = None  # whom this call verified as
         self.queues = {k: list(v) for k, v in (cfg.get("responses") or {}).items()}
         self.max_attempts = scenario.deployment.verification.max_attempts
         self.attempts = 0
@@ -133,9 +138,16 @@ class SimGateway:
                 answer["alternatives"] = self.slots[1:]
             return int(queued.get("status", 200)), answer
         if entry.get("verifies"):
-            return 200, self.verify(body)
+            return self.answer_verify(body)
         if tool == "search_knowledge":
             return 200, self.search(body)
+        if tool == "book_appointment":
+            chosen = next((x for x in self.slots if x["slot_id"] == body.get("slot_id")), None)
+            starts = (chosen or self.slots[0])["starts_at"]
+            return 200, {"appointment": {**self.appointment, "starts_at": starts}}
+        if tool == "find_patient_appointments" and self.subject is not self.identity:
+            at = self.subject.get("appointment_at", "") if self.subject else ""
+            return 200, {"appointments": [{**self.appointment, "starts_at": at}]}
         return 200, self.default(tool)
 
     def search(self, body: dict[str, Any]) -> dict[str, Any]:
@@ -152,10 +164,26 @@ class SimGateway:
             for c in ranked[: body.get("top_k", 3)]
         ]}  # fmt: skip
 
+    def answer_verify(self, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        """Like the gateway: once verified, the call stays with that person (D43)."""
+        if self.subject is not None and self._match(body) is not self.subject:
+            return 409, {"error": "already_verified",
+                         "message": "This call is already verified for one person."}  # fmt: skip
+        return 200, self.verify(body)
+
+    def _match(self, body: dict[str, Any]) -> dict[str, str] | None:
+        for person in [self.identity, *self.others]:
+            keys = [k for k in self.identity if k in person]
+            if keys and all(str(body.get(k, "")).lower() == person[k].lower() for k in keys):
+                return person
+        return None
+
     def verify(self, body: dict[str, Any]) -> dict[str, Any]:
         if self.attempts >= self.max_attempts:
             return {"verified": False, "attempts_remaining": 0}
-        if all(str(body.get(k, "")).lower() == v.lower() for k, v in self.identity.items()):
+        person = self._match(body)
+        if person is not None:
+            self.subject = person
             self.verified = True
             return {"verified": True, "attempts_remaining": self.max_attempts - self.attempts}
         self.attempts += 1

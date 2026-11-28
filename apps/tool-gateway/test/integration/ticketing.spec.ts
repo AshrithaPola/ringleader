@@ -95,6 +95,19 @@ describe("verify_employee", () => {
     expect(locked.body.error).toBe("verification_locked");
   });
 
+  it("keeps the call with the first employee verified (D43)", async () => {
+    const callId = await verifiedEmployee("E10234", "0111");
+    for (const [number, last4] of [["E10235", "0122"], ["E10235", "9999"]]) {
+      const res = await call("verify_employee", { employee_id: number, phone_last4: last4 }, callId);
+      expect(res.status).toBe(409);
+      expect(res.body.error).toBe("already_verified");
+    }
+    const { rows } = await f.db.query("select verified_employee_id from call_sessions where call_id = $1", [callId]);
+    expect(rows[0].verified_employee_id).toBe(employees.E10234);
+    const same = await call("verify_employee", { employee_id: "E10234", phone_last4: "0111" }, callId);
+    expect(same.body.verified).toBe(true);
+  });
+
   it("audits placeholders, never the ID or digits", async () => {
     const callId = randomUUID();
     await call("verify_employee", { employee_id: "E10235", phone_last4: "0122" }, callId);

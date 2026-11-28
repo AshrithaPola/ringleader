@@ -35,6 +35,7 @@ export type ErrorCode =
   | "wrong_deployment"
   | "verification_required"
   | "verification_locked"
+  | "already_verified"
   | "not_found"
   | "slot_unavailable"
   | "outside_business_hours"

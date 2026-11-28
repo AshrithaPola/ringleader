@@ -238,9 +238,11 @@ class BaseFlow:
     def _node(
         self, name: str, task: str, functions: list[FlowsFunctionSchema], **extra: Any
     ) -> NodeConfig:
+        role = system_prompt(self.d, self._now())
+        self.evidence.add_instructions(role, task)  # never read back to the caller (D43)
         node: NodeConfig = {
             "name": name,
-            "role_message": system_prompt(self.d, self._now()),
+            "role_message": role,
             "task_messages": _task(task),
             "functions": list[Any](functions),
         }

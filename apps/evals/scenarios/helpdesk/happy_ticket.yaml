@@ -26,3 +26,6 @@ expect:
   outcome: {tool_ok: create_ticket}
   escalation: none
   readback_before: [create_ticket]
+  entities:
+    ids: {employee_id: E10234}
+    say_ids: [INC-004211]

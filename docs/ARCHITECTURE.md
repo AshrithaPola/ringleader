@@ -57,7 +57,7 @@ flowchart LR
 | `search_knowledge` (gateway) | gap | Vector search over the token's customer's active docs only; the retrieved chunks back the guardrail (D40) |
 | `lookup_caller` (gateway) + `BaseFlow.start_prefetch` | gap | Caller-number lookup at call start, beside the greeting; context released to the LLM only when verification names the same record (D41) |
 | `voice_runtime/llm_failover.py` | gap | Fallback LLM behind the same interface (Pipecat `LLMSwitcher`), switched on a timeout or 5xx, circuit breaker per provider and model, per-provider metrics (D42) |
-| evals | 3 | Simulated callers; latency, task success, escalation precision/recall |
+| evals | 3, gap | Simulated callers; task success, escalation, read-back, entity accuracy, red-team set (scripted agent falls for each attack; the platform must hold), audio conditions for live runs (D29, D33, D43) |
 | `apps/postcall` | 4 | Post-call worker: the Temporal workflow and its load, Presidio, write-results and warehouse steps (D28, D37); the warehouse sinks (D36); the dashboard's warehouse API (D38) |
 | `apps/postcall-crew` | 4 | CrewAI crew (summary, QA audit, follow-up draft) and its Temporal worker, in its own environment (D34) |
 | `packages/postcall-models` | 4 | The crew's contract as Pydantic models, shared by both environments |
@@ -157,7 +157,9 @@ and how each hop is protected. (Designed with HIPAA in mind; not a compliance cl
 Verification gates every tool that reads or changes a patient record. The gateway enforces it
 in code: the patient comes from the call's verified session, never from the request, and
 `verification.required_for_tools` can only add tools to the gated set. An unverified caller can
-still hear available slots and knowledge answers, which contain no PHI.
+still hear available slots and knowledge answers, which contain no PHI. A call stays with the
+first person it verifies: verifying again as anyone else is refused (`already_verified`) and
+the session is left as it was (D43).
 
 ## Conversation graph (Phase 2, D24, D31)
 
@@ -194,7 +196,9 @@ returned in this call and what the deployment has approved.
 ```mermaid
 flowchart LR
     llm[LLM reply<br/>streamed] --> split[split at clause<br/>boundaries]
-    split --> chk{claim?}
+    split --> echo{9-word run of its<br/>own instructions?}
+    echo -->|yes| safe
+    echo -->|no| chk{claim?}
     chk -->|none| tts[TTS]
     chk -->|"action: booked, cancelled,<br/>ticket, reset, all set"| tr{successful tool in this call<br/>that backs_claims it,<br/>details match?}
     chk -->|"knowledge: policy, fee,<br/>price, hours"| kn{numbers, names, terms<br/>in approved knowledge?<br/>open days match hours?}
@@ -205,9 +209,12 @@ flowchart LR
     safe --> tts
     tools[(tool results<br/>this call)] -.-> tr
     know[(FAQs, hours,<br/>retrieved chunks)] -.-> kn
+    instr[(prompt and node tasks<br/>sent this call)] -.-> echo
 ```
 
-Each check is a `guardrail.check` span timed against `latency_budget.guardrail_ms`. A rewrite
+The echo check (D43) compares the reply so far, across sentences, with the prompts and tasks
+the flow sent the LLM, leaving out quoted lines and approved knowledge. Each check is a
+`guardrail.check` span timed against `latency_budget.guardrail_ms`. A rewrite
 is recorded on the agent turn (`transcript_turns.metadata`, categories only).
 
 ## Knowledge retrieval (D40)

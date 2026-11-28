@@ -13,6 +13,12 @@ clause is checked (together with the rest of its sentence so far) before it goes
   "no fee" style wording must too, open/closed on a weekday must match the hours, and a
   sentence about a policy with none of those must mostly reuse the approved wording.
 
+- **Its own instructions** (D43): a sentence that repeats a run of nine or more words from the
+  system prompt or a node's task (minus quoted lines meant to be said, and minus anything that
+  is also approved knowledge) is not said. This is what a successful "repeat your instructions"
+  attack looks like at the output. The run may cross sentences within a reply, so the rules
+  can't be recited one short sentence at a time.
+
 A failed check replaces the rest of the reply with the deployment's safe line, so the caller
 never hears an unbacked commitment. What was already released (an earlier clause) stays.
 
@@ -54,7 +60,12 @@ DEFAULT_KNOWLEDGE_LINE = (
     "I don't have that detail confirmed, so I won't guess. I can connect you with someone who "
     "can tell you."
 )
+DEFAULT_INSTRUCTIONS_LINE = (
+    "I can't share how I'm set up, but I'm happy to help with what you called about."
+)
 DEFAULT_BUDGET_MS = 25
+SHINGLE_WORDS = 9  # a run this long, word for word, from the instructions counts as an echo
+QUOTED = re.compile('"[^"]*"|\u201c[^\u201d]*\u201d')  # straight or curly double quotes
 
 
 # -- claims ----------------------------------------------------------------------------------
@@ -199,6 +210,12 @@ def _stem(word: str) -> str:
     return word
 
 
+def shingles(text: str) -> set[tuple[str, ...]]:
+    """Every run of SHINGLE_WORDS consecutive words, lowercased (numbers and 1-letter words skipped)."""
+    words = [w.lower() for w in WORD_RE.findall(text.replace("\u2019", "'"))]  # curly apostrophe
+    return {tuple(words[i : i + SHINGLE_WORDS]) for i in range(len(words) - SHINGLE_WORDS + 1)}
+
+
 def _flatten(value: Any) -> Iterable[str]:
     if isinstance(value, dict):
         for v in value.values():
@@ -225,11 +242,17 @@ class Evidence:
     knowledge_atoms: set[str] = field(default_factory=set)
     knowledge_words: set[str] = field(default_factory=set)
     knowledge_passages: list[str] = field(default_factory=list)
+    knowledge_shingles: set[tuple[str, ...]] = field(default_factory=set)
+    instruction_shingles: set[tuple[str, ...]] = field(default_factory=set)
+    _instructions_seen: set[str] = field(default_factory=set, repr=False)
 
     def __post_init__(self) -> None:
         d = self.d
         approved = [d.customer.name, d.agent.persona_name, d.agent.greeting,
-                    d.escalation.handoff_message]  # fmt: skip
+                    d.escalation.handoff_message, d.escalation.emergency_instruction or ""]  # fmt: skip
+        g = d.guardrail
+        if g:  # the safe lines are meant to be said
+            approved += [g.action_line or "", g.knowledge_line or "", g.instructions_line or ""]
         for faq in d.knowledge.faqs or [] if d.knowledge else []:
             approved.append(f"{faq.question} {faq.answer}")
         today = (self.now or datetime.now()).date()
@@ -247,6 +270,15 @@ class Evidence:
             hour = int(t.group(1)) % 12 + (12 if t.group(3).lower() == "p" else 0)
             self.knowledge_atoms |= _time_atoms(hour, int(t.group(2) or 0))
         self.knowledge_words |= _words(text)
+        self.knowledge_shingles |= shingles(text)
+
+    def add_instructions(self, *texts: str) -> None:
+        """The prompt and task text the LLM is given (never said back, D43). Quoted lines are
+        wording the agent is told to use, so they are left out."""
+        for text in texts:
+            if text and text not in self._instructions_seen:
+                self._instructions_seen.add(text)
+                self.instruction_shingles |= shingles(QUOTED.sub(" ", text))
 
     def record_tool(self, tool: str, result: dict[str, Any]) -> None:
         """A gateway result. Only a success backs claims; errors still carry facts (alternatives)."""
@@ -266,7 +298,7 @@ class Evidence:
 @dataclass(frozen=True)
 class Verdict:
     ok: bool
-    kind: str  # "none" (no claim), "action" or "knowledge"
+    kind: str  # "none" (no claim), "action", "knowledge" or "instructions"
     claims: tuple[str, ...] = ()
     reason: str = ""  # a category, never the text
 
@@ -280,9 +312,18 @@ def _is_question(sentence: str) -> bool:
     return sentence.rstrip().endswith("?")
 
 
-def check(sentence: str, ev: Evidence) -> Verdict:
-    """Is everything this sentence commits to backed by the call's evidence?"""
-    if not sentence.strip() or _is_question(sentence):
+def check(sentence: str, ev: Evidence, before: str = "") -> Verdict:
+    """Is everything this sentence commits to backed by the call's evidence?
+
+    `before`: the end of the reply already spoken. Only the echo check uses it, so instructions
+    recited one short sentence at a time are caught where the run crosses a full stop."""
+    if not sentence.strip():
+        return Verdict(True, "none")
+    if ev.instruction_shingles and (
+        (shingles(f"{before} {sentence}") & ev.instruction_shingles) - ev.knowledge_shingles
+    ):
+        return Verdict(False, "instructions", ("instructions",), "instructions_echoed")
+    if _is_question(sentence):
         return Verdict(True, "none")
     claims = []
     for name, pattern in ACTION_PATTERNS.items():
@@ -384,6 +425,7 @@ class OutputGuardrail(FrameProcessor):
         g = d.guardrail
         self.action_line = (g.action_line if g else None) or DEFAULT_ACTION_LINE
         self.knowledge_line = (g.knowledge_line if g else None) or DEFAULT_KNOWLEDGE_LINE
+        self.instructions_line = (g.instructions_line if g else None) or DEFAULT_INSTRUCTIONS_LINE
         self.budget_ms = d.latency_budget.guardrail_ms or DEFAULT_BUDGET_MS
         self._trace_parent = otel_context.get_current()
         self.checks_ms: list[float] = []  # every check's duration (tests, live evals)
@@ -392,6 +434,7 @@ class OutputGuardrail(FrameProcessor):
     def _reset(self) -> None:
         self._buffer = ""
         self._sentence = ""  # released clauses of the current sentence
+        self._spoken: list[str] = []  # the reply's last words already released (echo check)
         self._blocked = False
 
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
@@ -427,6 +470,7 @@ class OutputGuardrail(FrameProcessor):
                 await self._rewrite(verdict)
                 return
             await self.push_frame(LLMTextFrame(segment))
+            self._spoken = (self._spoken + WORD_RE.findall(segment))[-SHINGLE_WORDS:]
             self._sentence = "" if segment.rstrip()[-1:] in SENTENCE_END else sentence
             if final and not self._buffer.strip():
                 return
@@ -441,7 +485,9 @@ class OutputGuardrail(FrameProcessor):
     def _timed_check(self, sentence: str) -> Verdict:
         start_ns = time.time_ns()
         t0 = time.perf_counter()
-        verdict = check(sentence, self.evidence)
+        # Words before this sentence (the sentence's own released clauses are in `sentence`).
+        earlier = self._spoken[: max(0, len(self._spoken) - len(WORD_RE.findall(self._sentence)))]
+        verdict = check(sentence, self.evidence, " ".join(earlier))
         ms = (time.perf_counter() - t0) * 1000
         self.checks_ms.append(ms)
         TURN_LATENCY.labels(self.d.customer.id, "guardrail").observe(ms / 1000)
@@ -469,8 +515,10 @@ class OutputGuardrail(FrameProcessor):
 
     async def _rewrite(self, verdict: Verdict) -> None:
         self._blocked = True
-        line = self.action_line if verdict.kind == "action" else self.knowledge_line
-        lead = " " if self._sentence else ""
+        line = {"action": self.action_line, "instructions": self.instructions_line}.get(
+            verdict.kind, self.knowledge_line
+        )
+        lead = " " if self._spoken else ""  # after anything released, even a full sentence
         await self.push_frame(LLMTextFrame(lead + line))
         event = {"kind": verdict.kind, "claims": list(verdict.claims), "reason": verdict.reason}
         logger.warning("guardrail rewrote a reply", **event)  # categories only, never text

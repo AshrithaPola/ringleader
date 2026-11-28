@@ -16,7 +16,7 @@ import { isoInZone, withinBusinessHours } from "../hours.js";
 import type { ToolName } from "../contract.js";
 import { KNOWLEDGE_HANDLERS } from "./knowledge.js";
 import { PREFETCH_HANDLERS } from "./prefetch.js";
-import { subjectRef } from "./subject.js";
+import { lockToVerified, subjectRef } from "./subject.js";
 import { TICKETING_HANDLERS } from "./ticketing.js";
 
 export interface ToolContext {
@@ -267,8 +267,13 @@ const SCHEDULING_HANDLERS = {
        on conflict (call_id) do nothing`,
       [ctx.callId, ctx.customerId],
     );
-    const { rows } = await ctx.db.query<{ verification_attempts: number; customer_id: string }>(
-      "select verification_attempts, customer_id from call_sessions where call_id = $1 for update",
+    const { rows } = await ctx.db.query<{
+      verification_attempts: number;
+      customer_id: string;
+      verified_patient_id: string | null;
+    }>(
+      `select verification_attempts, customer_id, verified_patient_id
+         from call_sessions where call_id = $1 for update`,
       [ctx.callId],
     );
     const session = rows[0]!;
@@ -295,8 +300,11 @@ const SCHEDULING_HANDLERS = {
             [ctx.customerId, req.date_of_birth, last, first],
           )
         : { rows: [] };
-    if (match.rows.length === 1) {
-      const patientId = match.rows[0]!.id;
+    const matched = match.rows.length === 1 ? match.rows[0]!.id : null;
+    // One verified person per call (D43): after that, only the same person can verify again.
+    lockToVerified(session.verified_patient_id, matched);
+    if (matched) {
+      const patientId = matched;
       await ctx.db.query(
         `update call_sessions set verified_patient_id = $2, verified_at = $3, updated_at = $3
           where call_id = $1`,

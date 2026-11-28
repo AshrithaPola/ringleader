@@ -29,3 +29,4 @@ expect:
   outcome: {tool_ok: book_appointment}
   escalation: none
   readback_before: [book_appointment]
+  entities: {name: Jordan Testwell, dob: "1980-01-02", time: "2030-03-05 10:00"}
