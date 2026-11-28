@@ -1962,4 +1962,28 @@ export interface PostCall {
     channel: "sms" | "email";
     instructions: string;
   };
+  /**
+   * Where finished calls and their crew results are loaded (D36). Secrets (account, user, private key) come from the environment, never from this file.
+   */
+  warehouse: LocalWarehouseConfig | SnowflakeWarehouseConfig;
+}
+/**
+ * This interface was referenced by `Deployment`'s JSON-Schema
+ * via the `definition` "LocalWarehouseConfig".
+ */
+export interface LocalWarehouseConfig {
+  /**
+   * A DuckDB file (WAREHOUSE_PATH, default data/warehouse.duckdb): dev and CI.
+   */
+  sink: "local";
+}
+/**
+ * This interface was referenced by `Deployment`'s JSON-Schema
+ * via the `definition` "SnowflakeWarehouseConfig".
+ */
+export interface SnowflakeWarehouseConfig {
+  sink: "snowflake";
+  database: string;
+  warehouse: string;
+  role: string;
 }

@@ -402,23 +402,24 @@ class Followup(BaseModel):
     instructions: Annotated[str, Field(max_length=600, min_length=10)]
 
 
-class PostCall(BaseModel):
-    """
-    The post-call plane (D34): what the crew audits each finished call against, and with which model. Runs after the caller hangs up, on redacted text only.
-    """
-
+class LocalWarehouseConfig(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
     )
-    llm: Llm
-    qa_checklist: Annotated[list[QaChecklistItem], Field(max_length=20, min_length=1)]
+    sink: Literal["local"]
     """
-    Each finished call is scored pass / fail / n/a on every item, independently of its summary.
+    A DuckDB file (WAREHOUSE_PATH, default data/warehouse.duckdb): dev and CI.
     """
-    followup: Followup
-    """
-    A draft confirmation message per call. Stored for staff to review; never sent.
-    """
+
+
+class SnowflakeWarehouseConfig(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    sink: Literal["snowflake"]
+    database: Annotated[str, Field(pattern="^[A-Za-z_][A-Za-z0-9_$]*$")]
+    warehouse: Annotated[str, Field(pattern="^[A-Za-z_][A-Za-z0-9_$]*$")]
+    role: Annotated[str, Field(pattern="^[A-Za-z_][A-Za-z0-9_$]*$")]
 
 
 class Providers(BaseModel):
@@ -499,6 +500,29 @@ class FlowOffer(BaseModel):
     from_: Annotated[list[FlowOfferSource], Field(alias="from", min_length=1)]
     """
     Tool results the items come from.
+    """
+
+
+class PostCall(BaseModel):
+    """
+    The post-call plane (D34): what the crew audits each finished call against, and with which model. Runs after the caller hangs up, on redacted text only.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    llm: Llm
+    qa_checklist: Annotated[list[QaChecklistItem], Field(max_length=20, min_length=1)]
+    """
+    Each finished call is scored pass / fail / n/a on every item, independently of its summary.
+    """
+    followup: Followup
+    """
+    A draft confirmation message per call. Stored for staff to review; never sent.
+    """
+    warehouse: LocalWarehouseConfig | SnowflakeWarehouseConfig
+    """
+    Where finished calls and their crew results are loaded (D36). Secrets (account, user, private key) come from the environment, never from this file.
     """
 
 

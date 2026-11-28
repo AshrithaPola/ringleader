@@ -858,7 +858,8 @@
       "required": [
         "llm",
         "qa_checklist",
-        "followup"
+        "followup",
+        "warehouse"
       ],
       "properties": {
         "llm": {
@@ -935,6 +936,57 @@
               "maxLength": 600
             }
           }
+        },
+        "warehouse": {
+          "description": "Where finished calls and their crew results are loaded (D36). Secrets (account, user, private key) come from the environment, never from this file.",
+          "oneOf": [
+            {
+              "$ref": "#/$defs/LocalWarehouseConfig"
+            },
+            {
+              "$ref": "#/$defs/SnowflakeWarehouseConfig"
+            }
+          ]
+        }
+      }
+    },
+    "LocalWarehouseConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "sink"
+      ],
+      "properties": {
+        "sink": {
+          "const": "local",
+          "description": "A DuckDB file (WAREHOUSE_PATH, default data/warehouse.duckdb): dev and CI."
+        }
+      }
+    },
+    "SnowflakeWarehouseConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "sink",
+        "database",
+        "warehouse",
+        "role"
+      ],
+      "properties": {
+        "sink": {
+          "const": "snowflake"
+        },
+        "database": {
+          "type": "string",
+          "pattern": "^[A-Za-z_][A-Za-z0-9_$]*$"
+        },
+        "warehouse": {
+          "type": "string",
+          "pattern": "^[A-Za-z_][A-Za-z0-9_$]*$"
+        },
+        "role": {
+          "type": "string",
+          "pattern": "^[A-Za-z_][A-Za-z0-9_$]*$"
         }
       }
     }

@@ -10,6 +10,8 @@ dependencies = [
     "spacy==3.8.18",
     "en-core-web-sm",
     "psycopg[binary]==3.3.6",
+    "duckdb==2.0.1",
+    "snowflake-connector-python==5.2.0",
 ]
 
 [project.optional-dependencies]
