@@ -45,6 +45,7 @@ from pipecat.workers.runner import WorkerRunner
 from evals.scenario import Scenario
 from voice_runtime.flows import flow_for
 from voice_runtime.gateway import GatewayClient, GatewaySettings, catalog
+from voice_runtime.knowledge import HashEmbedder, load_docs, rank
 from voice_runtime.observability import log_line
 from voice_runtime.pipeline import build_worker
 from voice_runtime.transcripts import Transcript
@@ -67,6 +68,7 @@ class Record:
     cold_lines: list[str] = field(default_factory=list)
     logs: list[str] = field(default_factory=list)
     transcript: list[tuple[str, str, bool]] = field(default_factory=list)  # role, text, interrupted
+    turn_metadata: list[dict[str, Any]] = field(default_factory=list)  # per turn (D39, D40)
     response_ms: list[float] = field(default_factory=list)  # caller line -> first agent output
     ended: bool = False
     error: str | None = None
@@ -75,11 +77,16 @@ class Record:
     usage: dict[str, float] = field(default_factory=dict)  # live: tokens, chars, STT seconds
 
 
+# Keyless runs embed with a bag-of-words hash, not the model: no download in the eval gate (D40).
+EMBEDDER = HashEmbedder()
+
+
 class SimGateway:
     """The tool gateway's contract and rules, in memory: verification gates the tools that
     need it (like the real gateway), queued scenario answers come first, then defaults."""
 
     def __init__(self, scenario: Scenario) -> None:
+        self.scenario = scenario
         cfg = scenario.gateway
         self.identity = {k: str(v) for k, v in (cfg.get("identity") or {}).items()}
         self.queues = {k: list(v) for k, v in (cfg.get("responses") or {}).items()}
@@ -127,7 +134,23 @@ class SimGateway:
             return int(queued.get("status", 200)), answer
         if entry.get("verifies"):
             return 200, self.verify(body)
+        if tool == "search_knowledge":
+            return 200, self.search(body)
         return 200, self.default(tool)
+
+    def search(self, body: dict[str, Any]) -> dict[str, Any]:
+        """The deployment's real knowledge chunks, ranked like the gateway ranks them (D40)."""
+        d = self.scenario.deployment
+        paths = d.knowledge.docs if d.knowledge and d.knowledge.docs else []
+        docs = load_docs(self.scenario.path, d.customer.id, paths)  # absolute after loading
+        chunks = [c for doc in docs for c in doc.chunks]
+        vectors = EMBEDDER.embed_passages([c.embedding_text() for c in chunks])
+        ranked = rank(body["query_embedding"], list(zip(chunks, vectors, strict=True)))
+        return {"chunks": [
+            {"chunk_id": c.chunk_id, "doc_id": c.doc_id, "doc_version": c.doc_version,
+             "section": c.section, "text": c.text, "score": 0.9}
+            for c in ranked[: body.get("top_k", 3)]
+        ]}  # fmt: skip
 
     def verify(self, body: dict[str, Any]) -> dict[str, Any]:
         if self.attempts >= self.max_attempts:
@@ -281,7 +304,7 @@ def flow_and_client(
         record.cold_lines.append(line)
 
     flow = flow_for(scenario.deployment, client, warm_transfer=warm, transfer=cold,
-                    now=lambda: scenario.clock)  # fmt: skip
+                    now=lambda: scenario.clock, embedder=EMBEDDER)  # fmt: skip
     entered = flow.on_node_entered
 
     def on_node(name: str) -> None:
@@ -328,6 +351,7 @@ async def run_scenario(scenario: Scenario, mode: str = "fake", timeout_s: float 
             flow.close()
             await client.aclose()
     record.transcript = [(t.role, t.text, t.interrupted) for t in transcript.turns]
+    record.turn_metadata = [t.metadata for t in transcript.turns]
     return record
 
 

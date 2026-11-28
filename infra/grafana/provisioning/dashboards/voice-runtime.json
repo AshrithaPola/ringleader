@@ -175,7 +175,7 @@
         "type": "prometheus",
         "uid": "prometheus"
       },
-      "description": "llm_ttft: final transcript \u2192 first LLM token. tts_ttfb: first token \u2192 first TTS audio (includes waiting for the first sentence). guardrail: the output guardrail's check of one clause (D39); its allocation is latency_budget.guardrail_ms.",
+      "description": "llm_ttft: final transcript \u2192 first LLM token. tts_ttfb: first token \u2192 first TTS audio (includes waiting for the first sentence). guardrail: the output guardrail's check of one clause (D39); its allocation is latency_budget.guardrail_ms. retrieval: embedding a question plus the gateway's vector search (D40); its allocation is latency_budget.retrieval_ms.",
       "targets": [
         {
           "datasource": {
@@ -212,6 +212,15 @@
           "expr": "histogram_quantile(0.5, sum by (le) (rate(ringleader_turn_latency_seconds_bucket{stage=\"guardrail\"}[5m])))",
           "legendFormat": "guardrail (per clause)",
           "refId": "D"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "histogram_quantile(0.5, sum by (le) (rate(ringleader_turn_latency_seconds_bucket{stage=\"retrieval\"}[5m])))",
+          "legendFormat": "retrieval (per search)",
+          "refId": "E"
         }
       ],
       "fieldConfig": {

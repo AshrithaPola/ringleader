@@ -77,6 +77,7 @@ tools:
     - reschedule_appointment
     - cancel_appointment
     - escalate_to_human
+    - search_knowledge
 
 verification:
   required_fields: [full_name, date_of_birth]
@@ -107,20 +108,12 @@ latency_budget:
   tts_first_byte_ms: 200
   provider_timeout_ms: 4000
 
+# What Ava may tell callers about the clinic (D40): versioned docs, chunked by section, embedded
+# by a local model into pgvector (`make knowledge-index`) and retrieved per question with
+# search_knowledge. labeled_set is the retrieval accuracy check (test_knowledge.py).
 knowledge:
-  faqs:
-    - question: Where is the clinic and is there parking?
-      answer: We're at 410 Maple Grove Avenue, Suite 200. Free parking is in the garage behind the building.
-    - question: What insurance do you accept?
-      answer: We accept most major plans including Aetna, Blue Cross, Cigna and UnitedHealthcare, plus Medicare. Please bring your card to every visit.
-    - question: Do you offer telehealth?
-      answer: Yes, follow-up and medication review visits can be done by video. New patient visits must be in person.
-    - question: What is the cancellation policy?
-      answer: Please cancel at least 24 hours ahead. Late cancellations or no-shows may be charged a 40 dollar fee.
-    - question: Are you accepting new patients?
-      answer: Yes, all three of our physicians are accepting new patients.
-    - question: How do I get my test results or a prescription refill?
-      answer: Results and refill requests go through the patient portal, or the care team will call you back within one business day.
+  docs: [knowledge/faq.md, knowledge/policies.md]
+  labeled_set: knowledge/labeled.yaml
 
 # Said instead of an unbacked commitment (D39): a change claimed with no tool result in this call,
 # or a policy, hours or price that isn't in the knowledge above. The check is always on.

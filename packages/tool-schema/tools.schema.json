@@ -74,6 +74,12 @@
     },
     "request_password_reset_response": {
       "$ref": "#/$defs/RequestPasswordResetResponse"
+    },
+    "search_knowledge": {
+      "$ref": "#/$defs/SearchKnowledgeRequest"
+    },
+    "search_knowledge_response": {
+      "$ref": "#/$defs/SearchKnowledgeResponse"
     }
   },
   "x-tools": {
@@ -105,7 +111,9 @@
       "requires_verified_caller": true,
       "changes_records": true,
       "subject": "patient",
-      "backs_claims": ["booked"]
+      "backs_claims": [
+        "booked"
+      ]
     },
     "reschedule_appointment": {
       "request": "RescheduleAppointmentRequest",
@@ -113,7 +121,10 @@
       "requires_verified_caller": true,
       "changes_records": true,
       "subject": "patient",
-      "backs_claims": ["booked", "rescheduled"]
+      "backs_claims": [
+        "booked",
+        "rescheduled"
+      ]
     },
     "cancel_appointment": {
       "request": "CancelAppointmentRequest",
@@ -121,7 +132,9 @@
       "requires_verified_caller": true,
       "changes_records": true,
       "subject": "patient",
-      "backs_claims": ["cancelled"]
+      "backs_claims": [
+        "cancelled"
+      ]
     },
     "escalate_to_human": {
       "request": "EscalateToHumanRequest",
@@ -144,7 +157,9 @@
       "requires_verified_caller": true,
       "changes_records": true,
       "subject": "employee",
-      "backs_claims": ["ticket_created"]
+      "backs_claims": [
+        "ticket_created"
+      ]
     },
     "get_ticket_status": {
       "request": "GetTicketStatusRequest",
@@ -159,7 +174,21 @@
       "requires_verified_caller": true,
       "changes_records": true,
       "subject": "employee",
-      "backs_claims": ["reset_requested"]
+      "backs_claims": [
+        "reset_requested"
+      ]
+    },
+    "search_knowledge": {
+      "request": "SearchKnowledgeRequest",
+      "response": "SearchKnowledgeResponse",
+      "requires_verified_caller": false,
+      "changes_records": false,
+      "subject": null,
+      "embeds": {
+        "from": "query",
+        "into": "query_embedding",
+        "model_field": "embedding_model"
+      }
     }
   },
   "$defs": {
@@ -757,6 +786,97 @@
         "delivery": {
           "type": "string",
           "description": "Where the link goes, safe to say, e.g. \"a text to your phone ending in the digits you gave\"."
+        }
+      }
+    },
+    "SearchKnowledgeRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Search this deployment's knowledge documents (policies, FAQs) for passages that answer the caller's question. Use it for any question about the business, then answer only from what it returns.",
+      "required": [
+        "query",
+        "query_embedding",
+        "embedding_model"
+      ],
+      "properties": {
+        "query": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 300,
+          "x-phi": "[TEXT]",
+          "description": "The caller's question, in a few words, without names or other personal details."
+        },
+        "query_embedding": {
+          "type": "array",
+          "minItems": 384,
+          "maxItems": 384,
+          "items": {
+            "type": "number"
+          },
+          "x-phi": "[EMBEDDING]",
+          "description": "Set by the runtime from query (local model); never by the LLM."
+        },
+        "embedding_model": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "The model that made query_embedding; only chunks embedded by the same model are searched."
+        },
+        "top_k": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 5,
+          "default": 3
+        }
+      }
+    },
+    "KnowledgeChunk": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "chunk_id",
+        "doc_id",
+        "doc_version",
+        "section",
+        "text",
+        "score"
+      ],
+      "properties": {
+        "chunk_id": {
+          "type": "string",
+          "description": "Stable id, <customer>/<doc_id>@v<version>#<slug>; cited in the transcript."
+        },
+        "doc_id": {
+          "type": "string"
+        },
+        "doc_version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "section": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        },
+        "score": {
+          "type": "number",
+          "description": "Cosine similarity, 1 is identical."
+        }
+      }
+    },
+    "SearchKnowledgeResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "chunks"
+      ],
+      "properties": {
+        "chunks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/KnowledgeChunk"
+          }
         }
       }
     }

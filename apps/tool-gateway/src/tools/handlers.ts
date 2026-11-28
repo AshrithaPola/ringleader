@@ -14,6 +14,7 @@ import type * as T from "../generated/tools.js";
 import { ToolFailure } from "../errors.js";
 import { isoInZone, withinBusinessHours } from "../hours.js";
 import type { ToolName } from "../contract.js";
+import { KNOWLEDGE_HANDLERS } from "./knowledge.js";
 import { TICKETING_HANDLERS } from "./ticketing.js";
 
 export interface ToolContext {
@@ -432,7 +433,11 @@ const SCHEDULING_HANDLERS = {
 } satisfies Record<string, Handler>;
 
 /** Every tool the gateway has. A deployment enables a subset (tools.enabled). */
-export const HANDLERS: Record<ToolName, Handler> = { ...SCHEDULING_HANDLERS, ...TICKETING_HANDLERS };
+export const HANDLERS: Record<ToolName, Handler> = {
+  ...SCHEDULING_HANDLERS,
+  ...TICKETING_HANDLERS,
+  ...KNOWLEDGE_HANDLERS,
+};
 
 /** Stable hash of a request without its idempotency key: a reused key must carry the same body. */
 export function requestHash(tool: string, body: Record<string, unknown>): string {

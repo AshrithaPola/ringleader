@@ -1,4 +1,4 @@
-.PHONY: help up down migrate seed evals-plan evals-live postcall postcall-test-large crew-sync crew-test crew-plan worker crew-worker postcall-start warehouse-api evals dashboard dashboard-test test test-unit lint fmt codegen validate talk serve gateway gateway-lint gateway-test
+.PHONY: help up down migrate seed knowledge-index knowledge-eval evals-plan evals-live postcall postcall-test-large crew-sync crew-test crew-plan worker crew-worker postcall-start warehouse-api evals dashboard dashboard-test test test-unit lint fmt codegen validate talk serve gateway gateway-lint gateway-test
 
 SCHEMA := packages/deployment-schema/deployment.schema.json
 MODELS := apps/voice-runtime/src/voice_runtime/config/models.py
@@ -27,8 +27,15 @@ migrate: .env ## Apply database migrations (the tool gateway owns the schema)
 	npm --prefix $(GATEWAY) ci --no-audit --no-fund --silent
 	$(WITH_ENV) npm --prefix $(GATEWAY) run -s migrate
 
-seed: migrate ## Apply migrations and load synthetic data (idempotent)
+seed: migrate ## Apply migrations, load synthetic data and index knowledge docs (idempotent)
 	uv run --env-file .env python scripts/seed/seed.py
+	$(MAKE) knowledge-index
+
+knowledge-index: .env ## Embed every deployment's knowledge docs into pgvector (local model, D40)
+	uv run --env-file .env python -m voice_runtime.knowledge index deployments/*/deployment.yaml
+
+knowledge-eval: ## Retrieval accuracy on each deployment's labeled set (local model, no database)
+	uv run python -m voice_runtime.knowledge eval deployments/*/deployment.yaml
 
 test: .env ## All Python tests, including DB tests (needs make up && make seed)
 	uv run --env-file .env pytest

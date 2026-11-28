@@ -295,7 +295,9 @@ def test_real_anthropic_service_drives_the_flow_through_the_gateway() -> None:
 
     asyncio.run(asyncio.wait_for(go(), 15))
 
-    assert sorted(t["name"] for t in sent[0]["tools"]) == ["escalate_to_human", "verify_caller"]
+    assert sorted(t["name"] for t in sent[0]["tools"]) == [
+        "escalate_to_human", "search_knowledge", "verify_caller"
+    ]  # fmt: skip
     assert gw.bodies() == [args]
     assert "find_patient_appointments" in {t["name"] for t in sent[1]["tools"]}
     results = [

@@ -21,8 +21,10 @@ flowchart LR
         guard -->|checked text| tts[TTS]
         tts --> rt
         rt <-->|typed tool calls<br/>bearer token + call id| gw[tool-gateway<br/>NestJS]
-        gw <--> pg[(Postgres)]
+        gw <--> pg[(Postgres<br/>+ pgvector)]
+        emb[local embedding model<br/>bge-small, in-process] -.->|query vector| rt
     end
+    docs[/knowledge docs<br/>per deployment, versioned/] -->|make knowledge-index:<br/>chunk by section, embed| pg
 
     cfg[/deployment.yaml/] -->|validated at startup| rt
     cfg --> gw
@@ -51,6 +53,8 @@ flowchart LR
 | `deployments/it-helpdesk-demo` | 2 | Second customer: ticketing tools, conversation graph in YAML (D26) |
 | `deployments/clinic-demo` `flow:` | 2 | The clinic's graph, moved from code into YAML (D31); no built-in graph remains |
 | `voice_runtime/guardrail.py` | gap | Output guardrail between LLM and TTS: commitments need this call's tool results or approved knowledge, or they become a safe line (D39) |
+| `voice_runtime/knowledge.py` | gap | Knowledge docs per deployment: front matter, structure-aware chunks, local embeddings (fastembed, bge-small-en-v1.5), versioned indexing into pgvector, labeled accuracy (D40) |
+| `search_knowledge` (gateway) | gap | Vector search over the token's customer's active docs only; the retrieved chunks back the guardrail (D40) |
 | evals | 3 | Simulated callers; latency, task success, escalation precision/recall |
 | `apps/postcall` | 4 | Post-call worker: the Temporal workflow and its load, Presidio, write-results and warehouse steps (D28, D37); the warehouse sinks (D36); the dashboard's warehouse API (D38) |
 | `apps/postcall-crew` | 4 | CrewAI crew (summary, QA audit, follow-up draft) and its Temporal worker, in its own environment (D34) |
@@ -144,12 +148,13 @@ and how each hop is protected. (Designed with HIPAA in mind; not a compliance cl
 | Crew model provider (Phase 4) | Much less | Only text redacted by both passes, plus the checklist; same BAA and zero-retention rule as the live providers. CrewAI's own telemetry is off (D34) |
 | `call_analyses` (Phase 4) | Much less | The crew's result, run through the rule redactor once more before storing; the follow-up draft is never sent |
 | Warehouse: DuckDB or Snowflake (Phase 4) | **Minimal** | Only redacted transcripts, tool names and outcomes (no request bodies), and crew results; Snowflake via a key-pair service user with insert/delete only (D36) |
+| Knowledge docs and `knowledge_chunks` (D40) | **None** | The business's own published text; the caller's question is embedded in-process and never stored (the audit row keeps `[TEXT]` and `[EMBEDDING]`); citations are chunk ids |
 | Metrics / Grafana | **None** | Labels are `customer_id`, provider, outcome; never caller data |
 
 Verification gates every tool that reads or changes a patient record. The gateway enforces it
 in code: the patient comes from the call's verified session, never from the request, and
 `verification.required_for_tools` can only add tools to the gated set. An unverified caller can
-still hear available slots and FAQ answers, which contain no PHI.
+still hear available slots and knowledge answers, which contain no PHI.
 
 ## Conversation graph (Phase 2, D24, D31)
 
@@ -201,6 +206,36 @@ flowchart LR
 
 Each check is a `guardrail.check` span timed against `latency_budget.guardrail_ms`. A rewrite
 is recorded on the agent turn (`transcript_turns.metadata`, categories only).
+
+## Knowledge retrieval (D40)
+
+Each deployment's FAQs and policies are versioned Markdown docs next to its `deployment.yaml`.
+Indexing happens offline; a question at call time costs an in-process embedding and one
+gateway call.
+
+```mermaid
+flowchart LR
+    subgraph offline[make knowledge-index · offline]
+        md[/knowledge/*.md<br/>doc_id, version, effective/] --> chunk[chunk by ## and ###<br/>heading path kept]
+        chunk --> embedp[embed passages<br/>bge-small-en-v1.5, local]
+        embedp --> kc[(knowledge_docs<br/>knowledge_chunks · pgvector)]
+    end
+    subgraph call[During a call · latency_budget.retrieval_ms]
+        llm[LLM] -->|search_knowledge query| flow[flow handler]
+        flow -->|embed query, ~2 ms| emb2[local model]
+        flow -->|query + vector| gw[tool-gateway]
+        gw -->|customer from token,<br/>active versions, same model| kc
+        gw -->|top 3 chunks + ids| flow
+        flow -->|passages| llm
+        flow -.->|chunks become approved knowledge| guard[output guardrail]
+        flow -.->|chunk ids| meta[transcript_turns.metadata]
+    end
+```
+
+A changed doc must bump its `version`: the indexer refuses changed content under an old
+version, keeps old versions inactive (so a past call's citation still resolves), and retires
+docs a deployment no longer lists. The customer comes from the gateway token, so one
+customer's call can never retrieve another's chunks.
 
 ## Tool call path (Phase 2)
 

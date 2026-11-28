@@ -18,6 +18,7 @@ gateway (D23), not only in prompts:
 
 import asyncio
 import re
+import time
 from collections.abc import Awaitable, Callable, Coroutine
 from datetime import datetime
 from typing import Any
@@ -33,7 +34,8 @@ from voice_runtime.config.models import FlowNode, FlowOffer
 from voice_runtime.gateway import GatewayClient, catalog
 from voice_runtime.guardrail import Evidence
 from voice_runtime.hours import is_open
-from voice_runtime.observability import TRANSFERS
+from voice_runtime.knowledge import Embedder, local_embedder
+from voice_runtime.observability import TRANSFERS, TURN_LATENCY
 from voice_runtime.pipeline import system_prompt
 from voice_runtime.redaction import PLACEHOLDERS, redactor_for
 from voice_runtime.tools import call_tool, llm_parameters, name_fields
@@ -88,8 +90,12 @@ class BaseFlow:
         transfer: Transfer | None = None,
         warm_transfer: WarmTransfer | None = None,
         now: Callable[[], datetime] | None = None,
+        embedder: Embedder | None = None,
     ) -> None:
         self.d, self.client = d, client
+        self._embedder = embedder
+        # Ids and categories for the agent turn being spoken (Transcript.note); set by the pipeline.
+        self.on_note: Callable[[str, Any], None] | None = None
         self.transfer, self.warm_transfer = transfer, warm_transfer
         self._now = now or (lambda: datetime.now(ZoneInfo(d.business_hours.timezone)))
         # What this call has established, for the output guardrail (D39).
@@ -119,7 +125,12 @@ class BaseFlow:
     # -- set-up ----------------------------------------------------------------------------
 
     def global_functions(self) -> list[FlowsFunctionSchema]:
-        return [self._escalate_schema()] if "escalate_to_human" in self._enabled else []
+        functions = []
+        if "escalate_to_human" in self._enabled:
+            functions.append(self._escalate_schema())
+        if "search_knowledge" in self._enabled:
+            functions.append(self._search_schema())
+        return functions
 
     def initial_state(self, fm: FlowManager) -> None:
         fm.state.update(
@@ -257,6 +268,52 @@ class BaseFlow:
             fm.state["escalated"] = False
             await fm.set_node_from_config(self.no_transfer())
 
+    async def _search_handler(self, args: FlowArgs, _fm: FlowManager) -> tuple[Any, None]:
+        """Knowledge retrieval (D40): embed the question here, search through the gateway (scoped
+        to this deployment by its token), and let the passages back what Ava says next."""
+        query = " ".join(str(args.get("query") or "").split())[:300]
+        if len(query) < 2:
+            return _result(error="Say what to look up, in a few words."), None
+        budget = self.d.latency_budget.retrieval_ms or 150
+        started = time.perf_counter()
+        with tracer().start_as_current_span("knowledge.retrieve") as span:
+            embedder = self._embedder
+            if embedder is None:  # loaded at server start (create_app), so normally instant
+                embedder = self._embedder = await asyncio.to_thread(local_embedder)
+            with tracer().start_as_current_span("knowledge.embed"):
+                vector = await asyncio.to_thread(embedder.embed_query, query)
+            embed_ms = (time.perf_counter() - started) * 1000
+            body = {"query": query, "query_embedding": vector,
+                    "embedding_model": embedder.model_name}  # fmt: skip
+            result = await call_tool(self.client, "search_knowledge", body)
+            total_ms = (time.perf_counter() - started) * 1000
+            chunks = result.get("chunks") or []
+            span.set_attributes(
+                {
+                    "knowledge.embed_ms": round(embed_ms, 2),
+                    "knowledge.total_ms": round(total_ms, 2),
+                    "knowledge.budget_ms": budget,
+                    "knowledge.within_budget": total_ms <= budget,
+                    "knowledge.chunks": len(chunks),
+                    "knowledge.chunk_ids": ",".join(c["chunk_id"] for c in chunks),
+                }
+            )
+        TURN_LATENCY.labels(self.d.customer.id, "retrieval").observe(total_ms / 1000)
+        if total_ms > budget:
+            logger.warning("retrieval over budget", total_ms=round(total_ms), budget_ms=budget)
+        if "error" in result:
+            return result, None
+        for c in chunks:
+            self.evidence.add_knowledge(c["text"])  # approved, and retrieved in this call (D39)
+        if self.on_note is not None:
+            for c in chunks:  # cited on the agent turn that answers
+                self.on_note("knowledge", {"chunk_id": c["chunk_id"], "score": c["score"]})
+        if not chunks:
+            return _result(passages=[], note="Nothing in the knowledge base answers this."), None
+        passages = [{"chunk_id": c["chunk_id"], "section": c["section"], "text": c["text"]}
+                    for c in chunks]  # fmt: skip
+        return _result(passages=passages), None
+
     # -- helpers ---------------------------------------------------------------------------
 
     def briefing(self, fm: FlowManager, reason: str, summary: str | None) -> str:
@@ -322,6 +379,10 @@ class BaseFlow:
             required=required,
             handler=handler,
         )
+
+    def _search_schema(self) -> FlowsFunctionSchema:
+        description, properties, required = llm_parameters("search_knowledge")
+        return self._fn("search_knowledge", description, properties, required, self._search_handler)
 
     def _escalate_schema(self) -> FlowsFunctionSchema:
         description, properties, required = llm_parameters("escalate_to_human")
@@ -467,6 +528,10 @@ def flow_for(
     transfer: Transfer | None = None,
     warm_transfer: WarmTransfer | None = None,
     now: Callable[[], datetime] | None = None,
+    embedder: Embedder | None = None,
 ) -> BaseFlow:
-    """The deployment's graph. Every deployment describes its own; there is no built-in one."""
-    return ConfigFlow(d, client, transfer=transfer, warm_transfer=warm_transfer, now=now)
+    """The deployment's graph. Every deployment describes its own; there is no built-in one.
+    embedder: for search_knowledge (default: the local model, loaded once per process)."""
+    return ConfigFlow(
+        d, client, transfer=transfer, warm_transfer=warm_transfer, now=now, embedder=embedder
+    )

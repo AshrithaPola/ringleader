@@ -104,6 +104,14 @@ def system_prompt(d: Deployment, now: datetime) -> str:
             "created, requested) after the tool confirms it. If a tool returns an error, explain it simply and offer "
             "what you can (other times, or a transfer). Never read out ids."
         )
+    if "search_knowledge" in d.tools.enabled:
+        prompt += (
+            "\n\nAnswering questions about us:\n- For any question about policies, fees, "
+            "insurance, location, services or how things work here, call search_knowledge with "
+            "the question in a few words (no names or personal details). Answer only from the "
+            "passages it returns, in your own short words. If none of them answers it, say you "
+            "don't have that information and offer to connect the caller with someone who does."
+        )
     faqs = d.knowledge.faqs if d.knowledge else None
     if faqs:
         facts = "\n".join(f"Q: {f.question}\nA: {f.answer}" for f in faqs)
@@ -320,6 +328,8 @@ def build_worker(
     guardrail = OutputGuardrail(
         d, evidence, on_rewrite=transcript.note_guardrail if transcript else None
     )
+    if flow and transcript:
+        flow.on_note = transcript.note  # cited knowledge chunks, per agent turn (D40)
     context = LLMContext()
     aggregators = LLMContextAggregatorPair(context, user_params=user_turn_params(d))
     if transcript:

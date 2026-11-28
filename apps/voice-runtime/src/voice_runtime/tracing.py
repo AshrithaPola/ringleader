@@ -5,6 +5,7 @@
      ├─ stt                               per caller turn, from Flux's StartOfTurn to EndOfTurn
      ├─ flow.node <name>                  each conversation-graph node, while it's current
      ├─ tool <name>                       each gateway call; traceparent continues it there
+ ├─ knowledge.retrieve                each search_knowledge: knowledge.embed + the tool span (D40)
  ├─ guardrail.check                   each clause checked before speech; its duration is the check (D39)
      └─ transfer.warm / transfer.cold     handing the call to a person
 

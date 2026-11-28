@@ -1,0 +1,16 @@
+# Retrieval accuracy set (D40): caller-style questions and the chunk that answers each,
+# as <doc_id>#<slug>. Worded unlike the headings on purpose. Checked by test_knowledge.py.
+- { question: "I can't reach the warehouse system from home", expected: "faq#how-do-i-connect-to-the-vpn" }
+- { question: "which app do I use for remote access", expected: "faq#how-do-i-connect-to-the-vpn" }
+- { question: "what's the guest wireless password", expected: "faq#how-do-i-get-on-the-wi-fi" }
+- { question: "is anyone there on Sunday", expected: "faq#who-do-i-call-after-hours" }
+- { question: "how do I get my work mail on my iPhone", expected: "faq#how-do-i-set-up-email-on-my-phone" }
+- { question: "I can't print to the warehouse printer", expected: "faq#how-do-i-get-a-printer-working" }
+- { question: "how long does my password have to be", expected: "policies#password-policy" }
+- { question: "how often do I need to change my password", expected: "policies#password-policy" }
+- { question: "I got a new phone and my sign-in codes are gone", expected: "policies#multi-factor-authentication" }
+- { question: "can I install Photoshop", expected: "policies#software-requests" }
+- { question: "my laptop screen cracked", expected: "policies#laptop-replacement" }
+- { question: "when do I get a new computer", expected: "policies#laptop-replacement" }
+- { question: "I think I clicked on a bad link in an email", expected: "policies#reporting-a-security-incident" }
+- { question: "can I copy files to a thumb drive", expected: "policies#storing-company-data" }
