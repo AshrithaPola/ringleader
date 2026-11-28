@@ -19,7 +19,8 @@ from typing import Any
 
 import uvicorn
 from dotenv import load_dotenv
-from fastapi import FastAPI, Response
+from fastapi import FastAPI, Request, Response
+from fastapi.responses import JSONResponse
 from pipecat.transports.base_transport import BaseTransport
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from twilio.http.async_http_client import AsyncTwilioHttpClient
@@ -27,6 +28,7 @@ from twilio.rest import Client
 
 from voice_runtime.browser import add_browser_routes
 from voice_runtime.config import Deployment, load_deployment
+from voice_runtime.drain import DEFAULT_DRAIN_TIMEOUT_S, CallTracker, DrainingServer
 from voice_runtime.gateway import GatewaySettings
 from voice_runtime.knowledge import Embedder, local_embedder
 from voice_runtime.observability import configure_logging
@@ -78,10 +80,13 @@ def create_app(
     clip: FallbackClip | None = None,
     gateway: GatewaySettings | None = None,
     embedder: Embedder | None = None,
+    tracker: CallTracker | None = None,
 ) -> FastAPI:
     """twilio: serve phone calls. browser: serve the local WebRTC client.
     gateway: the tool gateway; without it the agent has no tools.
-    embedder: for knowledge retrieval (default: the local model, loaded before serving)."""
+    embedder: for knowledge retrieval (default: the local model, loaded before serving).
+    tracker: active calls and the draining state (D44); app.state.calls."""
+    calls = tracker or CallTracker()
     clip = clip or FallbackClip(deployment, env)
     client = twilio_client
     webrtc = None
@@ -110,10 +115,25 @@ def create_app(
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.state.warm_transfers = warm  # transfers in flight (tests and future admin endpoints)
+    app.state.calls = calls
+
+    @app.middleware("http")
+    async def refuse_new_calls(request: Request, call_next: Any) -> Any:
+        """While draining (D44), a new browser session gets 503. (A new phone call is refused in
+        the signed voice webhook. Media streams are websockets and never pass here: a call we
+        already answered keeps its stream.)"""
+        if not calls.accepting:
+            path = request.url.path
+            if browser and (path == "/start" or path.endswith("/api/offer")):
+                return Response("draining", status_code=503)
+        return await call_next(request)
 
     @app.get("/healthz")
-    async def healthz() -> dict[str, str]:
-        return {"status": "ok", "deployment": deployment.customer.id}
+    async def healthz() -> Response:
+        status = "ok" if calls.accepting else "draining"
+        body = {"status": status, "deployment": deployment.customer.id,
+                "active_calls": calls.active}  # fmt: skip
+        return JSONResponse(body, status_code=200 if calls.accepting else 503)
 
     @app.get("/metrics")
     async def metrics() -> Response:
@@ -138,9 +158,12 @@ def create_app(
                 gateway=gateway,
                 embedder=embedder,
                 caller_number=caller or None,
+                tracker=calls,
             )
 
-        app.include_router(twilio_router(deployment, settings, on_stream, warm))
+        app.include_router(
+            twilio_router(deployment, settings, on_stream, warm, accepting=lambda: calls.accepting)
+        )
 
     if browser:
 
@@ -155,6 +178,7 @@ def create_app(
                 services=services,
                 gateway=gateway,
                 embedder=embedder,
+                tracker=calls,
             )
 
         webrtc = add_browser_routes(app, on_session)
@@ -184,7 +208,10 @@ def main(argv: list[str] | None = None) -> None:
     port = int(env.get("PORT", DEFAULT_PORT))
     if args.browser:
         print(f"Open http://localhost:{port}/client", file=sys.stderr)
-    uvicorn.run(app, host=host, port=port, access_log=False, log_level="warning")
+    drain_s = float(env.get("DRAIN_TIMEOUT_S", DEFAULT_DRAIN_TIMEOUT_S))
+    config = uvicorn.Config(app, host=host, port=port, access_log=False, log_level="warning")
+    # The first SIGTERM drains calls (up to drain_s) before uvicorn closes connections (D44).
+    DrainingServer(config, app.state.calls, drain_s).run()
 
 
 if __name__ == "__main__":
