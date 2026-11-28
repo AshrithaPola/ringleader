@@ -18,7 +18,8 @@
     "escalation",
     "pii_redaction",
     "latency_budget",
-    "flow"
+    "flow",
+    "post_call"
   ],
   "properties": {
     "schema_version": {
@@ -62,6 +63,9 @@
     },
     "flow": {
       "$ref": "#/$defs/Flow"
+    },
+    "post_call": {
+      "$ref": "#/$defs/PostCall"
     }
   },
   "$defs": {
@@ -844,6 +848,93 @@
         "note": {
           "type": "string",
           "description": "Put before the target node's task, e.g. \"That time was just taken.\""
+        }
+      }
+    },
+    "PostCall": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "The post-call plane (D34): what the crew audits each finished call against, and with which model. Runs after the caller hangs up, on redacted text only.",
+      "required": [
+        "llm",
+        "qa_checklist",
+        "followup"
+      ],
+      "properties": {
+        "llm": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "provider",
+            "model"
+          ],
+          "properties": {
+            "provider": {
+              "enum": [
+                "anthropic"
+              ]
+            },
+            "model": {
+              "type": "string",
+              "minLength": 1
+            },
+            "max_output_tokens": {
+              "type": "integer",
+              "minimum": 256,
+              "maximum": 8192,
+              "default": 1024,
+              "description": "Per crew step. Larger than the phone agent's: these are written reports, not spoken replies."
+            }
+          }
+        },
+        "qa_checklist": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 20,
+          "description": "Each finished call is scored pass / fail / n/a on every item, independently of its summary.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "check"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_]*$",
+                "maxLength": 48
+              },
+              "check": {
+                "type": "string",
+                "minLength": 10,
+                "maxLength": 400,
+                "description": "What a passing call did, in one sentence."
+              }
+            }
+          }
+        },
+        "followup": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "channel",
+            "instructions"
+          ],
+          "description": "A draft confirmation message per call. Stored for staff to review; never sent.",
+          "properties": {
+            "channel": {
+              "enum": [
+                "sms",
+                "email"
+              ]
+            },
+            "instructions": {
+              "type": "string",
+              "minLength": 10,
+              "maxLength": 600
+            }
+          }
         }
       }
     }

@@ -101,6 +101,14 @@ def _provider_problems(d: Deployment) -> list[str]:
     return problems
 
 
+def _post_call_problems(d: Deployment) -> list[str]:
+    ids = [c.id for c in d.post_call.qa_checklist]
+    repeated = sorted({i for i in ids if ids.count(i) > 1})
+    if repeated:
+        return [f"post_call.qa_checklist: ids repeat: {', '.join(repeated)}"]
+    return []
+
+
 def _semantic_problems(d: Deployment) -> list[str]:
     problems = []
     try:
@@ -130,7 +138,7 @@ def _semantic_problems(d: Deployment) -> list[str]:
         problems.append(
             "pii_redaction.strategy: 'hash' is not supported by this runtime yet; use mask or remove"
         )
-    return problems + _provider_problems(d) + _flow_problems(d)
+    return problems + _provider_problems(d) + _flow_problems(d) + _post_call_problems(d)
 
 
 def _flow_problems(d: Deployment) -> list[str]:

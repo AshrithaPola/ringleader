@@ -1,0 +1,245 @@
+"""The crew with fakes only: the fake LLM, and the real Anthropic provider against a local mock
+of the Messages API. Nothing here reaches a provider."""
+
+import json
+import os
+import threading
+from collections.abc import Iterator
+from datetime import UTC, datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any, ClassVar
+
+import pytest
+import yaml
+from pydantic import BaseModel, ValidationError
+
+from postcall_crew.cost import plan, usd
+from postcall_crew.crew import CREW_VERSION, run
+from postcall_crew.llms import FakeLLM, canned, production_llm
+from postcall_models import (
+    CallSummary,
+    CheckResult,
+    CrewInput,
+    CrewResult,
+    FollowUpDraft,
+    QAScore,
+    ToolEvent,
+    Turn,
+)
+
+REPO = Path(__file__).resolve().parents[3]
+DEPLOYMENTS = {
+    d["customer"]["id"]: d
+    for d in (yaml.safe_load(p.read_text()) for p in sorted(REPO.glob("deployments/*/deployment.yaml")))
+}  # fmt: skip
+AT = datetime(2026, 3, 2, 15, 0, tzinfo=UTC)
+TURNS = [
+    Turn(seq=0, role="agent", text="Thanks for calling, how can I help?"),
+    Turn(
+        seq=1, role="caller", text="I'd like to book a checkup. I'm [NAME], born [DATE_OF_BIRTH]."
+    ),
+    Turn(seq=2, role="agent", text="Thanks. Tuesday at 2:30 PM with the doctor, shall I book it?"),
+    Turn(seq=3, role="caller", text="Yes please."),
+    Turn(seq=4, role="agent", text="You're booked for Tuesday at 2:30 PM."),
+]
+EVENTS = [ToolEvent(tool="verify_caller", outcome="ok", at=AT)]
+
+
+def crew_input(customer: str = "clinic-demo") -> CrewInput:
+    return CrewInput.from_deployment(DEPLOYMENTS[customer], "call-1", TURNS, EVENTS)
+
+
+def test_there_are_two_customers() -> None:
+    assert len(DEPLOYMENTS) >= 2
+
+
+@pytest.mark.parametrize("customer", sorted(DEPLOYMENTS))
+def test_every_deployment_runs_through_the_crew_from_config(customer: str) -> None:
+    inp = crew_input(customer)
+    result = run(inp, FakeLLM())
+    assert isinstance(result, CrewResult)
+    assert result.crew_version == CREW_VERSION
+    assert [c.id for c in result.qa.checks] == [c.id for c in inp.checklist]
+    assert result.qa.score == 1.0
+    assert result.followup.channel == DEPLOYMENTS[customer]["post_call"]["followup"]["channel"]
+    assert inp.llm_model == "anthropic/" + DEPLOYMENTS[customer]["post_call"]["llm"]["model"]
+
+
+def test_the_qa_auditor_never_sees_the_summary() -> None:
+    marker = "SUMMARY-ONLY-7Q2"
+
+    def answer(role: str, prompt: str, model: type[BaseModel] | None) -> BaseModel:
+        if model is CallSummary:
+            return CallSummary(
+                intent="book", outcome=marker, resolved=True, escalation_reason=None,
+                sentiment="positive", summary=marker,
+            )  # fmt: skip
+        return canned(role, prompt, model)
+
+    llm = FakeLLM(answer)
+    run(crew_input(), llm)
+    by_model = {s.response_model: s.prompt for s in llm.seen}
+    assert marker not in by_model[QAScore]
+    assert marker in by_model[FollowUpDraft]  # the writer does get the summary
+    assert "<checklist>" in by_model[QAScore] and "<checklist>" not in by_model[CallSummary]
+
+
+def test_prompts_carry_the_redacted_transcript_and_nothing_raw() -> None:
+    llm = FakeLLM()
+    run(crew_input(), llm)
+    for seen in llm.seen:
+        assert "[1] caller: I'd like to book a checkup. I'm [NAME]" in seen.prompt
+        assert "Never guess what it was" in seen.prompt
+
+
+def test_only_text_redacted_by_both_passes_is_accepted() -> None:
+    data = crew_input().model_dump()
+    data["redaction"] = "rules"
+    with pytest.raises(ValidationError):
+        CrewInput.model_validate(data)
+
+
+@pytest.mark.parametrize("change", ["missing", "extra", "repeated"])
+def test_a_qa_audit_that_does_not_match_the_checklist_is_refused(change: str) -> None:
+    def answer(role: str, prompt: str, model: type[BaseModel] | None) -> BaseModel:
+        out = canned(role, prompt, model)
+        if isinstance(out, QAScore):
+            checks = list(out.checks)
+            if change == "missing":
+                checks = checks[1:]
+            elif change == "extra":
+                checks.append(CheckResult(id="made_up", result="pass", evidence="-"))
+            else:
+                checks[1] = checks[0]
+            return QAScore(checks=checks)
+        return out
+
+    with pytest.raises(ValueError, match="don't match the checklist"):
+        run(crew_input(), FakeLLM(answer))
+
+
+def test_the_qa_score_is_computed_not_written() -> None:
+    q = QAScore(
+        checks=[
+            CheckResult(id="a", result="pass", evidence="[1]"),
+            CheckResult(id="b", result="fail", evidence="[2]"),
+            CheckResult(id="c", result="n/a", evidence="-"),
+        ]
+    )
+    assert q.score == 0.5 and q.failed == ["b"]
+    assert QAScore.model_validate(q.model_dump()) == q  # a stored score reloads
+    assert QAScore(checks=[CheckResult(id="a", result="n/a", evidence="-")]).score is None
+    with pytest.raises(ValidationError):
+        CheckResult(id="a", result="maybe", evidence="-")
+
+
+def test_the_configured_channel_wins_over_the_model() -> None:
+    def answer(role: str, prompt: str, model: type[BaseModel] | None) -> BaseModel:
+        if model is FollowUpDraft:
+            return FollowUpDraft(channel="email", subject="Hi", body="Booked.")
+        return canned(role, prompt, model)
+
+    assert run(crew_input("clinic-demo"), FakeLLM(answer)).followup.channel == "sms"
+
+
+def test_usage_and_cost_are_recorded_per_call() -> None:
+    result = run(crew_input(), FakeLLM())
+    u = result.usage
+    assert u.requests == 3 and u.input_tokens > 1000 and u.output_tokens > 0
+    assert u.source == "estimate"
+    assert u.usd == usd("anthropic/claude-haiku-5-5", u.input_tokens, u.output_tokens) > 0
+
+
+def test_cost_uses_list_prices_and_flags_unknown_models() -> None:
+    assert usd("anthropic/claude-haiku-5-5", 1_000_000, 1_000_000) == pytest.approx(0.60)
+    assert usd("anthropic/some-future-model", 1000, 1000) == 0.0
+    d = json.loads(json.dumps(DEPLOYMENTS["clinic-demo"]))
+    d["post_call"]["llm"]["model"] = "some-future-model"
+    assert "No price on file for: anthropic/some-future-model" in plan([d])
+
+
+def test_the_dry_run_covers_every_deployment_and_calls_nothing() -> None:
+    table = plan(list(DEPLOYMENTS.values()), calls_per_day=100)
+    for customer in DEPLOYMENTS:
+        assert table.count(f"| {customer} |") == 3
+    assert "Nothing was called" in table and "30 days at 100 typical calls a day" in table
+
+
+def test_crewai_telemetry_and_tracing_are_off() -> None:
+    assert os.environ["CREWAI_DISABLE_TELEMETRY"] == "true"
+    assert os.environ["CREWAI_TRACING_ENABLED"] == "false"
+
+
+# --- The production model, against a local mock of the Anthropic Messages API -------------
+
+
+class _MockAnthropic(BaseHTTPRequestHandler):
+    requests: ClassVar[list[dict[str, Any]]] = []
+    counts: ClassVar[int] = 0
+
+    def _send(self, reply: dict[str, Any]) -> None:
+        data = json.dumps(reply).encode()
+        self.send_response(200)
+        self.send_header("content-type", "application/json")
+        self.send_header("content-length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_POST(self) -> None:
+        body = json.loads(self.rfile.read(int(self.headers["content-length"])))
+        if self.path.startswith("/v1/messages/count_tokens"):  # free preflight, not billed
+            type(self).counts += 1
+            return self._send({"input_tokens": 1200})
+        type(self).requests.append(body)
+        model = {m.__name__: m for m in (CallSummary, QAScore, FollowUpDraft)}[
+            body["tools"][0]["input_schema"]["title"]
+        ]
+        prompt = "\n".join(
+            str(c.get("text", c)) if isinstance(c, dict) else str(c)
+            for m in body["messages"]
+            for c in (m["content"] if isinstance(m["content"], list) else [m["content"]])
+        )
+        answer = canned("", prompt, model).model_dump(exclude={"score", "failed"})
+        reply = {
+            "id": "msg_mock", "type": "message", "role": "assistant", "model": body["model"],
+            "content": [{"type": "tool_use", "id": "toolu_mock", "name": "structured_output",
+                         "input": answer}],
+            "stop_reason": "tool_use", "stop_sequence": None,
+            "usage": {"input_tokens": 1200, "output_tokens": 150},
+        }  # fmt: skip
+        self._send(reply)
+
+    def log_message(self, *args: Any) -> None:
+        pass
+
+
+@pytest.fixture
+def mock_api(monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key-not-real")
+    _MockAnthropic.requests = []
+    _MockAnthropic.counts = 0
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _MockAnthropic)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_address[1]}"
+    server.shutdown()
+
+
+def test_the_production_model_is_the_deployments_and_building_it_calls_nothing() -> None:
+    llm = production_llm("anthropic/claude-haiku-5-5", 1024)
+    assert type(llm).__name__ == "AnthropicCompletion"
+    assert llm.model == "claude-haiku-5-5"
+
+
+def test_the_real_anthropic_provider_runs_the_crew_against_a_mocked_api(mock_api: str) -> None:
+    inp = crew_input("it-helpdesk-demo")
+    result = run(inp, production_llm(inp.llm_model, inp.max_output_tokens, base_url=mock_api))
+    sent = _MockAnthropic.requests
+    assert _MockAnthropic.counts == 3  # one count_tokens preflight per request
+    assert len(sent) == 3 and {r["model"] for r in sent} == {"claude-haiku-5-5"}
+    assert all(r["max_tokens"] == 1024 for r in sent)
+    assert result.usage.source == "provider"
+    assert (result.usage.input_tokens, result.usage.output_tokens) == (3600, 450)
+    assert result.usage.usd == pytest.approx((3600 * 0.10 + 450 * 0.50) / 1e6)
+    assert [c.id for c in result.qa.checks] == [c.id for c in inp.checklist]
+    assert result.followup.channel == "email"

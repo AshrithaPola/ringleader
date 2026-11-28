@@ -78,6 +78,22 @@ below show what's measured; latency there is the fake model's, not a real one's.
 
 </details>
 
+## Post-call crew
+
+After a call, a CrewAI crew reads the redacted transcript and writes three things: a summary
+(intent, outcome, resolved, escalation reason, sentiment), a QA score against the deployment's
+checklist (`post_call.qa_checklist`, scored on its own, never from the summary), and a draft
+follow-up message that is stored and never sent. Every output is a validated Pydantic model, and
+each call records its tokens and cost (D34).
+
+```bash
+make crew-sync     # the crew has its own environment (CrewAI pins older pydantic/openai)
+make crew-test     # fake LLM and a mocked Anthropic API; calls nothing
+make crew-plan     # dry run: estimated cost per call per deployment; CALLS=200 for a month
+```
+
+A typical call is estimated at about $0.0008 with Claude Haiku 5.5 (list prices, 2026-11-27).
+
 ## Two customers, one platform
 
 The same code serves two very different businesses. Each is one `deployment.yaml`:
@@ -253,6 +269,8 @@ apps/voice-runtime/           Python: config loader, call pipeline, web server (
                               transcript redaction
 apps/tool-gateway/            TypeScript (NestJS) tools over Postgres; owns the DB migrations
 apps/postcall/                Post-call plane: Presidio redaction pass -> redacted_transcripts
+apps/postcall-crew/           Post-call crew (CrewAI, its own environment, D34): summary, QA, follow-up
+packages/postcall-models/     The crew's contract: input and outputs as Pydantic models
 apps/dashboard/               React + TypeScript operator dashboard (read-only, D30)
 packages/deployment-schema/   JSON Schema: single source of truth for deployment.yaml
 packages/tool-schema/         JSON Schema: single source of truth for the tool gateway's API

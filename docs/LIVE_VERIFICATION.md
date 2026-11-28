@@ -215,6 +215,13 @@ number in at least one of them. The redaction has only been tested on hand-writt
       worth trying.
 - [ ] No false positives on agent turns: FAQ answers, staff names and appointment times survive.
 
+**Post-call crew** (D34; mock-tested only: the fake LLM and a mocked Anthropic API)
+- [ ] Run one redacted call through the crew on the real model (`cd apps/postcall-crew &&
+      uv run python -m postcall_crew run call.json`, with `ANTHROPIC_API_KEY` set). Check the
+      summary is right, every checklist item is answered with turn numbers as evidence, the
+      draft keeps `[PLACEHOLDER]`s and invents nothing, and `usage.source` is `provider`.
+      Compare `usage.usd` with `make crew-plan`'s estimate.
+
 **Dashboard** (D30; `make dashboard`, then open http://127.0.0.1:5173)
 - [ ] The test calls are listed with the right outcome.
 - [ ] A call's detail page shows only redacted text; turns the post-call pass hasn't reached
