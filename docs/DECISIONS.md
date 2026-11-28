@@ -1061,3 +1061,46 @@ The Phase 4 brief numbered the Temporal workflow first, but its steps call the c
 the warehouse. Building those first means the workflow PR wires real activities, not
 placeholders, and each PR stays testable on its own. Order: crew (item 2), warehouse sink
 (item 3), Temporal workflow (item 1), dashboard (item 4), docs (item 5). Still one PR each.
+
+## D36. Warehouse sink: one interface, DuckDB locally, Snowflake behind mocks
+
+`apps/postcall/src/postcall/warehouse/`, `infra/snowflake/`. DuckDB is tested for real;
+Snowflake is tested with a mocked connector and has not been run against a real account.
+
+- **`WarehouseSink`** has two methods: `ensure_schema()` and `load(CallLoad)`. A `CallLoad` is one
+  call: the call row, its turns after both redaction passes, its tool events (tool and outcome
+  only; request bodies stay in Postgres), and the crew's `CrewResult` (or none, when the crew
+  hasn't run; the raw rows still load).
+- **One table spec.** `tables.TABLES` lists every table and column once. DuckDB's DDL is generated
+  from it. A test parses `infra/snowflake/01_tables.sql` and checks it declares exactly the same
+  columns and types. Another test checks the semantic model names only real tables and columns.
+- **Idempotent by replacement.** A load deletes the call's rows from every table and inserts the
+  new ones inside one transaction. So re-running a workflow, or loading after the crew re-ran,
+  never duplicates rows and never leaves a call half-loaded. A test fails the last table's
+  insert and checks that nothing changed. No MERGE: the replace is simpler and identical on both
+  engines.
+- **Chosen per deployment** (`post_call.warehouse`, required). A customer may want its data in its
+  own Snowflake account. Database, warehouse and role are in YAML. Account, user and the private
+  key path and passphrase are in the environment. Both demos use `local`.
+- **DuckDB locking:** one writer or many readers per file, across processes. Every operation
+  opens, works and closes; a connection that finds the file locked retries for up to 5 s. The
+  worker's writes are milliseconds, so the dashboard's reads wait them out.
+- **Snowflake: key-pair auth only** (`authenticator=SNOWFLAKE_JWT`, `private_key_file`,
+  `private_key_password` in connector 5.2). The loader is a `TYPE = SERVICE` user, so it can't
+  have a password. Least privilege: the loader role can select, insert and delete rows and
+  create nothing, so `ensure_schema` only checks each table is visible. The DDL is applied once
+  by an admin. Analysts get a separate role with `SNOWFLAKE.CORTEX_USER`.
+- **Cortex** (syntax checked against the docs on 2026-11-27): `AI_CLASSIFY` (intent, compared
+  with the crew's), `AI_SENTIMENT` (overall and per aspect, plus the crew/Cortex agreement rate),
+  `AI_AGG` (why each checklist item fails) and `AI_SUMMARIZE_AGG` (weekly digest). These are the
+  current names: the docs call them the updated versions of CLASSIFY_TEXT, ENTITY_SENTIMENT and
+  COMPLETE.
+- **Cortex Analyst uses a semantic view, not a stage-hosted YAML.** Snowflake now recommends
+  semantic views for new work; stage YAML is kept for backward compatibility.
+  `semantic_model.yaml` uses the semantic-view YAML format (tables with base_table,
+  primary_key, dimensions, time_dimensions, facts, metrics; relationships; verified_queries).
+  `03_semantic_view.sql` creates the view with `SYSTEM$CREATE_SEMANTIC_VIEW_FROM_YAML`, with the
+  YAML embedded verbatim (a test checks). I couldn't read the legacy semantic-model spec page,
+  so verified-query SQL uses the `__<logical table>` convention from memory: check it on the
+  first real run.
+- **`TOOL_EVENTS.CALLED_AT`, not `AT`:** `AT` is reserved in DuckDB.
