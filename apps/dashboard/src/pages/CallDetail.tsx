@@ -1,5 +1,6 @@
 import { api, traceUrl } from "../api";
 import { useAsync } from "../useAsync";
+import { Analysis } from "./Analysis";
 import { formatDuration } from "./Calls";
 
 const REDACTION_NOTE = {
@@ -39,6 +40,8 @@ export function CallDetail({ id }: { id: string }) {
           )}
         </dd>
       </dl>
+
+      <Analysis id={id} />
 
       <h2>Transcript (redacted)</h2>
       <ol className="transcript">
