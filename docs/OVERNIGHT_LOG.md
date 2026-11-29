@@ -1,5 +1,16 @@
 # Overnight log
 
+## Paused (2026-11-28)
+
+The queue is paused at your request. Nothing is in progress and no new item will start.
+- **Done:** every production gap pass item is merged with green CI on its final commit:
+  output guardrail (#22), knowledge retrieval (#23), caller prefetch (#24), fallback LLM (#25),
+  entity, noise and red-team evals (#26), load test and graceful shutdown (#27), compliance
+  lines (#28), staged rollout (#29), and the final docs (#30).
+- **In progress:** none. **Not started:** none. The overnight runner stopped on its own at
+  14:29 when it found "QUEUE COMPLETE"; no runner or `claude -p` process is running.
+- Still pending, as before: everything in LIVE_VERIFICATION.md that needs keys or accounts.
+
 ## Morning summary: production gap pass (2026-11-28)
 
 **All eight items merged** (PRs #22 to #29, plus this docs PR), each only after CI passed on
