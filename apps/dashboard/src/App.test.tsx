@@ -235,12 +235,13 @@ const ROUTED = {
 
 /** GETs as serve() does; POSTs recorded and answered with the decided row. */
 function serveApprovals(rows: unknown[]) {
-  const posts: { url: string; body: unknown }[] = [];
+  const posts: { url: string; body: unknown; operator?: string }[] = [];
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string, init?: RequestInit) => {
       if (init?.method === "POST") {
-        posts.push({ url, body: JSON.parse(String(init.body)) });
+        const headers = init.headers as Record<string, string>;
+        posts.push({ url, body: JSON.parse(String(init.body)), operator: headers["X-Operator-Token"] });
         return new Response(JSON.stringify({ ...PENDING, status: "approved" }), { status: 200 });
       }
       const path = url.replace(/^\/api\/admin/, "").split("?")[0]!;
@@ -272,13 +273,22 @@ describe("approval queue (D46)", () => {
     expect(screen.getByText(/Maple Grove Family Clinic: assisted/)).toBeTruthy();
   });
 
-  it("approves, and rejects with a reason, through the admin API", async () => {
+  it("approves, and rejects with a reason, with the operator's own token (D50)", async () => {
+    sessionStorage.clear();
     const posts = serveApprovals([PENDING]);
     window.location.hash = "#/approvals";
     render(<App />);
-    fireEvent.click(await screen.findByRole("button", { name: "Approve" }));
+    const approve = (await screen.findByRole("button", { name: "Approve" })) as HTMLButtonElement;
+    expect(approve.disabled).toBe(true); // no operator token yet
+    fireEvent.change(screen.getByLabelText("Operator token"), { target: { value: "dana-token" } });
+    expect(sessionStorage.getItem("ringleader.operatorToken")).toBe("dana-token");
+    fireEvent.click(approve);
     await vi.waitFor(() => expect(posts).toHaveLength(1));
-    expect(posts[0]).toEqual({ url: `/api/admin/approvals/${PENDING.id}/approve`, body: {} });
+    expect(posts[0]).toEqual({
+      url: `/api/admin/approvals/${PENDING.id}/approve`,
+      body: {},
+      operator: "dana-token",
+    });
 
     fireEvent.change(screen.getByLabelText("Reason"), { target: { value: "slot held for a surgery" } });
     fireEvent.click(screen.getByRole("button", { name: "Reject" }));
@@ -286,7 +296,18 @@ describe("approval queue (D46)", () => {
     expect(posts[1]).toEqual({
       url: `/api/admin/approvals/${PENDING.id}/reject`,
       body: { reason: "slot held for a surgery" },
+      operator: "dana-token",
     });
+    sessionStorage.clear();
+  });
+
+  it("counts callers on hold in the tab's title", async () => {
+    serveApprovals([PENDING, ROUTED]);
+    document.title = "Ring Leader";
+    window.location.hash = "#/approvals";
+    render(<App />);
+    await screen.findByRole("table", { name: "Approval queue" });
+    await vi.waitFor(() => expect(document.title).toBe("(1 holding) Ring Leader"));
   });
 
   it("says when nothing is waiting", async () => {

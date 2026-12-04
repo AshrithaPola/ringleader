@@ -1681,3 +1681,47 @@ clients: the voice runtime (starts workflows), the post-call worker and the crew
   until there is an identity provider to test against.
 - **What stays readable:** workflow ids (they contain the call id, which is not PHI), activity
   names, timings, the task queue, search attributes. Enough to operate it, nothing from a call.
+
+## D50. Review fixes from the production gap pass
+
+Night 2, item 2: the "decisions to review" in the production gap pass summary and the limits
+each gap recorded. Fixed where it could be done and tested without keys; the rest is listed
+with the reason.
+
+**Fixed**
+- **Operator tokens for staged-rollout decisions (was D46, review item 1).** The dashboard's
+  shared admin token could approve writes, and `decided_by` was whatever the dashboard sent.
+  `OPERATOR_TOKENS="name=token,..."` on the gateway: approve, reject and done need the deciding
+  person's own token in `X-Operator-Token`, and their name is stored as `decided_by` (a `by` in
+  the body is ignored). The admin token alone gets 401; with no operators, decisions are off
+  (404 naming the setting). Tokens are 32+ characters and distinct from every other token. The
+  Approvals page asks for the token, keeps it in session storage for that tab, and disables the
+  buttons until it's there. Still not sign-in: a token identifies whoever holds it.
+- **An assisted hold ends when the caller hangs up (D46 review item 2).** When the runtime's
+  request closes before the answer (Pipecat cancels in-flight tool calls at teardown), the
+  write expires with `decided_by = caller_gone`, so a later approval writes nothing. An approval
+  in the same ~200 ms poll window as the hang-up can still win the race and write.
+- **Someone has to be watching (D46 review item 2).** The Approvals tab's title now counts
+  callers on hold, "(2 holding) ...", visible from another tab. Not a push notification.
+- **An emergency during the opening (D45 review item 4).** The caller was muted while the
+  disclosures played, and their words were dropped. The escalation keywords are now checked
+  on what STT hears during the opening; on a match the opening is cut short and the call
+  escalates. The interruption is pushed from the output guardrail because the muted user
+  aggregator swallows interruptions. Only keywords count (as on any other turn); a description
+  of an emergency without one still waits for the next turn. The opening is then recorded as
+  interrupted and not delivered, which is accurate: the emergency came first.
+- **The hold line in the transcript (a D46 limit).** An agent turn marked `metadata.hold`, like
+  the opening.
+- **The `test_phone.py` teardown flake (Gap 3)** came back twice; fixed in #33 (logged there).
+
+**Not fixed, and why**
+- **D44, 50 calls per process:** a measurement with real providers (LIVE_VERIFICATION step 6).
+- **D43, the 9-word echo run:** a deliberate trade-off. At 6 words it flagged ordinary scripted
+  questions. A shorter run would need a list of protected phrases per deployment, and the red-team
+  evals show the current check stopping extraction.
+- **D42, OpenAI as the clinic's fallback:** needs a BAA and zero retention, a contract, not code.
+  The config is unchanged; LIVE_VERIFICATION keeps it as a precondition.
+- **D46, polling every 200 ms:** LISTEN/NOTIFY would be lighter, but at one poll per held
+  write it's far from a problem at the measured capacity. Worth revisiting with real traffic.
+- **Merged branches on GitHub (loose end):** deleting them was refused again by this session's
+  permissions. Safe to delete by hand.

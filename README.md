@@ -406,7 +406,10 @@ transcript, tool calls and transfers with a link to its trace in Grafana, and ea
 configuration. It reads the gateway's admin API with its own `ADMIN_TOKEN` (DECISIONS D30);
 transcripts are only ever shown redacted. The **Approvals** page is the staged-rollout queue
 (D46): approve or reject writes that callers are holding for, and mark writes handed to a person
-done. It refreshes every 2 seconds. Those decisions are the API's only writes.
+done. It refreshes every 2 seconds and the tab's title counts callers on hold. Those decisions
+are the API's only writes, and each needs the deciding person's own operator token from
+`OPERATOR_TOKENS` (D50), typed into the page; their name is stored with the decision. The local
+example token is in `.env.example`.
 
 With `make warehouse-api` running too, each call's page shows the post-call crew's summary,
 its QA score with every checklist item's result and evidence, and the follow-up draft, and a

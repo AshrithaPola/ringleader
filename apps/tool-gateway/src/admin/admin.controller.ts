@@ -1,11 +1,24 @@
-import { Body, Controller, Get, HttpCode, Inject, Param, ParseUUIDPipe, Post, Query, UseGuards } from "@nestjs/common";
+import {
+  Body,
+  Controller,
+  Get,
+  Headers,
+  HttpCode,
+  Inject,
+  Param,
+  ParseUUIDPipe,
+  Post,
+  Query,
+  UseGuards,
+} from "@nestjs/common";
 import { Public } from "../auth.guard.js";
 import { AdminTokenGuard } from "./admin.guard.js";
 import { AdminService } from "./admin.service.js";
 
 /**
  * Views for the dashboard (D30). Not behind the deployment tokens: its own token. The only
- * writes are decisions on staged-rollout writes (D46): approve, reject, mark done.
+ * writes are decisions on staged-rollout writes (D46): approve, reject, mark done. Those also
+ * need the deciding person's own operator token in X-Operator-Token (D50).
  */
 @Controller("admin")
 @UseGuards(AdminTokenGuard)
@@ -49,7 +62,8 @@ export class AdminController {
     @Param("id", new ParseUUIDPipe()) id: string,
     @Param("decision") decision: string,
     @Body() body: unknown,
+    @Headers("x-operator-token") operatorToken?: string,
   ) {
-    return this.admin.decide(id, decision, body);
+    return this.admin.decide(id, decision, body, this.admin.operator(operatorToken));
   }
 }
