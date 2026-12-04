@@ -24,6 +24,37 @@ installed locally.
 
 ## Night 2 progress
 
+- **Plan** merged as PR #32. Its first CI run failed in `test_phone.py` with a `CancelledError`
+  at websocket teardown, on a docs-only change: the Gap 3 flake again, in a different test. The
+  rerun of the same commit was green.
+- **CI flake** (branch `phone-teardown-flake`, PR #33). The traceback shows the stream route's
+  task ending in a `CancelledError` the test client didn't cause: a cancellation leaking out of
+  the pipeline's teardown after a transfer. `finish_call` absorbs (and logs) a `CancelledError`
+  when its own task isn't being cancelled; a real cancellation still propagates. Couldn't
+  reproduce locally in 70 runs (some with the CPU saturated), so the tests simulate the leak;
+  the leak test fails without the guard.
+- **1a, crew version** (branch `crew-version`, PR #34, D47). The version was stored but a re-run
+  skipped the crew whatever it was. `CREW_VERSION` moved into the shared contract and
+  `load_transcript` reuses only a current-version result. Tests on real Postgres and DuckDB:
+  same version skipped, newer version re-run and replaced (one row, one warehouse summary).
+- **1b, safe id patterns** (branch `safe-id-patterns`, PR #35, D48). Before: the helpdesk's
+  `INC-004211` came out as `[EMPLOYEE_ID]` (rules) and `[NAME]` (Presidio), the clinic's
+  `MG-4K7Q2P` as `[MRN]`. `pii_redaction.safe_id_patterns`, validated on load against their
+  examples and a set of caller-data probes (so `[0-9]+` is refused); both passes keep a match
+  and still redact what's around it. Tests for both customers in both passes.
+- **1c, Temporal payload encryption** (branch `temporal-encryption`, D49). AES-256-GCM codec in
+  `postcall_models.codec`, used by the runtime, both workers and `postcall-start`; failure
+  messages encrypted too; key rotation through old keys. Missing key, or the public dev key
+  outside `RINGLEADER_ENV=development`, stops each process at startup. Codec server
+  (`make codec-server`, :8888) with CORS and a token (required in production); the compose
+  Temporal UI points at it. Tests: the whole workflow on Temporal's test server, encrypted,
+  with every stored payload `binary/encrypted` and no call text in the history (the test fails
+  with encryption off); codec, settings, codec server and startup refusals. Also run on the
+  real dev server with both workers (crew on the fake LLM): the workflow completed, its history
+  held only ciphertext, and the codec server decoded the result. My local `uv sync` had dropped
+  the large spaCy model, so the first attempt failed in redact (showing as "Encoded failure" in
+  Temporal); `make worker` reinstalls it. Local `.env` got the dev key lines.
+
 ## Paused (2026-11-28)
 
 The queue is paused at your request. Nothing is in progress and no new item will start.
