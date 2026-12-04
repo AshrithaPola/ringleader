@@ -1,0 +1,37 @@
+{{- if .Values.smoke.enabled }}
+{{- $id := "clinic-demo" }}
+{{- if not (hasKey .Values.customers $id) }}
+{{- fail "the smoke test calls the clinic demo: pass -f deploy/helm/values/clinic-demo.yaml" }}
+{{- end }}
+# `helm test`: one fake call through the clinic's runtime, the gateway and Postgres, then the
+# dashboard's proxies (evals.smoke). Keyless: the runtime runs on fake providers.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: {{ include "rl.name" . }}-smoke-test
+  labels: {{- include "rl.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/hook: test
+    helm.sh/hook-delete-policy: before-hook-creation
+spec:
+  {{- include "rl.podSecurity" . | nindent 2 }}
+  restartPolicy: Never
+  containers:
+    - name: smoke
+      image: {{ include "rl.image" (dict "ctx" $ "repo" .Values.smoke.image) }}
+      imagePullPolicy: {{ .Values.images.pullPolicy }}
+      command:
+        - python
+        - -m
+        - evals.smoke
+        - --runtime
+        - http://{{ include "rl.name" . }}-runtime-{{ $id }}:{{ .Values.runtime.port }}
+        {{- if .Values.dashboard.enabled }}
+        - --dashboard
+        - http://{{ include "rl.name" . }}-dashboard:{{ .Values.dashboard.port }}
+        {{- end }}
+      env: {{- include "rl.databaseEnv" . | nindent 8 }}
+      securityContext: {{- toYaml .Values.containerSecurityContext | nindent 8 }}
+      volumeMounts: [{ name: tmp, mountPath: /tmp }]
+  volumes: [{ name: tmp, emptyDir: {} }]
+{{- end }}

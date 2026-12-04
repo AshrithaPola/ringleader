@@ -1,0 +1,59 @@
+{{- if .Values.dashboard.enabled }}
+{{- $name := printf "%s-dashboard" (include "rl.name" .) -}}
+{{- $sel := dict "ctx" $ "component" "dashboard" -}}
+# The operator dashboard (D30). nginx adds the admin token server-side; it has no sign-in of
+# its own, so reach it through your SSO proxy only.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels: {{- include "rl.labels" . | nindent 4 }}
+    app.kubernetes.io/component: dashboard
+spec:
+  replicas: {{ .Values.dashboard.replicas }}
+  selector:
+    matchLabels: {{- include "rl.selector" $sel | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "rl.selector" $sel | nindent 8 }}
+    spec:
+      {{- include "rl.podSecurity" . | nindent 6 }}
+      containers:
+        - name: dashboard
+          image: {{ include "rl.image" (dict "ctx" $ "repo" .Values.images.dashboard) }}
+          imagePullPolicy: {{ .Values.images.pullPolicy }}
+          ports: [{ name: http, containerPort: {{ .Values.dashboard.port }} }]
+          env:
+            - name: GATEWAY_URL
+              value: {{ include "rl.gatewayUrl" . }}
+            - name: WAREHOUSE_API_URL
+              value: http://{{ include "rl.name" . }}-warehouse-api:{{ .Values.postcall.warehouseApi.port }}
+            - name: ADMIN_TOKEN
+              valueFrom: { secretKeyRef: { name: {{ .Values.secrets.gateway }}, key: ADMIN_TOKEN } }
+          readinessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 15
+          resources: {{- toYaml .Values.dashboard.resources | nindent 12 }}
+          securityContext: {{- toYaml .Values.containerSecurityContext | nindent 12 }}
+          volumeMounts:
+            # nginx writes its rendered config, cache and pid here; the root stays read-only.
+            - { name: conf, mountPath: /etc/nginx/conf.d }
+            - { name: cache, mountPath: /var/cache/nginx }
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - { name: conf, emptyDir: {} }
+        - { name: cache, emptyDir: {} }
+        - { name: tmp, emptyDir: {} }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels: {{- include "rl.labels" . | nindent 4 }}
+spec:
+  selector: {{- include "rl.selector" $sel | nindent 4 }}
+  ports: [{ name: http, port: {{ .Values.dashboard.port }}, targetPort: http }]
+{{- end }}

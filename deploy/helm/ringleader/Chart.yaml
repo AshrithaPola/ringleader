@@ -1,0 +1,10 @@
+apiVersion: v2
+name: ringleader
+description: >-
+  Ring Leader, the voice agent platform: one voice runtime per customer, the shared tool
+  gateway, the post-call workers, the codec server for the Temporal UI, and the operator
+  dashboard. Postgres (with pgvector) and Temporal are yours; the chart connects to them.
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+kubeVersion: ">=1.27.0-0"

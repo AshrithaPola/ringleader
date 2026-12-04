@@ -1,0 +1,66 @@
+{{- if and .Values.postcall.enabled .Values.postcall.crew.enabled }}
+{{- $sel := dict "ctx" $ "component" "crew-worker" -}}
+{{- $keys := list -}}
+{{- range $id, $c := .Values.customers }}{{- range $c.crewSecretKeys }}{{- $keys = append $keys . }}{{- end }}{{- end }}
+# The crew's own Temporal worker (D34): summary, QA audit and follow-up draft per call.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "rl.name" . }}-crew-worker
+  labels: {{- include "rl.labels" . | nindent 4 }}
+    app.kubernetes.io/component: crew-worker
+spec:
+  replicas: {{ .Values.postcall.crew.replicas }}
+  selector:
+    matchLabels: {{- include "rl.selector" $sel | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "rl.selector" $sel | nindent 8 }}
+      annotations:
+        checksum/deployments: {{ include (print $.Template.BasePath "/deployments-configmap.yaml") . | sha256sum }}
+    spec:
+      {{- include "rl.podSecurity" . | nindent 6 }}
+      terminationGracePeriodSeconds: 60
+      containers:
+        - name: crew-worker
+          image: {{ include "rl.image" (dict "ctx" $ "repo" .Values.images.crewWorker) }}
+          imagePullPolicy: {{ .Values.images.pullPolicy }}
+          ports: [{ name: metrics, containerPort: 9465 }]
+          env:
+            {{- include "rl.commonEnv" . | nindent 12 }}
+            {{- include "rl.temporalEnv" . | nindent 12 }}
+            - name: OTEL_SERVICE_NAME
+              value: crew-worker
+            {{- if .Values.postcall.crew.fakeLlm }}
+            - name: POSTCALL_CREW_LLM
+              value: fake
+            {{- else }}
+            {{- range uniq $keys }}
+            - name: {{ . }}
+              valueFrom: { secretKeyRef: { name: {{ $.Values.secrets.crew }}, key: {{ . }} } }
+            {{- end }}
+            {{- end }}
+          livenessProbe:
+            tcpSocket: { port: metrics }
+            periodSeconds: 15
+            failureThreshold: 4
+          readinessProbe:
+            httpGet: { path: /metrics, port: metrics }
+            periodSeconds: 10
+          startupProbe:
+            tcpSocket: { port: metrics }
+            periodSeconds: 5
+            failureThreshold: 60
+          resources: {{- toYaml .Values.postcall.crew.resources | nindent 12 }}
+          securityContext: {{- toYaml .Values.containerSecurityContext | nindent 12 }}
+          volumeMounts:
+            {{- include "rl.deploymentMounts" . | nindent 12 }}
+            - { name: tmp, mountPath: /tmp }
+            # CrewAI creates its storage under $HOME/.local at import; the root stays read-only.
+            - { name: home, mountPath: /home/app }
+      volumes:
+        - name: deployments
+          configMap: { name: {{ include "rl.name" . }}-deployments }
+        - { name: tmp, emptyDir: {} }
+        - { name: home, emptyDir: {} }
+{{- end }}
