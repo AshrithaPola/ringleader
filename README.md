@@ -23,6 +23,9 @@ takes seconds. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and the reasonin
 choice in [docs/DECISIONS.md](docs/DECISIONS.md). What has only been tested with mocks and still
 needs a live check is in [docs/LIVE_VERIFICATION.md](docs/LIVE_VERIFICATION.md). How changes get merged (including: wait for CI on the final
 commit) is in [CONTRIBUTING.md](CONTRIBUTING.md).
+New to the code? [docs/WALKTHROUGH.md](docs/WALKTHROUGH.md) follows one phone call through the
+whole system. Running it for a customer: [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md); what was
+checked for security: [docs/SECURITY.md](docs/SECURITY.md).
 
 ## Roadmap
 
@@ -464,7 +467,7 @@ deployments/clinic-demo/      First customer (appointment scheduling)
 deployments/it-helpdesk-demo/ Second customer (IT service desk), graph in its YAML
 infra/                        docker-compose, Prometheus, Grafana
 scripts/seed/                 Synthetic data generator
-docs/                         ARCHITECTURE.md, DECISIONS.md
+docs/                         ARCHITECTURE.md, DECISIONS.md, WALKTHROUGH.md, DEPLOYMENT.md, SECURITY.md
 ```
 
 ## Data
