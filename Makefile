@@ -1,4 +1,4 @@
-.PHONY: help up down migrate seed knowledge-index knowledge-eval evals-plan evals-live load postcall postcall-test-large crew-sync crew-test crew-plan worker crew-worker postcall-start warehouse-api codec-server evals dashboard dashboard-test test test-unit lint fmt codegen validate talk serve gateway gateway-lint gateway-test
+.PHONY: help up down migrate seed knowledge-index knowledge-eval evals-plan evals-live load postcall postcall-test-large crew-sync crew-test crew-plan worker crew-worker postcall-start warehouse-api codec-server evals dashboard dashboard-test test test-unit lint fmt codegen validate talk serve gateway gateway-lint gateway-test helm-values helm-lint kind-smoke
 
 SCHEMA := packages/deployment-schema/deployment.schema.json
 MODELS := apps/voice-runtime/src/voice_runtime/config/models.py
@@ -144,3 +144,14 @@ gateway-lint: ## Typecheck the tool gateway
 
 gateway-test: .env ## Tool gateway unit + integration tests (needs make up && make migrate)
 	$(WITH_ENV) npm --prefix $(GATEWAY) test
+
+helm-values: ## Helm values per customer from deployment.yaml (D51); CHECK=1 fails if out of date
+	uv run python -m voice_runtime.helm_values $(if $(CHECK),--check,--write)
+
+helm-lint: ## Lint and render the Helm chart for both demo customers
+	helm lint deploy/helm/ringleader -f deploy/helm/values/clinic-demo.yaml -f deploy/helm/values/it-helpdesk-demo.yaml -f deploy/helm/lint-values.yaml
+	helm template ringleader deploy/helm/ringleader -f deploy/helm/values/clinic-demo.yaml -f deploy/helm/values/it-helpdesk-demo.yaml -f deploy/helm/lint-values.yaml >/dev/null
+	helm template ringleader deploy/helm/ringleader -f deploy/helm/values/clinic-demo.yaml -f deploy/kind/smoke-values.yaml >/dev/null
+
+kind-smoke: ## Build every image, install the chart in a kind cluster, one keyless call (KEEP=1 keeps it)
+	scripts/kind-smoke.sh
