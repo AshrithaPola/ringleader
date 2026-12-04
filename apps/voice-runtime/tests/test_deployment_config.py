@@ -88,6 +88,24 @@ def test_clinic_values_parse() -> None:
             lambda r: r["pii_redaction"].update(strategy="hash"),
             "pii_redaction.strategy: 'hash' is not supported",
         ),
+        (
+            lambda r: r["pii_redaction"].update(
+                safe_id_patterns=[{"name": "code", "pattern": "[0-9]+", "examples": ["12345"]}]
+            ),
+            "safe_id_patterns.0 (code): too broad, it would keep caller data such as 2025550143",
+        ),
+        (
+            lambda r: r["pii_redaction"].update(
+                safe_id_patterns=[{"name": "code", "pattern": "AB-[0-9]{3}", "examples": ["AB-12"]}]
+            ),
+            "safe_id_patterns.0 (code): does not match its examples: AB-12",
+        ),
+        (
+            lambda r: r["pii_redaction"].update(
+                safe_id_patterns=[{"name": "code", "pattern": "AB-[0-9", "examples": ["AB-1"]}]
+            ),
+            "safe_id_patterns.0 (code): not a valid regular expression",
+        ),
     ],
     ids=[
         "missing",
@@ -106,6 +124,9 @@ def test_clinic_values_parse() -> None:
         "no-confirmation",
         "spell-dob",
         "redaction-hash",
+        "safe-id-too-broad",
+        "safe-id-misses-example",
+        "safe-id-bad-regex",
     ],
 )
 def test_invalid_config_fails_clearly(tmp_path: Path, mutate: Any, expected: str) -> None:
