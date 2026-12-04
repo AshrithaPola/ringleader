@@ -1,5 +1,29 @@
 # Overnight log
 
+## Night 2 plan (2026-12-03)
+
+Queue from `~/ringleader-overnight/prompt2.md`, copied so a stopped run can resume. Rules: no
+real providers or paid services; one branch and PR per item; small, focused commits; merge only
+after CI passes on the final commit; keep this log and LIVE_VERIFICATION updated; decisions in
+DECISIONS.md; log a blocked item and move on; skip an item already done on `main`.
+
+**Audit (start of night):** `main` is clean at 6e81fc5, no open PRs, CI green on the last five
+runs. Docker services are up. `helm`, `kind`, `gitleaks`, `semgrep` and `pip-audit` are not
+installed locally.
+
+| # | Item | Status at start |
+|---|---|---|
+| 1a | crew_version on every result; re-run skips the crew only for the current version | Half done: `call_analyses.crew_version` is stored, but a re-run skips the crew whatever version is stored. To do |
+| 1b | Per-deployment safe ID patterns kept by both redactors | Not started |
+| 1c | Temporal payload encryption (AES-GCM codec, codec server) | Not started (ARCHITECTURE's PHI table names it as needed) |
+| 2 | Review fixes from the production gap pass summary | Not started |
+| 3 | Deployment packaging: Dockerfiles, Helm chart, kind CI job, DEPLOYMENT.md | Not started (only the gateway has a Dockerfile, a dev one) |
+| 4 | Security and quality audit, scans in CI, SECURITY.md | Not started |
+| 5 | Fresh-clone quickstart check, coverage gaps | Not started |
+| 6 | WALKTHROUGH.md | Not started |
+
+## Night 2 progress
+
 ## Paused (2026-11-28)
 
 The queue is paused at your request. Nothing is in progress and no new item will start.
