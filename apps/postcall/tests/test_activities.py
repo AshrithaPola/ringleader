@@ -17,7 +17,10 @@ from typing import Any
 import psycopg
 import pytest
 import pytest_asyncio
+from cryptography.exceptions import InvalidTag
 from temporalio import activity
+from temporalio.api.common.v1 import Payload
+from temporalio.client import WorkflowFailureError
 from temporalio.contrib.pydantic import pydantic_data_converter
 from temporalio.testing import WorkflowEnvironment
 from temporalio.worker import Worker
@@ -37,6 +40,7 @@ from postcall_models import (
     CrewResult,
     workflow_id,
 )
+from postcall_models.codec import ENCODING, EncryptionCodec, data_converter
 from voice_runtime.config import load_deployment
 from voice_runtime.redaction import redactor_for
 
@@ -125,6 +129,17 @@ class Crew:
 @pytest_asyncio.fixture(scope="module", loop_scope="module")
 async def env() -> AsyncIterator[WorkflowEnvironment]:
     e = await WorkflowEnvironment.start_time_skipping(data_converter=pydantic_data_converter)
+    yield e
+    await e.shutdown()
+
+
+CODEC = EncryptionCodec(key_id="test", key=os.urandom(32))
+
+
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
+async def encrypted_env() -> AsyncIterator[WorkflowEnvironment]:
+    """Temporal's test server, with every client on it encrypting payloads (D49)."""
+    e = await WorkflowEnvironment.start_time_skipping(data_converter=data_converter(CODEC))
     yield e
     await e.shutdown()
 
@@ -304,3 +319,76 @@ def test_scrub_runs_every_free_text_field_through_the_rule_redactor() -> None:
     dumped = clean.model_dump_json()
     assert "202 555 0172" not in dumped and dumped.count("[PHONE]") == 3
     assert clean.qa.checks == [CheckResult(id="a", result="pass", evidence="said [PHONE]")]
+
+
+# -- payload encryption (D49) ----------------------------------------------------------------
+
+
+def _payloads(message: Any) -> Iterator[Payload]:
+    """Every Payload anywhere in a protobuf message (a workflow's history events)."""
+    if isinstance(message, Payload):
+        yield message
+        return
+    for field, value in message.ListFields():
+        if field.message_type is None:
+            continue
+        if field.label == field.LABEL_REPEATED:
+            items = value.values() if hasattr(value, "values") else value
+            for item in items:
+                if hasattr(item, "ListFields"):
+                    yield from _payloads(item)
+        else:
+            yield from _payloads(value)
+
+
+async def test_an_encrypted_workflow_runs_end_to_end_and_its_history_is_unreadable(
+    encrypted_env: WorkflowEnvironment, call_id: str, tmp_path: Path
+) -> None:
+    acts, wh = activities(tmp_path)
+    crew = Crew()
+    ev = CallEnded(call_id=call_id, customer_id="clinic-demo")
+    out = await run_workflow(encrypted_env, acts, crew, ev, workflow_id(call_id))
+
+    # The workflow did everything it does unencrypted.
+    assert out.qa_score == 1.0 and not out.crew_skipped
+    assert "[NAME] here" in " ".join(t.text for t in crew.inputs[0].turns)
+    assert table_counts(call_id) == {"redacted_transcripts": 3, "call_analyses": 1}
+    assert wh.count("RAW.TRANSCRIPT_TURNS") == 3
+
+    # What Temporal stored: every payload encrypted, none of the call readable in it.
+    history = await encrypted_env.client.get_workflow_handle(workflow_id(call_id)).fetch_history()
+    stored = [p for e in history.events for p in _payloads(e)]
+    assert len(stored) >= 10  # the event, each step's input and result, the outcome
+    assert all(p.metadata["encoding"] == ENCODING for p in stored)
+    raw = b"".join(e.SerializeToString() for e in history.events)
+    for plaintext in ("[NAME] here", "book a checkup", "Maple Grove", "Tuesday at 2:30",
+                      "your checkup request", "clinic-demo", "slot offered"):  # fmt: skip
+        assert plaintext.encode() not in raw, plaintext
+
+
+async def test_failure_messages_are_encrypted_too(
+    encrypted_env: WorkflowEnvironment, tmp_path: Path
+) -> None:
+    acts, _ = activities(tmp_path)
+    missing = str(uuid.uuid4())
+    ev = CallEnded(call_id=missing, customer_id="clinic-demo")
+    with pytest.raises(WorkflowFailureError):
+        await run_workflow(encrypted_env, acts, Crew(), ev, workflow_id(missing))
+    history = await encrypted_env.client.get_workflow_handle(workflow_id(missing)).fetch_history()
+    # The activity's message ("no call <id>") is in the history only as an encrypted payload.
+    raw = b"".join(e.SerializeToString() for e in history.events)
+    assert f"no call {missing}".encode() not in raw
+
+
+async def test_a_worker_without_the_key_cannot_read_the_workflow(
+    encrypted_env: WorkflowEnvironment, call_id: str, tmp_path: Path
+) -> None:
+    acts, _ = activities(tmp_path)
+    ev = CallEnded(call_id=call_id, customer_id="clinic-demo")
+    await run_workflow(encrypted_env, acts, Crew(), ev, workflow_id(call_id))
+    history = await encrypted_env.client.get_workflow_handle(workflow_id(call_id)).fetch_history()
+    first = next(p for e in history.events for p in _payloads(e))
+    other = EncryptionCodec(key_id="test", key=os.urandom(32))
+    with pytest.raises(InvalidTag):
+        other.decrypt(first)
+    assert CODEC.decrypt(first).metadata["encoding"] == b"json/plain"
