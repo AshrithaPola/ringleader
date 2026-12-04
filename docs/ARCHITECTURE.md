@@ -112,8 +112,9 @@ flowchart TB
   joins the same workflow (D37).
 - **Each step retries with backoff and is idempotent.** Temporal's history lets a new worker
   resume at the step that failed; each step's own idempotency (upserts, replace-by-call) means
-  even a re-run of the whole workflow adds no rows. A stored crew result skips the crew, so a
-  call is never paid for twice.
+  even a re-run of the whole workflow adds no rows. A crew result stored for the current
+  `CREW_VERSION` skips the crew, so a call is never paid for twice by the same crew; after a
+  version bump, a re-run redoes it and replaces the row (D47).
 - **Two environments.** CrewAI pins pydantic and openai below the platform's, so the crew has
   its own uv project and its own worker. The contract between them is `postcall_models` (D34).
 - **Redacted text only,** enforced at three points: the crew's input can only be built from
