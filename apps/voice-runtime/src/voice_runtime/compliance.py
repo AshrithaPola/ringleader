@@ -8,8 +8,9 @@ over. The call record keeps the exact text and whether the opening was delivered
 finished playing before the call ended.
 """
 
+import asyncio
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Coroutine
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -18,6 +19,7 @@ from pipecat.frames.frames import (
     BotStartedSpeakingFrame,
     BotStoppedSpeakingFrame,
     InterruptionFrame,
+    TranscriptionFrame,
 )
 from pipecat.observers.base_observer import BaseObserver, FramePushed
 
@@ -100,3 +102,36 @@ class OpeningObserver(BaseObserver):
                 self._on_interrupted()
         elif isinstance(frame, BotStoppedSpeakingFrame) and r.opening_started_at:
             r.opening_finished_at = datetime.now(UTC)
+
+
+class OpeningEmergencyWatch(BaseObserver):
+    """While the caller is muted for the opening (D45), their words are still transcribed but
+    dropped. This watches those transcriptions for the deployment's escalation keywords: on a
+    match the opening is cut short and the call escalates at once (D50), instead of the caller
+    having to say it again after ~20 s of disclosures. Fires once per call."""
+
+    def __init__(
+        self,
+        record: ComplianceRecord,
+        keywords: list[str],
+        on_heard: Callable[[str], Coroutine[Any, Any, None]],
+    ) -> None:
+        super().__init__()
+        self.record = record
+        self.keywords = [k.lower() for k in keywords if k.strip()]
+        self._on_heard = on_heard
+        self._fired = False
+        self._tasks: set[asyncio.Task[None]] = set()
+
+    async def on_push_frame(self, data: FramePushed) -> None:
+        frame = data.frame
+        if self._fired or not self.keywords or self.record.opening_finished_at is not None:
+            return
+        if not isinstance(frame, TranscriptionFrame) or not data.first_push:
+            return
+        if not any(k in frame.text.lower() for k in self.keywords):
+            return
+        self._fired = True
+        task = asyncio.create_task(self._on_heard(frame.text))  # never block the pipeline
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
