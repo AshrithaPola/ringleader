@@ -310,3 +310,11 @@ def test_a_turn_with_a_safe_id_redacts_everything_else_as_before() -> None:
     r = redactor_for(HELPDESK, today=TODAY)
     said = "Ticket INC-004211. Call me at (202) 555-0143 or +1 202 555 0144."
     assert r.redact(said)[0] == "Ticket INC-004211. Call me at [PHONE] or [PHONE]."
+
+
+def test_an_impossible_date_is_judged_by_its_year(r: Redactor) -> None:
+    # "February 30th" isn't a date: a past year still reads as a birth date and is redacted,
+    # a future one as an appointment request and is kept.
+    assert r.redact("It was February 30th, 1985.")[0] == "It was [DOB]."
+    kept = "Can I come in February 30th, 2031?"
+    assert r.redact(kept)[0] == kept
