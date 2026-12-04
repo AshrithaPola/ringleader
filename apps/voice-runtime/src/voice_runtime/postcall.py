@@ -5,7 +5,8 @@ workflow id is derived from the call id, so a repeated event joins the running w
 the finished one: one workflow per call. Started inside the call's span with Temporal's tracing
 interceptor, so the post-call spans land in the call's own trace.
 
-Without TEMPORAL_ADDRESS nothing is started: local runs and tests don't need Temporal.
+Without TEMPORAL_ADDRESS nothing is started: local runs and tests don't need Temporal. With it,
+payloads are encrypted (D49): TEMPORAL_PAYLOAD_KEY is required, checked at server startup.
 """
 
 from collections.abc import Mapping
@@ -15,10 +16,11 @@ from loguru import logger
 from temporalio.client import Client
 from temporalio.common import WorkflowIDConflictPolicy, WorkflowIDReusePolicy
 from temporalio.contrib.opentelemetry import TracingInterceptor
-from temporalio.contrib.pydantic import pydantic_data_converter
+from temporalio.converter import DataConverter
 from temporalio.exceptions import WorkflowAlreadyStartedError
 
 from postcall_models import TASK_QUEUE, WORKFLOW, CallEnded, workflow_id
+from postcall_models.codec import encrypted_data_converter
 
 
 class CallEvents(Protocol):
@@ -38,19 +40,21 @@ class TemporalCallEvents:
         *,
         client: Client | None = None,
         task_queue: str = TASK_QUEUE,
+        data_converter: DataConverter | None = None,
     ) -> None:
         self.address = address
+        self.data_converter = data_converter
         self.namespace = namespace
         self.task_queue = task_queue
         self._client = client
 
     async def client(self) -> Client:
         if self._client is None:
-            assert self.address
+            assert self.address and self.data_converter
             self._client = await Client.connect(
                 self.address,
                 namespace=self.namespace,
-                data_converter=pydantic_data_converter,
+                data_converter=self.data_converter,
                 interceptors=[TracingInterceptor()],
             )
         return self._client
@@ -82,5 +86,9 @@ def call_events(env: Mapping[str, str]) -> CallEvents:
     if not address:
         return NoCallEvents()
     if address not in _events:
-        _events[address] = TemporalCallEvents(address, env.get("TEMPORAL_NAMESPACE", "default"))
+        _events[address] = TemporalCallEvents(
+            address,
+            env.get("TEMPORAL_NAMESPACE", "default"),
+            data_converter=encrypted_data_converter(env),
+        )
     return _events[address]
