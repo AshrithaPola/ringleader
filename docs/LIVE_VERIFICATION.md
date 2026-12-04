@@ -417,3 +417,23 @@ dashboards and traces only for calls made with fake details.
 - [ ] Link it from the README.
 
 **Notes:**
+
+## Step 9: a real cluster (Helm chart, D51)
+
+Needs a Kubernetes cluster with an ingress and prometheus-adapter, a Postgres with pgvector,
+Temporal, a registry, and the keys from steps 1 to 4. Follow [DEPLOYMENT.md](DEPLOYMENT.md).
+CI only proves the chart on kind with fake providers.
+
+- [ ] Install with `environment: production` and the clinic's generated values; every pod
+      ready, both hook jobs succeeded.
+- [ ] Point the Twilio number at `https://<publicBaseUrl>/twilio/voice`; a phone call works
+      through the ingress (media stream WebSocket included) and a warm transfer connects.
+- [ ] `kubectl get hpa`: the active-calls metric shows a number, not `<unknown>`.
+- [ ] Upgrade during a call (`helm upgrade` with a new tag): the call finishes, new calls go to
+      the new pod, nobody hears the apology.
+- [ ] The finished call's workflow completes; the Temporal UI shows its payloads only through
+      the codec server.
+- [ ] The dashboard, through your SSO proxy, shows the call; the admin token isn't visible in
+      the browser's network tab.
+
+**Notes:**

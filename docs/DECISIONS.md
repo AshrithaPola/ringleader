@@ -1725,3 +1725,58 @@ with the reason.
   write it's far from a problem at the measured capacity. Worth revisiting with real traffic.
 - **Merged branches on GitHub (loose end):** deleting them was refused again by this session's
   permissions. Safe to delete by hand.
+
+## D51. Deployment packaging: images, one Helm chart, a kind smoke test
+
+Night 2, item 3. Code in each app's `Dockerfile`, `deploy/helm/ringleader`, `deploy/kind`,
+`scripts/kind-smoke.sh` and `voice_runtime/helm_values.py`; the guide is
+[DEPLOYMENT.md](DEPLOYMENT.md).
+
+- **Images.** One per service, all multi-stage, non-root, base images pinned by digest
+  (tag and digest bumped together), with a `HEALTHCHECK`. The Python images keep the repo's
+  layout under `/app` because the code finds `packages/` and `deployments/` from there. The
+  runtime image bakes in the knowledge embedding model so a pod never downloads it at start;
+  the worker bakes in the large spaCy model (D32). The post-call `api` target serves both the
+  codec server and the warehouse API. The gateway's entrypoint takes `migrate`, `serve` or
+  `migrate-and-serve` (compose keeps the last).
+- **One chart for the platform**, with a runtime per customer. Postgres and Temporal are the
+  customer's, not the chart's: a healthcare customer will have its own managed, BAA-covered
+  ones, and bundling them would invite running PHI on a demo database.
+- **Per-customer values are generated from `deployment.yaml`** (`make helm-values`), not
+  written by hand: the file is validated by the runtime's loader and embedded whole, and the
+  secret keys come from the same `required_settings` the runtime checks at startup, so the
+  chart and the runtime can't disagree about what a customer needs. Committed, with a test
+  that fails when one is stale. The chart mounts each file over the image's copy, keeping the
+  knowledge docs beside it.
+- **Secrets by reference only.** The chart names Secrets and keys and injects each key with
+  `secretKeyRef` into only the components that use it (a runtime never sees the admin token
+  or another customer's keys). No values file holds a credential.
+- **Probes match the drain (D44).** Readiness on `/healthz` (503 while draining); liveness on
+  a new `/livez` that stays 200 while draining, because liveness on `/healthz` would restart a
+  pod in the middle of finishing calls. `terminationGracePeriodSeconds` is derived from the
+  drain (drain + preStop + 30 s) rather than set separately. The gateway gained `/readyz`
+  (Postgres answers).
+- **Autoscaling on calls in progress**, the `ringleader_active_calls` gauge as an HPA pods
+  metric through prometheus-adapter: CPU is a poor proxy for a voice server, whose limit is
+  event-loop latency (D44). Target 40 per pod against D44's planning figure of 50. Scale-down
+  is slow and one pod at a time because each removal drains. KEDA would also work; the HPA
+  needs nothing beyond the adapter most Prometheus setups already have.
+- **The local warehouse in a cluster** shares one ReadWriteOnce volume between the worker and
+  the warehouse API in the same pod, and the chart refuses more than one worker replica while
+  a customer uses it. A pilot convenience; Snowflake is the production sink.
+- **The warehouse API** now binds `HOST` (it was fixed to 127.0.0.1, so it couldn't serve
+  from a container) and refuses the public dev admin token outside development.
+- **The kind smoke test** builds every image and installs the whole chart in production mode
+  with fresh random secrets; the runtime uses a `smoke` image target, the real server on the
+  load test's fake providers (D44), seeded by an init container. `helm test` runs
+  `evals.smoke`: one call that must reach `verify_caller` and `find_patient_appointments` on
+  the gateway, then both dashboard proxies. It doesn't cover real providers, the ingress,
+  autoscaling or a post-call workflow.
+- **Found by the kind run, and fixed:** (1) the gateway and dashboard images named their user
+  (`node`, `101` without a group), and Kubernetes refuses `runAsNonRoot` for a non-numeric
+  user, so both now say `USER uid:gid`. (2) CrewAI creates `$HOME/.local` at import, which a
+  read-only root filesystem refuses; the crew pod gets a writable home. (3) The deployment
+  loader checks the knowledge docs beside `deployment.yaml`, so mounting the ConfigMap over the
+  whole `deployments/` directory broke every Python reader (the warehouse API answered 500, and
+  the worker would have failed its first call). Every Python pod now mounts each customer's
+  file alone (`subPath`) over the image's copy.
