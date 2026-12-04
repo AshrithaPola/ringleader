@@ -81,3 +81,29 @@ describe("several deployments in one gateway (D26)", () => {
     ).toThrow(/its own token/);
   });
 });
+
+describe("operator tokens (D50)", () => {
+  const base = { DATABASE_URL: "x", TOOL_GATEWAY_TOKEN: TOKEN, ADMIN_TOKEN: "a".repeat(32) };
+  const load = (OPERATOR_TOKENS: string) => loadConfig({ ...base, OPERATOR_TOKENS });
+
+  it("reads name=token pairs; none means decisions are off", () => {
+    expect(loadConfig(base).operators).toEqual([]);
+    expect(load(`Dana Ruiz=${"d".repeat(32)}, Sam=${"s".repeat(40)}`).operators).toEqual([
+      { name: "Dana Ruiz", token: "d".repeat(32) },
+      { name: "Sam", token: "s".repeat(40) },
+    ]);
+  });
+
+  it.each([
+    [`=${"d".repeat(32)}`, /name=token/],
+    ["Dana", /name=token/],
+    [`Da<na>=${"d".repeat(32)}`, /name=token/],
+    ["Dana=short", /at least 32/],
+    [`Dana=${TOKEN}`, /differ from every other token/],
+    [`Dana=${"a".repeat(32)}`, /differ from every other token/],
+    [`Dana=${"d".repeat(32)},Sam=${"d".repeat(32)}`, /differ from every other token/],
+    [`Dana=${"d".repeat(32)},Dana=${"e".repeat(32)}`, /listed twice/],
+  ])("refuses %s", (raw, error) => {
+    expect(() => load(raw)).toThrow(error);
+  });
+});
