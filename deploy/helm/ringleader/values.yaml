@@ -1,0 +1,142 @@
+# Ring Leader Helm chart (D51). docs/DEPLOYMENT.md walks through an install.
+#
+#   helm install ringleader deploy/helm/ringleader \
+#     -f deploy/helm/values/clinic-demo.yaml \      # generated from deployment.yaml
+#     -f my-platform-values.yaml                    # yours: images, addresses, sizes
+#
+# No secret value ever goes in a values file: every credential is read from a Kubernetes
+# Secret you create beforehand (names below; keys in docs/DEPLOYMENT.md).
+
+# Production refuses dev keys and tokens at startup. "development" only for local clusters.
+environment: production
+
+images:
+  registry: ""          # e.g. registry.example.com/ringleader; prefixed to each repository
+  tag: ""               # default: the chart's appVersion
+  pullPolicy: IfNotPresent
+  pullSecrets: []       # e.g. [{name: regcred}]
+  voiceRuntime: ringleader/voice-runtime
+  toolGateway: ringleader/tool-gateway
+  postcallWorker: ringleader/postcall-worker
+  postcallApi: ringleader/postcall-api
+  crewWorker: ringleader/crew-worker
+  dashboard: ringleader/dashboard
+
+# Kubernetes Secrets the chart reads (created by you; see docs/DEPLOYMENT.md for the keys).
+secrets:
+  database: ringleader-database               # DATABASE_URL
+  temporalCodec: ringleader-temporal-codec    # TEMPORAL_PAYLOAD_KEY [, TEMPORAL_PAYLOAD_OLD_KEYS], CODEC_SERVER_TOKEN
+  gateway: ringleader-gateway                 # ADMIN_TOKEN, OPERATOR_TOKENS
+  crew: ringleader-crew                       # the crew model's key (ANTHROPIC_API_KEY)
+  snowflake: ringleader-snowflake             # SNOWFLAKE_ACCOUNT, SNOWFLAKE_USER, rsa_key.p8 [, SNOWFLAKE_PRIVATE_KEY_PASSPHRASE]
+  # Each customer's runtime reads ringleader-customer-<id> unless customers.<id>.secret is set.
+
+temporal:
+  address: ""           # host:port of your Temporal frontend; required
+  namespace: default
+  payloadKeyId: "1"     # the id stored with each encrypted payload (D49); not a secret
+
+observability:
+  otlpEndpoint: ""      # OTLP/HTTP traces, e.g. http://tempo.monitoring:4318
+  lokiUrl: ""           # e.g. http://loki.monitoring:3100
+  logLevel: INFO        # never DEBUG in production: Pipecat logs tool arguments at DEBUG (D14)
+
+podSecurityContext:
+  runAsNonRoot: true
+  seccompProfile: { type: RuntimeDefault }
+containerSecurityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities: { drop: [ALL] }
+
+# One voice runtime per customer. The generated values file (make helm-values) fills
+# deploymentYaml, secretKeys, toolsEnabled, warehouseSink and crewSecretKeys; you add the rest.
+customers: {}
+#  clinic-demo:
+#    publicBaseUrl: https://clinic.voice.example.com   # where Twilio reaches this runtime
+#    twilioPhoneNumber: "+12025550100"                 # caller ID for warm transfers
+#    secret: ""                                        # default ringleader-customer-<id>
+#    replicas: 2                                       # when autoscaling is off
+#    ingress: { enabled: true, className: nginx, host: clinic.voice.example.com, tlsSecret: clinic-tls }
+
+# Defaults for every customer's runtime (a customer's own keys override these).
+runtime:
+  port: 8000
+  # The graceful call drain (D44): on SIGTERM a pod stops taking calls and lets live ones
+  # finish for up to this long. terminationGracePeriodSeconds is derived from it.
+  drainTimeoutSeconds: 300
+  preStopSleepSeconds: 5    # time for the endpoint removal to reach every proxy
+  replicas: 2
+  autoscaling:
+    enabled: true
+    minReplicas: 2
+    maxReplicas: 10
+    # Scale on calls in progress (the ringleader_active_calls gauge), served to the HPA as a
+    # pods metric by prometheus-adapter (rule in docs/DEPLOYMENT.md). D44 plans 50 calls per
+    # process until it is measured with real providers; 40 leaves headroom.
+    targetActiveCallsPerPod: 40
+    # Scale-down drains calls, which takes up to drainTimeoutSeconds: go slowly.
+    scaleDownStabilizationSeconds: 600
+  resources:
+    requests: { cpu: "1", memory: 1Gi }
+    limits: { memory: 2Gi }
+  ingress:
+    enabled: false
+    className: ""
+    annotations: {}     # WebSocket media streams: raise your proxy's read timeout above the longest call
+
+gateway:
+  replicas: 2
+  port: 8100
+  # An assisted-mode write holds its request for up to rollout_approval_timeout_s (D46).
+  terminationGracePeriodSeconds: 60
+  migrateJob: true      # run database migrations in a pre-install/pre-upgrade hook
+  resources:
+    requests: { cpu: 250m, memory: 256Mi }
+    limits: { memory: 512Mi }
+
+postcall:
+  enabled: true
+  worker:
+    replicas: 1         # must stay 1 while any customer uses the local warehouse (DuckDB)
+    resources:
+      requests: { cpu: 500m, memory: 1536Mi }
+      limits: { memory: 3Gi }
+  crew:
+    enabled: true
+    replicas: 1
+    fakeLlm: false      # true: the fake LLM (keyless; the kind smoke test)
+    resources:
+      requests: { cpu: 250m, memory: 512Mi }
+      limits: { memory: 1Gi }
+  # The local warehouse (a DuckDB file) when a customer's post_call.warehouse.sink is local:
+  # a volume shared by the worker and the warehouse API, in one pod. Use Snowflake in production.
+  localWarehouse:
+    size: 5Gi
+    storageClassName: ""
+  warehouseApi:
+    enabled: true       # the dashboard's QA pages (local warehouse only)
+    port: 8200
+  codecServer:
+    enabled: true
+    port: 8888
+    # Browsers call it from the Temporal UI (D49); list the UI's origin.
+    corsOrigins: ""
+    resources:
+      requests: { cpu: 50m, memory: 256Mi }
+      limits: { memory: 512Mi }
+
+dashboard:
+  enabled: true
+  port: 8080
+  replicas: 1
+  # It has no sign-in of its own (D30): put it behind your SSO proxy, never on the internet.
+  resources:
+    requests: { cpu: 50m, memory: 64Mi }
+    limits: { memory: 128Mi }
+
+# The kind smoke test only: runtimes use the smoke image (the real server on fake providers,
+# seeded demo data), so a whole install runs keyless. Never in production.
+smoke:
+  enabled: false
+  image: ringleader/voice-runtime-smoke

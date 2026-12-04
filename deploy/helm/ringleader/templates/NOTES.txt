@@ -1,0 +1,15 @@
+Ring Leader {{ .Chart.AppVersion }} is installed as "{{ .Release.Name }}" in {{ .Release.Namespace }}.
+
+Customers: {{ keys .Values.customers | sortAlpha | join ", " }}
+{{- range $id, $c := .Values.customers }}
+  {{ $id }}: runtime service {{ include "rl.name" $ }}-runtime-{{ $id }}:{{ $.Values.runtime.port }}
+{{- if not $.Values.smoke.enabled }}; Twilio's voice webhook: {{ $c.publicBaseUrl }}/twilio/voice{{ end }}
+{{- end }}
+{{- if .Values.smoke.enabled }}
+
+SMOKE MODE: fake providers and seeded demo data. Run `helm test {{ .Release.Name }}`. Never in production.
+{{- end }}
+
+Check it:   kubectl get pods -l app.kubernetes.io/instance={{ .Release.Name }}
+Dashboard:  kubectl port-forward svc/{{ include "rl.name" . }}-dashboard 8080:{{ .Values.dashboard.port }}  (behind your SSO proxy in production)
+Upgrades drain live calls for up to {{ .Values.runtime.drainTimeoutSeconds }} s per runtime pod. docs/DEPLOYMENT.md has the rest.

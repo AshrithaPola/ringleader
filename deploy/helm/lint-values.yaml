@@ -1,0 +1,5 @@
+# Placeholder platform values so `make helm-lint` can render the chart. Not for a real install.
+temporal: { address: "temporal.example.internal:7233" }
+customers:
+  clinic-demo: { publicBaseUrl: "https://clinic.voice.example.com", twilioPhoneNumber: "+12025550100" }
+  it-helpdesk-demo: { publicBaseUrl: "https://helpdesk.voice.example.com", twilioPhoneNumber: "+13125550100" }
