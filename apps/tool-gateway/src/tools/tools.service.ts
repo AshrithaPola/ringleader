@@ -73,6 +73,7 @@ export class ToolsService {
     name: string,
     callId: string | undefined,
     body: unknown,
+    callerGone?: AbortSignal,
   ): Promise<ToolResult> {
     const started = performance.now();
     if (!(TOOL_NAMES as readonly string[]).includes(name)) {
@@ -120,7 +121,7 @@ export class ToolsService {
       // Hold: check the write, queue it for an operator, wait for the decision (D46).
       const held = await this.transact(dep, tool, callId, req, key, "hold", failed, audit);
       if ("result" in held) return held.result;
-      const decision = await this.awaitDecision(held.holdId, dep.deployment);
+      const decision = await this.awaitDecision(held.holdId, dep.deployment, callerGone);
       if (decision === "rejected") {
         return failed(
           new ToolFailure(
@@ -304,11 +305,14 @@ export class ToolsService {
   /**
    * assisted: wait for an operator's decision on a held write, up to the deployment's limit.
    * Past it the write expires; an approval that lands at the same moment wins or loses on the
-   * row's status, never both (each decision only moves a row out of pending).
+   * row's status, never both (each decision only moves a row out of pending). If the runtime's
+   * request closes first (the caller hung up), the write expires as caller_gone (D50): nobody
+   * is on the line to hear it was made, so a later approval can't make it.
    */
   private async awaitDecision(
     id: string,
     d: DeploymentContext["deployment"],
+    callerGone?: AbortSignal,
   ): Promise<"approved" | "rejected" | "expired"> {
     const deadline = performance.now() + (d.rollout_approval_timeout_s ?? 45) * 1000;
     for (;;) {
@@ -318,11 +322,12 @@ export class ToolsService {
       );
       const status = rows[0]?.status;
       if (status === "approved" || status === "rejected" || status === "expired") return status;
-      if (performance.now() >= deadline) {
+      const why = callerGone?.aborted ? "caller_gone" : performance.now() >= deadline ? "timeout" : null;
+      if (why) {
         await this.pool.query(
-          `update pending_writes set status = 'expired', decided_at = now(), decided_by = 'timeout'
+          `update pending_writes set status = 'expired', decided_at = now(), decided_by = $2
             where id = $1 and status = 'pending'`,
-          [id],
+          [id, why],
         );
         continue; // re-read: an approval may have just won
       }
