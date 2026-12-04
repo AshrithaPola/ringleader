@@ -28,6 +28,12 @@ WORKFLOW = "PostCallWorkflow"
 TASK_QUEUE = "postcall"
 CREW_TASK_QUEUE = "postcall-crew"  # the crew's own worker, in its own environment (D34)
 CREW_ACTIVITY = "run_crew"
+# Stored with every crew result. Bump it when a prompt, the crew's model or an output model
+# changes: a re-run reuses a stored result only when its version is this one, so a bump makes
+# the next run of each call pay for the crew again, and old and new results stay apart in the
+# warehouse. Here, not in the crew, so the worker that decides to skip and the crew that writes
+# the version always agree.
+CREW_VERSION: Final = "crew-1"
 
 
 def workflow_id(call_id: str) -> str:
@@ -207,6 +213,7 @@ __all__ = [
     "CHECK_ID",
     "CREW_ACTIVITY",
     "CREW_TASK_QUEUE",
+    "CREW_VERSION",
     "REDACTED_BY_BOTH",
     "TASK_QUEUE",
     "WORKFLOW",
