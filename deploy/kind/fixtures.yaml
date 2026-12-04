@@ -1,5 +1,6 @@
 # The kind smoke test's stand-ins for what a customer provides: Postgres with pgvector, and a
-# Temporal dev server. Throwaway, in-memory, never for anything real.
+# Temporal dev server. Throwaway, in-memory, never for anything real. Their images start as
+# root (Postgres drops to its own user after initdb), hence the nosemgrep on runAsNonRoot.
 apiVersion: apps/v1
 kind: Deployment
 metadata: { name: postgres, labels: { app: postgres } }
@@ -7,9 +8,10 @@ spec:
   selector: { matchLabels: { app: postgres } }
   template:
     metadata: { labels: { app: postgres } }
-    spec:
+    spec:  # nosemgrep
       containers:
         - name: postgres
+          securityContext: { allowPrivilegeEscalation: false }
           image: pgvector/pgvector:0.8.4-pg18-trixie
           env:
             - { name: POSTGRES_USER, value: ringleader }
@@ -35,9 +37,10 @@ spec:
   selector: { matchLabels: { app: temporal } }
   template:
     metadata: { labels: { app: temporal } }
-    spec:
+    spec:  # nosemgrep
       containers:
         - name: temporal
+          securityContext: { allowPrivilegeEscalation: false }
           image: temporalio/temporal:1.10.1
           args: [server, start-dev, --ip, 0.0.0.0, --headless]
           ports: [{ containerPort: 7233 }]
