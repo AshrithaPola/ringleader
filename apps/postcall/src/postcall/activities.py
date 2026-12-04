@@ -1,6 +1,7 @@
 """The post-call workflow's steps (D37), each a Temporal activity, each safe to run twice.
 
-    load_transcript  the call, its tool events, and any crew result already stored
+    load_transcript  the call, its tool events, and a crew result already stored for the
+                     current CREW_VERSION (an older version's result is redone)
     redact           the Presidio pass (D28) -> redacted_transcripts; returns the crew's input,
                      built only from text both passes have redacted
     run_crew         not here: the crew's own worker, in its own environment (D34)
@@ -25,7 +26,7 @@ from postcall.presidio_pass import PresidioPass
 from postcall.run import deployments as repo_deployments
 from postcall.warehouse import WarehouseSink, sink_for
 from postcall.warehouse.tables import CallLoad, CallRow, ToolRow, TurnRow
-from postcall_models import CallEnded, CrewInput, CrewResult, ToolEvent, Turn
+from postcall_models import CREW_VERSION, CallEnded, CrewInput, CrewResult, ToolEvent, Turn
 from voice_runtime.config import Deployment
 from voice_runtime.redaction import Redactor, redactor_for
 
@@ -34,7 +35,9 @@ class LoadedCall(BaseModel):
     call: CallRow
     turns: int
     tool_events: list[ToolRow]
-    existing: CrewResult | None  # stored by an earlier run: the crew is not paid for twice
+    # Stored by an earlier run for the current crew version: the crew is not paid for twice.
+    # A result from another version is not reused, so a crew change reaches re-runs.
+    existing: CrewResult | None
 
 
 def _not_retryable(kind: str, message: str) -> ApplicationError:
@@ -48,8 +51,10 @@ class PostCallActivities:
         env: Mapping[str, str],
         deployments: Callable[[], dict[str, Deployment]] = repo_deployments,
         sinks: Callable[[Deployment, Mapping[str, str]], WarehouseSink] = sink_for,
+        crew_version: str = CREW_VERSION,
     ) -> None:
         self.dsn = dsn
+        self.crew_version = crew_version
         self.env = env
         self.deployments = deployments
         self.sinks = sinks
@@ -100,7 +105,8 @@ class PostCallActivities:
                 (ev.call_id,),
             ).fetchone()
             stored = conn.execute(
-                "select result from call_analyses where call_id = %s", (ev.call_id,)
+                "select result from call_analyses where call_id = %s and crew_version = %s",
+                (ev.call_id, self.crew_version),
             ).fetchone()
             return LoadedCall(
                 call=call,
