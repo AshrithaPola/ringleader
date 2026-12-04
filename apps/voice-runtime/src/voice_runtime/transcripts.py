@@ -53,6 +53,13 @@ class Transcript:
         self.turns.append(turn)
         return turn
 
+    def add_spoken(self, text: str, kind: str) -> Turn:
+        """A line the flow speaks straight to TTS (the assisted hold line, D46), which the
+        aggregators never see either: an agent turn marked metadata[kind]."""
+        turn = Turn("agent", text, datetime.now(UTC), metadata={kind: True})
+        self.turns.append(turn)
+        return turn
+
     def note_guardrail(self, event: dict[str, Any]) -> None:
         self.note("guardrail", event)
 
