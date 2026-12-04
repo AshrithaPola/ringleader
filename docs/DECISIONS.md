@@ -1595,3 +1595,22 @@ dashboard's **Approvals** page.
   approved it; the gateway doesn't know the call ended). The dashboard refreshes every 2 s and
   has no notification, so assisted mode needs someone watching the page. The hold line isn't in
   the transcript yet (same cause as the opening before D45).
+
+## D47. A stored crew result is reused only for the current crew version
+
+Night 2, item 1a. `CREW_VERSION` moved from the crew into `postcall_models`, and
+`load_transcript` reuses a stored `call_analyses` row only when its `crew_version` is that one.
+
+- **Why.** The version was already stored with every result (and in the warehouse), but a
+  re-run skipped the crew whenever any result existed. So after a prompt or model change, a
+  backfill kept the old results and the version column said so, which made the bump useless
+  for anything but telling old rows apart.
+- **One constant, in the contract.** The worker that decides to skip and the crew that stamps
+  the result run in different environments (D34). With the constant in the shared package they
+  can't disagree, as long as both are deployed from the same commit. If they aren't (a crew
+  worker newer than the post-call worker), every re-run pays for the crew again until the
+  other worker catches up: wasteful but correct, never a stale result kept.
+- **What a bump costs.** Every call whose workflow is re-run after a bump goes through the crew
+  again (about $0.0008 a call, D34). Calls aren't re-run on their own: a bump changes only the
+  calls someone backfills. The new row replaces the old one (upsert), so `call_analyses` and
+  the warehouse keep one result per call; the old one isn't kept.
