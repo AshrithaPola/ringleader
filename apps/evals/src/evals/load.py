@@ -234,7 +234,7 @@ async def one_call(base: str, lines: list[str], caller: str) -> CallResult:
     """One caller, start to hang-up, at real-time pace."""
     result = CallResult(started=time.monotonic())
     call_sid = "CA" + uuid.uuid4().hex
-    url = base.replace("http://", "ws://") + "/twilio/stream"
+    url = base.replace("http", "ws", 1) + "/twilio/stream"  # https -> wss
     state = {"speech": 0, "last_audio": 0.0, "audio_count": 0}
     try:
         async with websockets.connect(url, max_size=None) as ws:
