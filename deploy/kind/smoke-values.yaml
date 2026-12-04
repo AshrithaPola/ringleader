@@ -1,0 +1,22 @@
+# The kind smoke test (make kind-smoke): the whole chart, keyless. With
+# -f deploy/helm/values/clinic-demo.yaml. Production checks stay on: every key and token
+# is a fresh random one from scripts/kind-smoke.sh, never a dev default.
+environment: production
+smoke: { enabled: true, image: ringleader/voice-runtime-smoke }
+images: { tag: smoke, pullPolicy: Never }
+temporal: { address: "temporal:7233" }
+runtime:
+  replicas: 1                     # one pod, so the smoke test reads its metrics
+  autoscaling: { enabled: false }
+  drainTimeoutSeconds: 30
+  resources:
+    requests: { cpu: 100m, memory: 512Mi }
+    limits: { memory: 2Gi }
+gateway:
+  replicas: 1
+  resources: { requests: { cpu: 50m, memory: 128Mi }, limits: { memory: 512Mi } }
+postcall:
+  worker: { resources: { requests: { cpu: 100m, memory: 512Mi }, limits: { memory: 2Gi } } }
+  crew: { fakeLlm: true, resources: { requests: { cpu: 50m, memory: 256Mi }, limits: { memory: 1Gi } } }
+  localWarehouse: { size: 1Gi }
+  codecServer: { resources: { requests: { cpu: 20m, memory: 128Mi }, limits: { memory: 512Mi } } }
