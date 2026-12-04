@@ -2,7 +2,7 @@
 import { randomUUID } from "node:crypto";
 import request from "supertest";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { type Fixture, setup } from "./fixture.js";
+import { type Fixture, setup, TOKEN } from "./fixture.js";
 
 const ADMIN = "admin-rollout-token-0123456789abcdef0123";
 const DANA = "operator-dana-token-0123456789abcdef0123";
@@ -190,6 +190,30 @@ describe("shadow", () => {
 });
 
 describe("assisted", () => {
+  it("stops holding when the caller hangs up, so a later approval writes nothing (D50)", async () => {
+    const callId = await assisted.verifiedCall("jordan");
+    const body = { slot_id: assisted.slots.tue10, idempotency_key: key() };
+    // The runtime's tool call is cancelled when the call ends: its request closes early.
+    const hungUp = request(assisted.app.getHttpServer())
+      .post("/tools/book_appointment")
+      .set("X-Call-Id", callId)
+      .set("Authorization", `Bearer ${TOKEN}`)
+      .timeout(400)
+      .send(body)
+      .then(
+        () => "answered",
+        (e: { timeout?: number }) => (e.timeout ? "aborted" : "error"),
+      );
+    const id = await pendingFor(assisted, callId);
+    expect(await hungUp).toBe("aborted");
+    for (let i = 0; i < 50 && (await rows(assisted, callId))[0]?.status === "pending"; i++) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    expect((await rows(assisted, callId))[0]).toMatchObject({ status: "expired", decided_by: "caller_gone" });
+    expect((await admin(assisted).decide(id, "approve", {}, DANA)).status).toBe(400); // too late
+    expect(await appointments(assisted, callId)).toEqual([]);
+  });
+
   it("holds the write until an operator approves, then makes it", async () => {
     const callId = await assisted.verifiedCall("jordan");
     const body = { slot_id: assisted.slots.tue10, idempotency_key: key() };
