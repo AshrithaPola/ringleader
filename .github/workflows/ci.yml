@@ -108,3 +108,24 @@ jobs:
       - run: npm ci --prefix apps/dashboard --no-audit --no-fund
       - run: npm --prefix apps/dashboard test
       - run: npm --prefix apps/dashboard run build
+
+  # Deployment packaging (D51): lint and render the Helm chart, then build every production
+  # image, install the chart in a kind cluster and run one keyless call through it (helm test).
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      KIND_VERSION: v0.33.0
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - name: Tools
+        run: |
+          if ! kind version 2>/dev/null | grep -q "$KIND_VERSION"; then
+            curl -fsSLo kind "https://kind.sigs.k8s.io/dl/$KIND_VERSION/kind-linux-amd64"
+            sudo install -m 0755 kind /usr/local/bin/kind && rm kind
+          fi
+          kind version; helm version --short; kubectl version --client
+      - name: Helm lint and render (both customers, and the smoke values)
+        run: make helm-lint
+      - name: kind smoke test (every image, the whole chart, fake providers)
+        run: make kind-smoke

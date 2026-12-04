@@ -1,0 +1,45 @@
+# Embeds each customer's knowledge docs into pgvector (D40) after every install and upgrade.
+# Idempotent: unchanged docs are skipped, removed ones retired. The docs ship in the runtime
+# image beside each deployment.yaml.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "rl.name" . }}-knowledge-index
+  labels: {{- include "rl.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/hook: post-install,post-upgrade
+    helm.sh/hook-weight: "0"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 3
+  activeDeadlineSeconds: 900
+  template:
+    metadata:
+      labels: {{- include "rl.selector" (dict "ctx" $ "component" "knowledge-index") | nindent 8 }}
+    spec:
+      {{- include "rl.podSecurity" . | nindent 6 }}
+      restartPolicy: Never
+      containers:
+        - name: knowledge-index
+          image: {{ include "rl.image" (dict "ctx" $ "repo" .Values.images.voiceRuntime) }}
+          imagePullPolicy: {{ .Values.images.pullPolicy }}
+          command:
+            - python
+            - -m
+            - voice_runtime.knowledge
+            - index
+            {{- range $id, $c := .Values.customers }}
+            - deployments/{{ $id }}/deployment.yaml
+            {{- end }}
+          env: {{- include "rl.databaseEnv" . | nindent 12 }}
+          resources:
+            requests: { cpu: 500m, memory: 1Gi }
+            limits: { memory: 2Gi }
+          securityContext: {{- toYaml .Values.containerSecurityContext | nindent 12 }}
+          volumeMounts:
+            {{- include "rl.deploymentMounts" . | nindent 12 }}
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - name: deployments
+          configMap: { name: {{ include "rl.name" . }}-deployments }
+        - { name: tmp, emptyDir: {} }

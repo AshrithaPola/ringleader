@@ -1,0 +1,53 @@
+# The kind smoke test's stand-ins for what a customer provides: Postgres with pgvector, and a
+# Temporal dev server. Throwaway, in-memory, never for anything real.
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: postgres, labels: { app: postgres } }
+spec:
+  selector: { matchLabels: { app: postgres } }
+  template:
+    metadata: { labels: { app: postgres } }
+    spec:
+      containers:
+        - name: postgres
+          image: pgvector/pgvector:0.8.4-pg18-trixie
+          env:
+            - { name: POSTGRES_USER, value: ringleader }
+            - { name: POSTGRES_DB, value: ringleader }
+            - name: POSTGRES_PASSWORD
+              valueFrom: { secretKeyRef: { name: smoke-postgres, key: password } }
+          ports: [{ containerPort: 5432 }]
+          readinessProbe:
+            exec: { command: [pg_isready, -U, ringleader] }
+            periodSeconds: 2
+---
+apiVersion: v1
+kind: Service
+metadata: { name: postgres }
+spec:
+  selector: { app: postgres }
+  ports: [{ port: 5432 }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: temporal, labels: { app: temporal } }
+spec:
+  selector: { matchLabels: { app: temporal } }
+  template:
+    metadata: { labels: { app: temporal } }
+    spec:
+      containers:
+        - name: temporal
+          image: temporalio/temporal:1.10.1
+          args: [server, start-dev, --ip, 0.0.0.0, --headless]
+          ports: [{ containerPort: 7233 }]
+          readinessProbe:
+            tcpSocket: { port: 7233 }
+            periodSeconds: 2
+---
+apiVersion: v1
+kind: Service
+metadata: { name: temporal }
+spec:
+  selector: { app: temporal }
+  ports: [{ port: 7233 }]

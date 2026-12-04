@@ -54,7 +54,7 @@ installed locally.
   held only ciphertext, and the codec server decoded the result. My local `uv sync` had dropped
   the large spaCy model, so the first attempt failed in redact (showing as "Encoded failure" in
   Temporal); `make worker` reinstalls it. Local `.env` got the dev key lines.
-- **2, review fixes** (branch `review-fixes`, PR #37, D50). Fixed, each with tests: decisions
+- **2, review fixes** (branch `review-fixes`, **merged** as PR #37 after CI passed on its final commit, D50). Fixed, each with tests: decisions
   on staged-rollout writes need a person's own operator token (`OPERATOR_TOKENS`), and their
   name is `decided_by`; an assisted hold ends as `caller_gone` when the runtime's request closes,
   so a later approval writes nothing (the test fails without the fix); the Approvals tab title
@@ -64,6 +64,21 @@ installed locally.
   reasons in D50: D44 capacity (real providers), D43's 9-word run (deliberate), D42's BAA
   (contract), polling vs LISTEN/NOTIFY. Deleting the five merged gap-pass branches was refused
   again by this session's permissions. Local: Python 664, gateway 130, dashboard 19, evals pass.
+
+- **Resumed run (2026-12-04):** the previous run had stopped with #37 open (green on its head
+  commit, now merged) and item 3's Dockerfiles uncommitted on a branch cut from a stale
+  `main`; they were moved onto the current `main` and checked before committing.
+- **3, deployment packaging** (branch `deployment-packaging`, D51). Production Dockerfiles for
+  every service (multi-stage, non-root, digest-pinned, healthchecks; all seven images built
+  locally and checked to run as non-root). One Helm chart (`deploy/helm/ringleader`): a
+  runtime per customer from values generated out of `deployment.yaml` (`make helm-values`,
+  with a staleness test), Secrets by reference only, readiness/liveness/startup probes,
+  `terminationGracePeriodSeconds` derived from the call drain, an HPA on active calls per pod,
+  PDBs, migrate and knowledge-index hook jobs. Code changes it needed, each with tests: the
+  runtime's `/livez` (liveness on `/healthz` would restart a draining pod), the gateway's
+  `/readyz`, the warehouse API binding `HOST` and refusing the dev token in production, and
+  `evals.smoke` (one fake call through a deployed platform). CI gets a `deploy` job: helm lint
+  and render, then `make kind-smoke`. docs/DEPLOYMENT.md for a customer's platform team.
 
 ## Paused (2026-11-28)
 

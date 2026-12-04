@@ -133,7 +133,7 @@ def _server_main(args: argparse.Namespace) -> None:
     async def load_stats(reset: bool = False) -> dict[str, float]:
         return stats.read(reset=reset)
 
-    config = uvicorn.Config(app, host="127.0.0.1", port=args.port, access_log=False,
+    config = uvicorn.Config(app, host=args.host, port=args.port, access_log=False,
                             log_level="warning")  # fmt: skip
     DrainingServer(config, app.state.calls, args.drain_timeout_s).run()
 
@@ -485,14 +485,22 @@ def main(argv: list[str] | None = None) -> int:
         parser = argparse.ArgumentParser()
         parser.add_argument("serve")
         parser.add_argument("--port", type=int, required=True)
+        parser.add_argument("--host", default="127.0.0.1")  # 0.0.0.0 in the smoke image
         parser.add_argument("--gateway", required=True)
-        parser.add_argument("--patient-name", required=True)
-        parser.add_argument("--patient-dob", required=True)
+        parser.add_argument("--patient-name")
+        parser.add_argument("--patient-dob")
+        # The kind smoke test (evals.smoke): the seeded patient, read from DATABASE_URL.
+        parser.add_argument("--patient-from-db", action="store_true")
         for name, default in (("endpoint-ms", 300), ("llm-ttft-ms", 350), ("llm-jitter-ms", 100),
                               ("tts-ttfb-ms", 150), ("drain-timeout-s", 300),
                               ("speech-cps", CHARS_PER_SECOND)):  # fmt: skip
             parser.add_argument(f"--{name}", type=float, default=default)
-        _server_main(parser.parse_args(argv))
+        args = parser.parse_args(argv)
+        if args.patient_from_db:
+            args.patient_name, args.patient_dob, _ = seeded_patient(os.environ["DATABASE_URL"])
+        elif not (args.patient_name and args.patient_dob):
+            parser.error("--patient-name and --patient-dob, or --patient-from-db")
+        _server_main(args)
         return 0
     parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     parser.add_argument("--calls", default="1,10,25", help="concurrent calls per level")

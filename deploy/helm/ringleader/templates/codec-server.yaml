@@ -1,0 +1,65 @@
+{{- if and .Values.postcall.enabled .Values.postcall.codecServer.enabled }}
+{{- $name := printf "%s-codec-server" (include "rl.name" .) -}}
+{{- $sel := dict "ctx" $ "component" "codec-server" -}}
+# Decrypts Temporal payloads for the Temporal UI (D49). Called from operators' browsers with
+# CODEC_SERVER_TOKEN; expose it only where your Temporal UI's users can reach it.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels: {{- include "rl.labels" . | nindent 4 }}
+    app.kubernetes.io/component: codec-server
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {{- include "rl.selector" $sel | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "rl.selector" $sel | nindent 8 }}
+    spec:
+      {{- include "rl.podSecurity" . | nindent 6 }}
+      containers:
+        - name: codec-server
+          image: {{ include "rl.image" (dict "ctx" $ "repo" .Values.images.postcallApi) }}
+          imagePullPolicy: {{ .Values.images.pullPolicy }}
+          command: [python, -m, postcall.codec_server]
+          ports: [{ name: http, containerPort: {{ .Values.postcall.codecServer.port }} }]
+          env:
+            {{- include "rl.commonEnv" . | nindent 12 }}
+            - name: HOST
+              value: 0.0.0.0
+            - name: CODEC_SERVER_PORT
+              value: {{ .Values.postcall.codecServer.port | quote }}
+            {{- with .Values.postcall.codecServer.corsOrigins }}
+            - name: CODEC_CORS_ORIGINS
+              value: {{ . | quote }}
+            {{- end }}
+            - name: TEMPORAL_PAYLOAD_KEY_ID
+              value: {{ .Values.temporal.payloadKeyId | quote }}
+            - name: TEMPORAL_PAYLOAD_KEY
+              valueFrom: { secretKeyRef: { name: {{ .Values.secrets.temporalCodec }}, key: TEMPORAL_PAYLOAD_KEY } }
+            - name: TEMPORAL_PAYLOAD_OLD_KEYS
+              valueFrom: { secretKeyRef: { name: {{ .Values.secrets.temporalCodec }}, key: TEMPORAL_PAYLOAD_OLD_KEYS, optional: true } }
+            - name: CODEC_SERVER_TOKEN
+              valueFrom: { secretKeyRef: { name: {{ .Values.secrets.temporalCodec }}, key: CODEC_SERVER_TOKEN } }
+          readinessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 15
+            failureThreshold: 4
+          resources: {{- toYaml .Values.postcall.codecServer.resources | nindent 12 }}
+          securityContext: {{- toYaml .Values.containerSecurityContext | nindent 12 }}
+          volumeMounts: [{ name: tmp, mountPath: /tmp }]
+      volumes: [{ name: tmp, emptyDir: {} }]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels: {{- include "rl.labels" . | nindent 4 }}
+spec:
+  selector: {{- include "rl.selector" $sel | nindent 4 }}
+  ports: [{ name: http, port: {{ .Values.postcall.codecServer.port }}, targetPort: http }]
+{{- end }}

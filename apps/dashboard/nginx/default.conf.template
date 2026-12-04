@@ -1,0 +1,37 @@
+# The operator dashboard in production (D30): the built app, and the same two proxies as the
+# Vite dev server. The admin token is added here, server-side, so it never reaches the browser
+# or the bundle. A person's operator token (D50) comes from the browser and is passed through.
+# Filled in at start by the image's envsubst step from ADMIN_TOKEN, GATEWAY_URL and
+# WAREHOUSE_API_URL. Put the dashboard behind your SSO proxy: it has no sign-in of its own.
+server {
+    listen 8080;
+    server_name _;
+    root /usr/share/nginx/html;
+    server_tokens off;
+
+    add_header X-Content-Type-Options nosniff always;
+    add_header X-Frame-Options DENY always;
+    add_header Referrer-Policy no-referrer always;
+    add_header Content-Security-Policy "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'" always;
+
+    location = /healthz {
+        access_log off;
+        default_type text/plain;
+        return 200 "ok\n";
+    }
+
+    location /api/warehouse/ {
+        proxy_pass ${WAREHOUSE_API_URL}/warehouse/;
+        proxy_set_header Authorization "Bearer ${ADMIN_TOKEN}";
+        proxy_set_header X-Operator-Token "";
+    }
+
+    location /api/ {
+        proxy_pass ${GATEWAY_URL}/;
+        proxy_set_header Authorization "Bearer ${ADMIN_TOKEN}";
+    }
+
+    location / {
+        try_files $uri /index.html;
+    }
+}

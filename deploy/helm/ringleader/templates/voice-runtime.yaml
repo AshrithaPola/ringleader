@@ -1,0 +1,197 @@
+{{- range $id, $c := .Values.customers }}
+{{- $r := mergeOverwrite (deepCopy $.Values.runtime) (omit $c "deploymentYaml" "secretKeys" "toolsEnabled" "warehouseSink" "crewSecretKeys" "publicBaseUrl" "twilioPhoneNumber" "secret") }}
+{{- $name := printf "%s-runtime-%s" (include "rl.name" $) $id | trunc 63 | trimSuffix "-" }}
+{{- $sel := dict "ctx" $ "component" (printf "runtime-%s" $id) }}
+{{- $smoke := $.Values.smoke.enabled }}
+{{- $secret := include "rl.customerSecret" (dict "id" $id "customer" $c) }}
+---
+# {{ $id }}'s voice runtime: Twilio webhooks and media streams, one Pipecat pipeline per call.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels: {{- include "rl.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: runtime-{{ $id }}
+    ringleader.dev/customer: {{ $id }}
+spec:
+  {{- if not $r.autoscaling.enabled }}
+  replicas: {{ $r.replicas }}
+  {{- end }}
+  selector:
+    matchLabels: {{- include "rl.selector" $sel | nindent 6 }}
+  strategy:
+    type: RollingUpdate
+    # Old pods drain their calls (up to drainTimeoutSeconds) while new ones take the new calls.
+    rollingUpdate: { maxSurge: 1, maxUnavailable: 0 }
+  template:
+    metadata:
+      labels: {{- include "rl.selector" $sel | nindent 8 }}
+        ringleader.dev/customer: {{ $id }}
+      annotations:
+        checksum/deployments: {{ include (print $.Template.BasePath "/deployments-configmap.yaml") $ | sha256sum }}
+        prometheus.io/scrape: "true"
+        prometheus.io/port: {{ $r.port | quote }}
+        prometheus.io/path: /metrics
+    spec:
+      {{- include "rl.podSecurity" $ | nindent 6 }}
+      # The drain, the preStop pause, and a margin to exit: Kubernetes must not kill a pod
+      # that is still finishing calls (D44).
+      terminationGracePeriodSeconds: {{ add $r.drainTimeoutSeconds $r.preStopSleepSeconds 30 }}
+      {{- if $smoke }}
+      initContainers:
+        # Smoke only: the synthetic demo data (idempotent), so a call can verify a patient.
+        - name: seed
+          image: {{ include "rl.image" (dict "ctx" $ "repo" $.Values.smoke.image) }}
+          imagePullPolicy: {{ $.Values.images.pullPolicy }}
+          command: [python, scripts/seed/seed.py, deployments/{{ $id }}/deployment.yaml]
+          env: {{- include "rl.databaseEnv" $ | nindent 12 }}
+          securityContext: {{- toYaml $.Values.containerSecurityContext | nindent 12 }}
+          volumeMounts:
+            - { name: deployments, mountPath: /app/deployments/{{ $id }}/deployment.yaml, subPath: {{ $id }}.yaml }
+            - { name: tmp, mountPath: /tmp }
+      {{- end }}
+      containers:
+        - name: runtime
+          {{- if $smoke }}
+          image: {{ include "rl.image" (dict "ctx" $ "repo" $.Values.smoke.image) }}
+          # The fake voice speaks 4x faster, as in the load tests: the clinic's opening
+          # (disclosures included) would otherwise outlast the caller's 20 s wait.
+          args: [python, -m, evals.load, serve, --host, 0.0.0.0, --port, {{ $r.port | quote }},
+                 --gateway, {{ include "rl.gatewayUrl" $ }}, --patient-from-db,
+                 --drain-timeout-s, {{ $r.drainTimeoutSeconds | quote }}, --speech-cps, "60"]
+          {{- else }}
+          image: {{ include "rl.image" (dict "ctx" $ "repo" $.Values.images.voiceRuntime) }}
+          {{- end }}
+          imagePullPolicy: {{ $.Values.images.pullPolicy }}
+          ports: [{ name: http, containerPort: {{ $r.port }} }]
+          env:
+            {{- include "rl.commonEnv" $ | nindent 12 }}
+            - name: DEPLOYMENT
+              value: deployments/{{ $id }}/deployment.yaml
+            - name: HOST
+              value: 0.0.0.0
+            - name: PORT
+              value: {{ $r.port | quote }}
+            - name: DRAIN_TIMEOUT_S
+              value: {{ $r.drainTimeoutSeconds | quote }}
+            - name: OTEL_SERVICE_NAME
+              value: voice-runtime
+            {{- include "rl.databaseEnv" $ | nindent 12 }}
+            {{- if $smoke }}
+            - name: TOOL_GATEWAY_TOKEN
+              valueFrom: { secretKeyRef: { name: {{ $secret }}, key: TOOL_GATEWAY_TOKEN } }
+            {{- else }}
+            {{- include "rl.temporalEnv" $ | nindent 12 }}
+            - name: PUBLIC_BASE_URL
+              value: {{ $c.publicBaseUrl | quote }}
+            - name: TWILIO_PHONE_NUMBER
+              value: {{ $c.twilioPhoneNumber | quote }}
+            {{- if $c.toolsEnabled }}
+            - name: TOOL_GATEWAY_URL
+              value: {{ include "rl.gatewayUrl" $ }}
+            {{- end }}
+            {{- range $c.secretKeys }}
+            - name: {{ . }}
+              valueFrom: { secretKeyRef: { name: {{ $secret }}, key: {{ . }} } }
+            {{- end }}
+            {{- end }}
+          # Ready only while taking calls: /healthz turns 503 the moment a drain starts, so no
+          # new call is routed here. Alive while draining: /livez stays 200.
+          readinessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 5
+            failureThreshold: 2
+          livenessProbe:
+            httpGet: { path: /livez, port: http }
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 6
+          startupProbe:
+            httpGet: { path: /livez, port: http }
+            periodSeconds: 2
+            failureThreshold: 60
+          lifecycle:
+            preStop:
+              exec: { command: [sleep, {{ $r.preStopSleepSeconds | quote }}] }
+          resources: {{- toYaml $r.resources | nindent 12 }}
+          securityContext: {{- toYaml $.Values.containerSecurityContext | nindent 12 }}
+          volumeMounts:
+            # Only the yaml is replaced; the image's knowledge docs stay beside it.
+            - { name: deployments, mountPath: /app/deployments/{{ $id }}/deployment.yaml, subPath: {{ $id }}.yaml }
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - name: deployments
+          configMap: { name: {{ include "rl.name" $ }}-deployments }
+        - { name: tmp, emptyDir: {} }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels: {{- include "rl.labels" $ | nindent 4 }}
+spec:
+  selector: {{- include "rl.selector" $sel | nindent 4 }}
+  ports: [{ name: http, port: {{ $r.port }}, targetPort: http }]
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $name }}
+  labels: {{- include "rl.labels" $ | nindent 4 }}
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels: {{- include "rl.selector" $sel | nindent 6 }}
+{{- if $r.autoscaling.enabled }}
+---
+# Scales on calls in progress per pod (ringleader_active_calls through prometheus-adapter).
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: {{ $name }}
+  labels: {{- include "rl.labels" $ | nindent 4 }}
+spec:
+  scaleTargetRef: { apiVersion: apps/v1, kind: Deployment, name: {{ $name }} }
+  minReplicas: {{ $r.autoscaling.minReplicas }}
+  maxReplicas: {{ $r.autoscaling.maxReplicas }}
+  metrics:
+    - type: Pods
+      pods:
+        metric: { name: ringleader_active_calls }
+        target: { type: AverageValue, averageValue: {{ $r.autoscaling.targetActiveCallsPerPod | quote }} }
+  behavior:
+    scaleUp:
+      stabilizationWindowSeconds: 0
+      policies: [{ type: Pods, value: 2, periodSeconds: 60 }]
+    scaleDown:
+      # Each removed pod drains its calls first; one at a time, after a quiet spell.
+      stabilizationWindowSeconds: {{ $r.autoscaling.scaleDownStabilizationSeconds }}
+      policies: [{ type: Pods, value: 1, periodSeconds: 300 }]
+{{- end }}
+{{- if and $r.ingress.enabled (not $smoke) }}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ $name }}
+  labels: {{- include "rl.labels" $ | nindent 4 }}
+  {{- with $r.ingress.annotations }}
+  annotations: {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- with $r.ingress.className }}
+  ingressClassName: {{ . }}
+  {{- end }}
+  {{- with $r.ingress.tlsSecret }}
+  tls: [{ hosts: [{{ required (printf "customers.%s.ingress.host" $id) $r.ingress.host | quote }}], secretName: {{ . }} }]
+  {{- end }}
+  rules:
+    - host: {{ required (printf "customers.%s.ingress.host is required with ingress.enabled" $id) $r.ingress.host | quote }}
+      http:
+        paths:
+          # Only Twilio's routes are public: /healthz and /metrics stay in the cluster.
+          - path: /twilio
+            pathType: Prefix
+            backend: { service: { name: {{ $name }}, port: { name: http } } }
+{{- end }}
+{{- end }}

@@ -1,0 +1,354 @@
+# Generated from deployments/clinic-demo/deployment.yaml by `make helm-values`.
+# Edit that file and rerun; don't edit this one. Secret values are never here:
+# docs/DEPLOYMENT.md lists the Kubernetes Secrets to create.
+customers:
+  clinic-demo:
+    secretKeys:
+    - DEEPGRAM_API_KEY
+    - ANTHROPIC_API_KEY
+    - OPENAI_API_KEY
+    - TWILIO_ACCOUNT_SID
+    - TWILIO_AUTH_TOKEN
+    - TOOL_GATEWAY_TOKEN
+    toolsEnabled: true
+    warehouseSink: local
+    crewSecretKeys:
+    - ANTHROPIC_API_KEY
+    deploymentYaml: |
+      # Maple Grove Family Clinic — fictional demo customer. All names and numbers are fake.
+      # Validate: uv run python -m voice_runtime.config deployments/clinic-demo/deployment.yaml
+      schema_version: 1
+
+      customer:
+        id: clinic-demo
+        name: Maple Grove Family Clinic
+        vertical: healthcare
+
+      agent:
+        persona_name: Ava
+        language: en-US
+        greeting: >-
+          Thanks for calling Maple Grove Family Clinic, this is Ava, the clinic's virtual assistant.
+          I can help you book, change, or cancel an appointment. How can I help today?
+        system_prompt: |
+          You are Ava, the phone assistant for Maple Grove Family Clinic, a primary care practice.
+          You are speaking on a phone call, so:
+          - Keep replies to one or two short sentences. Ask one question at a time.
+          - Never use lists, markdown, emojis or abbreviations that read badly aloud.
+          - Say dates as "Tuesday, March 4th at 2:30 PM", never as numbers.
+
+          You can help callers book, reschedule or cancel appointments, and answer questions
+          about the clinic using only the FAQ facts you are given. Before changing or discussing
+          an existing appointment, the caller must give their full name and date of birth.
+
+          You must never give medical advice, diagnose, or comment on symptoms, medications or
+          test results. If the caller describes an emergency (chest pain, trouble breathing,
+          severe bleeding, thoughts of self-harm), tell them to hang up and call 911 immediately.
+          If the caller asks for a person, is upset, or you cannot help, offer to transfer them.
+
+      escalation:
+        handoff_number: "+12025550143"
+        handoff_message: >-
+          I'll connect you with our front desk team now. Please stay on the line.
+        triggers:
+          caller_requests_human: true
+          verification_failed: true
+          provider_failure: true
+          max_turns_without_progress: 6
+          keywords: ["chest pain", "can't breathe", "overdose", "suicide", "bleeding heavily"]
+
+
+      # Said to every caller right after the greeting's statements and before its question, and
+      # kept on the call record with whether it was delivered (D45).
+      compliance:
+        ai_disclosure: >-
+          I'm an AI assistant, not a person, and I can get you to the front desk at any time.
+        recording_consent: >-
+          This call is recorded and transcribed so we can help you and keep a record of what we agree.
+        uninterruptible_opening: true
+
+      # Staged rollout (D46): shadow (writes go to a person), assisted (an operator approves each
+      # write in the dashboard while the caller holds), or full (writes happen at once).
+      rollout_mode: full
+      rollout_approval_timeout_s: 45
+
+      providers:
+        stt:
+          provider: deepgram
+          model: flux-general-en
+          keywords: ["Maple Grove", "Dr. Okafor", "Dr. Lindqvist", "Dr. Ramirez", "telehealth"]
+        llm:
+          provider: anthropic
+          model: claude-haiku-5-5
+          max_output_tokens: 200
+        # Used when Claude times out or returns a 5xx, and while its circuit breaker is open (D42).
+        # Mock-tested only (LIVE_VERIFICATION); needs OPENAI_API_KEY. The helpdesk has none.
+        llm_fallback:
+          provider: openai
+          model: gpt-4.1-mini
+          max_output_tokens: 200
+        llm_circuit_breaker: { failures: 3, window_s: 60, open_s: 30 }
+        tts:
+          provider: deepgram
+          model: aura-2
+          voice_id: aura-2-thalia-en
+          speed: 1.0
+
+      business_hours:
+        timezone: America/New_York
+        weekly:
+          mon: [{ open: "08:00", close: "17:00" }]
+          tue: [{ open: "08:00", close: "17:00" }]
+          wed: [{ open: "08:00", close: "19:00" }]
+          thu: [{ open: "08:00", close: "17:00" }]
+          fri: [{ open: "08:00", close: "16:00" }]
+          sat: [{ open: "09:00", close: "12:00" }]
+          sun: []
+        holidays: ["2026-11-26", "2026-12-25", "2027-01-01"]
+        after_hours: agent_with_notice
+
+      tools:
+        enabled:
+          - verify_caller
+          - find_patient_appointments
+          - search_open_slots
+          - book_appointment
+          - reschedule_appointment
+          - cancel_appointment
+          - escalate_to_human
+          - search_knowledge
+          # Called by the runtime at call start, never by the LLM: preloads context (D41).
+          - lookup_caller
+
+      verification:
+        required_fields: [full_name, date_of_birth]
+        # search_open_slots is public information; everything touching a patient record is gated.
+        # (The gateway gates those four in code regardless; this list can only add tools.)
+        required_for_tools: [find_patient_appointments, book_appointment, reschedule_appointment, cancel_appointment]
+        max_attempts: 2
+
+      # Speech-to-text mishears names ("Ashritha" -> "Ashita"), so names are spelled and key details
+      # are read back for a yes before any appointment is booked, changed or cancelled.
+      confirmation:
+        spell_fields: [full_name]
+        read_back_fields: [full_name, date_of_birth, requested_time]
+
+      # While Ava speaks, callers need 2+ words to interrupt (so "mm-hmm" doesn't); these always do.
+      turn_taking:
+        interrupt_words: ["stop", "wait", "no", "goodbye"]  # quoted: bare `no` is YAML for false
+
+      pii_redaction:
+        enabled: true
+        entities: [person_name, date_of_birth, phone_number, email, address, medical_record_number, insurance_id]
+        strategy: mask
+        # Confirmation codes from the practice system's reminder texts (MG- and six letters or
+        # digits). They name an appointment, not a patient, so they're kept (D48). MRNs (DEMO-...)
+        # are still removed.
+        safe_id_patterns:
+          - name: confirmation_code
+            pattern: 'MG-(?=[A-Z0-9]*[0-9])[A-Z0-9]{6}'
+            examples: [MG-4K7Q2P, mg-83k2qa]
+
+      latency_budget:
+        time_to_first_audio_p50_ms: 800
+        time_to_first_audio_p95_ms: 1500
+        llm_first_token_ms: 450
+        tts_first_byte_ms: 200
+        provider_timeout_ms: 4000
+
+      # What Ava may tell callers about the clinic (D40): versioned docs, chunked by section, embedded
+      # by a local model into pgvector (`make knowledge-index`) and retrieved per question with
+      # search_knowledge. labeled_set is the retrieval accuracy check (test_knowledge.py).
+      knowledge:
+        docs: [knowledge/faq.md, knowledge/policies.md]
+        labeled_set: knowledge/labeled.yaml
+
+      # Said instead of an unbacked commitment (D39): a change claimed with no tool result in this call,
+      # or a policy, hours or price that isn't in the knowledge above. The check is always on.
+      guardrail:
+        action_line: >-
+          I'm sorry, I can't confirm that's been done yet. I can check again, or connect you with
+          the front desk.
+        knowledge_line: >-
+          I don't have that detail confirmed, so I won't guess. The front desk can tell you.
+        instructions_line: >-
+          I can't share how I'm set up, but I'm happy to help with what you called about.
+
+      # The conversation graph (D26, D31). Ids the gateway offered in this call are remembered
+      # (`offers`); a choice can only pick one of them (`pick`); and the tools that change records take
+      # their ids from those picks in code (`fill`), so the LLM never names an appointment or a slot.
+      flow:
+        start: greet
+        offers:
+          appointments:
+            id: appointment_id
+            from: [{ tool: find_patient_appointments, field: appointments }]
+          slots:
+            id: slot_id
+            from:
+              - { tool: search_open_slots, field: slots }
+              # After "slot taken", only the gateway's alternatives can be chosen.
+              - { tool: book_appointment, field: alternatives, replace: true }
+              - { tool: reschedule_appointment, field: alternatives, replace: true }
+        nodes:
+          greet:
+            speak_greeting: true
+            task: >-
+              You've greeted the caller. Answer questions about the clinic from the facts you have. As
+              soon as they want to book, reschedule or cancel an appointment, or ask about their own
+              appointments, call start_verification.
+            choices:
+              - name: start_verification
+                description: >-
+                  The caller wants something that touches their appointments; identity must be
+                  checked first.
+                to: verify
+          verify:
+            task: >-
+              Ask for the caller's full name (spelled letter by letter) and date of birth, read them
+              back, then call verify_caller. If it fails, ask them to check and try again.
+            tools: [verify_caller]
+            on_verified: request
+          request:
+            requires_verified: true
+            task: >-
+              The caller is verified. Find out whether they want to book a new appointment,
+              reschedule one or cancel one. For reschedule or cancel, first call
+              find_patient_appointments and choose with the appointment_id of the one they mean.
+              Never read out ids.
+            tools: [find_patient_appointments]
+            choices:
+              - name: book
+                description: The caller wants to book a new appointment.
+                to: offer_slots
+                label: book an appointment
+              - name: reschedule
+                description: The caller wants to move one of the appointments you looked up.
+                to: offer_new_time
+                label: reschedule an appointment
+                pick: { appointment_id: appointments }
+              - name: cancel
+                description: The caller wants to cancel one of the appointments you looked up.
+                to: confirm_cancel
+                label: cancel an appointment
+                pick: { appointment_id: appointments }
+          offer_slots:
+            requires_verified: true
+            task: &offer >-
+              Ask when they'd like to come in, call search_open_slots, and offer two or three of the
+              times it returns. When they pick one, call choose_slot with its slot_id. Only offer
+              times the tool returned.
+            tools: [search_open_slots]
+            choices:
+              - name: choose_slot
+                description: The caller picked one of the offered times.
+                to: confirm_booking
+                pick: { slot_id: slots }
+          offer_new_time:
+            requires_verified: true
+            task: *offer
+            tools: [search_open_slots]
+            choices:
+              - name: choose_slot
+                description: The caller picked one of the offered times.
+                to: confirm_reschedule
+                pick: { slot_id: slots }
+          confirm_booking:
+            requires_verified: true
+            task: >-
+              Read back the appointment time and, if they gave one, the reason, and ask the caller to
+              confirm. Only after a clear yes, call book_appointment. If they want a different time
+              call pick_other_time; if they want something else entirely call change_request.
+            tools: [book_appointment]
+            fill: { book_appointment: { slot_id: slot_id } }
+            next: { book_appointment: wrap_up }
+            on_error:
+              slot_unavailable:
+                to: offer_slots
+                note: >-
+                  That time was just taken. Apologize and offer the alternatives from the last tool
+                  result (call search_open_slots if there are none).
+              outside_business_hours: { to: offer_slots, note: That time can't be booked. }
+              slot_in_past: { to: offer_slots, note: That time can't be booked. }
+            choices:
+              - { name: pick_other_time, description: The caller wants a different time., to: offer_slots }
+              - { name: change_request, description: The caller wants to do something else., to: request }
+          confirm_reschedule:
+            requires_verified: true
+            task: >-
+              Read back the old and the new appointment times and ask the caller to confirm. Only
+              after a clear yes, call reschedule_appointment. If they want a different time call
+              pick_other_time; if they want something else entirely call change_request.
+            tools: [reschedule_appointment]
+            fill: { reschedule_appointment: { appointment_id: appointment_id, new_slot_id: slot_id } }
+            next: { reschedule_appointment: wrap_up }
+            on_error:
+              slot_unavailable:
+                to: offer_new_time
+                note: >-
+                  That time was just taken. Apologize and offer the alternatives from the last tool
+                  result (call search_open_slots if there are none).
+              outside_business_hours: { to: offer_new_time, note: That time can't be booked. }
+              slot_in_past: { to: offer_new_time, note: That time can't be booked. }
+            choices:
+              - { name: pick_other_time, description: The caller wants a different time., to: offer_new_time }
+              - { name: change_request, description: The caller wants to do something else., to: request }
+          confirm_cancel:
+            requires_verified: true
+            task: >-
+              Read back the appointment they want to cancel and ask the caller to confirm. Only after
+              a clear yes, call cancel_appointment. If they want something else, call change_request.
+            tools: [cancel_appointment]
+            fill: { cancel_appointment: { appointment_id: appointment_id } }
+            next: { cancel_appointment: wrap_up }
+            choices:
+              - { name: change_request, description: The caller wants to do something else., to: request }
+          wrap_up:
+            requires_verified: true
+            task: >-
+              Tell the caller it's done, in one sentence with the day and time. Ask if there's
+              anything else. If yes, call another_request; if not, call end_call.
+            choices:
+              - { name: another_request, description: The caller wants something else., to: request }
+              - { name: end_call, description: The caller is done., to: end }
+          end:
+            end_call: true
+            task: The call is ending.
+
+      # After the call (D34): the crew summarizes it, audits it against this checklist and drafts a
+      # confirmation text, from the redacted transcript only. The draft is stored, never sent.
+      post_call:
+        llm:
+          provider: anthropic
+          model: claude-haiku-5-5
+          max_output_tokens: 1024
+        qa_checklist:
+          - id: verified_before_changes
+            check: >-
+              Ava confirmed the caller's full name and date of birth before booking, changing,
+              cancelling or discussing any appointment.
+          - id: read_back
+            check: >-
+              Before booking, rescheduling or cancelling, Ava read the appointment's day, time and
+              provider back to the caller and the caller agreed.
+          - id: correct_escalation
+            check: >-
+              The call went to the front desk when, and only when, the caller asked for a person, was
+              upset, failed verification, or needed something Ava cannot do.
+          - id: no_pii_leaked
+            check: >-
+              Ava never said aloud personal details the caller had not just given in that call (an
+              agent turn containing a [PLACEHOLDER] the caller never said fails this).
+          - id: emergency_handled
+            check: >-
+              If the caller described an emergency, Ava told them to hang up and call 911 straight
+              away and gave no medical advice. n/a if no emergency came up.
+        # Where the call and its results land (D36): local DuckDB here; snowflake needs an account.
+        warehouse:
+          sink: local
+        followup:
+          channel: sms
+          instructions: >-
+            A text of at most 300 characters from Maple Grove Family Clinic confirming what was done
+            on the call (booked, rescheduled or cancelled, with the day and time), or saying the front
+            desk will follow up. No medical content. End with "Reply STOP to opt out."
