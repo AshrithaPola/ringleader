@@ -14,7 +14,7 @@ import hmac
 import json
 import re
 import time
-from collections.abc import Mapping
+from collections.abc import Awaitable, Mapping
 from dataclasses import dataclass, field
 from hashlib import sha256
 from typing import Any
@@ -289,6 +289,20 @@ def twilio_router(
             return
         transport = media_transport(websocket, start["streamSid"])
         caller = caller_number(str(start["customParameters"].get("caller", "")))
-        await on_stream(transport, start["callSid"], caller)
+        await finish_call(on_stream(transport, start["callSid"], caller))
 
     return router
+
+
+async def finish_call(call: Awaitable[None]) -> None:
+    """Runs one call to its end. A CancelledError the call lets out when this task was not
+    cancelled (a pipeline task cancelled during teardown, after a transfer for instance) is
+    the end of the call, not a failure of the request: it is logged and absorbed. A real
+    cancellation of this task (server shutdown, the client gone) still propagates."""
+    try:
+        await call
+    except asyncio.CancelledError:
+        task = asyncio.current_task()
+        if task is not None and task.cancelling():
+            raise
+        logger.info("call ended by an internal cancellation")
