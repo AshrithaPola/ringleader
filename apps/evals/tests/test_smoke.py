@@ -29,3 +29,21 @@ def test_a_call_against_a_running_server_passes_and_missing_tool_calls_fail() ->
     finally:
         if server.proc.poll() is None:
             server.proc.kill()
+
+
+def test_the_dashboard_check_needs_both_proxies() -> None:
+    import httpx
+
+    def answer(status: dict[str, int]) -> httpx.Client:
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/api/admin/deployments":
+                return httpx.Response(status["admin"], json=[{"id": "clinic-demo"}])
+            return httpx.Response(status["qa"], json=[])
+
+        return httpx.Client(transport=httpx.MockTransport(handler))
+
+    assert smoke.check_dashboard("http://d", answer({"admin": 200, "qa": 200})) == []
+    assert smoke.check_dashboard("http://d", answer({"admin": 401, "qa": 502})) == [
+        "dashboard -> gateway admin API: 401",
+        "dashboard -> warehouse API: 502",
+    ]
