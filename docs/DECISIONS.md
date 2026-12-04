@@ -1780,3 +1780,28 @@ Night 2, item 3. Code in each app's `Dockerfile`, `deploy/helm/ringleader`, `dep
   whole `deployments/` directory broke every Python reader (the warehouse API answered 500, and
   the worker would have failed its first call). Every Python pod now mounts each customer's
   file alone (`subPath`) over the image's copy.
+
+## D52. Security and quality audit: scans in CI, endpoint inventory
+
+Night 2, item 4. Results in [SECURITY.md](SECURITY.md).
+
+- **Four scans, one script** (`scripts/security-scan.sh`, `make security`, CI's `security`
+  job): pip-audit over both locked Python environments, `npm audit --omit=dev` for the two
+  Node apps, gitleaks over the whole history, semgrep's default, Python, TypeScript and
+  Dockerfile rule packs. Any finding fails the build. Tool versions are pinned; the gitleaks
+  binary is checked against its release checksums.
+- **Audit what ships.** npm audit skips dev dependencies and pip-audit reads the locked runtime
+  dependencies: a vulnerable test tool isn't in an image. The development environment is still
+  covered by the cooldown below.
+- **False positives are annotated where they occur** (`# nosemgrep` with the reason on the line
+  above; gitleaks allowlisted by exact value), not excluded by file or rule, so a real finding
+  in the same file still fails.
+- **Dependency cooldown** (`exclude-newer = "7 days"` in both uv projects): a package version
+  younger than a week is never resolved, which is when most malicious releases are caught.
+  A security fix that urgent can be taken with `uv lock --upgrade-package` and an explicit
+  override.
+- **Actions pinned by commit SHA**, since a tag can be moved.
+- **Endpoint inventory tests** for the runtime and the gateway: the exact set of routes, and
+  that each protected one refuses a request without its credential. A new route fails CI
+  until it is placed in SECURITY.md's table. The Python APIs (warehouse, codec server) already
+  had "every route but health needs the token" tests.

@@ -116,7 +116,8 @@ def seed_helpdesk(conn: psycopg.Connection, d: Deployment, today: date) -> dict[
     rng = random.Random(7)
     cid = d.customer.id
     for table in ("password_reset_requests", "tickets", "employees"):
-        conn.execute(f"delete from {table} where customer_id = %s", (cid,))
+        # Fixed table names; the customer id is a bound parameter.
+        conn.execute(f"delete from {table} where customer_id = %s", (cid,))  # nosemgrep
     employees = []
     for i in range(30):
         first, last = rng.choice(FIRST), rng.choice(LAST)
