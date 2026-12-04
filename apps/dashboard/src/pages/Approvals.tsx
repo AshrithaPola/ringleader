@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { api, type Decision, type DeploymentSummary, type PendingWrite } from "../api";
 
 const REFRESH_MS = 2000; // an assisted write has a caller on hold behind it
+const OPERATOR_KEY = "ringleader.operatorToken"; // this tab only: gone when it closes
 
 const TOOL_LABEL: Record<string, string> = {
   book_appointment: "Book appointment",
@@ -14,12 +15,20 @@ const TOOL_LABEL: Record<string, string> = {
 /**
  * Staged rollout (D46): writes waiting for an operator (assisted: approve or reject while the
  * caller holds) and writes handed to a person (shadow: mark done once made by hand).
+ * Deciding needs your own operator token (D50), kept for this browser tab only; the gateway
+ * records your name with each decision. The tab's title counts callers on hold.
  */
 export function Approvals({ deployments }: { deployments: DeploymentSummary[] }) {
   const [all, setAll] = useState(false);
   const [rows, setRows] = useState<PendingWrite[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [reasons, setReasons] = useState<Record<string, string>>({});
+  const [operator, setOperator] = useState(() => sessionStorage.getItem(OPERATOR_KEY) ?? "");
+  const saveOperator = (token: string) => {
+    setOperator(token);
+    if (token) sessionStorage.setItem(OPERATOR_KEY, token);
+    else sessionStorage.removeItem(OPERATOR_KEY);
+  };
   const name = (id: string) => deployments.find((d) => d.customer_id === id)?.name ?? id;
 
   const load = useCallback(async () => {
@@ -31,6 +40,15 @@ export function Approvals({ deployments }: { deployments: DeploymentSummary[] })
     }
   }, [all]);
 
+  const holding = rows?.filter((w) => w.status === "pending").length ?? 0;
+  useEffect(() => {
+    const before = document.title;
+    document.title = holding ? `(${holding} holding) ${before.replace(/^\(\d+ holding\) /, "")}` : before;
+    return () => {
+      document.title = before.replace(/^\(\d+ holding\) /, "");
+    };
+  }, [holding]);
+
   useEffect(() => {
     void load();
     const timer = setInterval(() => void load(), REFRESH_MS);
@@ -39,7 +57,7 @@ export function Approvals({ deployments }: { deployments: DeploymentSummary[] })
 
   const decide = async (id: string, decision: Decision) => {
     try {
-      await api.decide(id, decision, decision === "reject" ? reasons[id] : undefined);
+      await api.decide(id, decision, operator, decision === "reject" ? reasons[id] : undefined);
       setError(null);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -55,6 +73,19 @@ export function Approvals({ deployments }: { deployments: DeploymentSummary[] })
         {staged.length
           ? staged.map((d) => `${d.name}: ${d.rollout.mode}`).join(" · ")
           : "Every deployment is in full mode: writes happen at once, nothing waits here."}
+      </p>
+      <p>
+        <label>
+          Your operator token{" "}
+          <input
+            type="password"
+            aria-label="Operator token"
+            autoComplete="off"
+            value={operator}
+            onChange={(e) => saveOperator(e.target.value.trim())}
+          />
+        </label>{" "}
+        {operator ? "Decisions are recorded under your name." : "Needed to approve, reject or mark done."}
       </p>
       <label>
         <input type="checkbox" checked={all} onChange={(e) => setAll(e.target.checked)} /> Show decided writes too
@@ -89,7 +120,9 @@ export function Approvals({ deployments }: { deployments: DeploymentSummary[] })
                 <td>
                   {w.status === "pending" && (
                     <>
-                      <button onClick={() => void decide(w.id, "approve")}>Approve</button>{" "}
+                      <button disabled={!operator} onClick={() => void decide(w.id, "approve")}>
+                        Approve
+                      </button>{" "}
                       <input
                         aria-label="Reason"
                         placeholder="reason (optional)"
@@ -97,10 +130,16 @@ export function Approvals({ deployments }: { deployments: DeploymentSummary[] })
                         value={reasons[w.id] ?? ""}
                         onChange={(e) => setReasons({ ...reasons, [w.id]: e.target.value })}
                       />{" "}
-                      <button onClick={() => void decide(w.id, "reject")}>Reject</button>
+                      <button disabled={!operator} onClick={() => void decide(w.id, "reject")}>
+                        Reject
+                      </button>
                     </>
                   )}
-                  {w.status === "routed" && <button onClick={() => void decide(w.id, "done")}>Mark done</button>}
+                  {w.status === "routed" && (
+                    <button disabled={!operator} onClick={() => void decide(w.id, "done")}>
+                      Mark done
+                    </button>
+                  )}
                 </td>
               </tr>
             ))}

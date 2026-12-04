@@ -133,10 +133,10 @@ async function get<T>(path: string, base = "/api/admin"): Promise<T> {
   return (await res.json()) as T;
 }
 
-async function post<T>(path: string, body: unknown): Promise<T> {
+async function post<T>(path: string, body: unknown, headers: Record<string, string> = {}): Promise<T> {
   const res = await fetch(`/api/admin${path}`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", ...headers },
     body: JSON.stringify(body),
   });
   if (!res.ok) {
@@ -154,8 +154,11 @@ export const api = {
   analysis: (id: string) => get<CallAnalysis>(`/calls/${encodeURIComponent(id)}`, "/api/warehouse"),
   qa: () => get<QaCustomer[]>("/qa", "/api/warehouse"),
   approvals: (all = false) => get<PendingWrite[]>(`/approvals${all ? "?status=all" : ""}`),
-  decide: (id: string, decision: Decision, reason?: string) =>
-    post<PendingWrite>(`/approvals/${encodeURIComponent(id)}/${decision}`, reason ? { reason } : {}),
+  /** Needs the deciding person's own operator token (D50); the proxy's admin token can't decide. */
+  decide: (id: string, decision: Decision, operatorToken: string, reason?: string) =>
+    post<PendingWrite>(`/approvals/${encodeURIComponent(id)}/${decision}`, reason ? { reason } : {}, {
+      "X-Operator-Token": operatorToken,
+    }),
 };
 
 /** A link to the call's trace in Grafana's Explore (Tempo datasource, D27). */
