@@ -103,6 +103,8 @@ class BaseFlow:
         self._embedder = embedder
         # Ids and categories for the agent turn being spoken (Transcript.note); set by the pipeline.
         self.on_note: Callable[[str, Any], None] | None = None
+        # Lines spoken straight to TTS, for the transcript (text, kind).
+        self.on_spoken: Callable[[str, str], Any] | None = None
         self.transfer, self.warm_transfer = transfer, warm_transfer
         self._now = now or (lambda: datetime.now(ZoneInfo(d.business_hours.timezone)))
         # What this call has established, for the output guardrail (D39).
@@ -560,6 +562,8 @@ class ConfigFlow(BaseFlow):
             if entry["changes_records"] and self.d.rollout_mode == "assisted":
                 # The write waits for an operator (D46): tell the caller why it's quiet.
                 await fm.worker.queue_frame(TTSSpeakFrame(HOLD_LINE, append_to_context=False))
+                if self.on_spoken is not None:
+                    self.on_spoken(HOLD_LINE, "hold")
             result = await call_tool(self.client, tool, body)
             self.evidence.record_tool(tool, result)
             self._remember(tool, result, fm)

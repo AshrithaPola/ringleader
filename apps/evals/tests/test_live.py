@@ -383,11 +383,13 @@ class SpokenTTS(FakeTTS):
             await super().process_frame(frame, direction)
 
 
-def _barge_in_during_opening(uninterruptible: bool) -> Record:
+def _barge_in_during_opening(
+    uninterruptible: bool, said: str = "Hello? Can I talk to a person?"
+) -> Record:
     s = copy.deepcopy(SCENARIOS["clinic/asks_for_human"])
     s.deployment = s.deployment.model_copy(update={"compliance": s.deployment.compliance.model_copy(
         update={"uninterruptible_opening": uninterruptible})})  # fmt: skip
-    s.caller = [{"interrupt": "Hello? Can I talk to a person?"}]  # while the opening plays
+    s.caller = [{"interrupt": said}]  # while the opening plays
     voice, claude = FakeVoice(), MockClaude()
     base = _services(voice, claude, s)
 
@@ -421,3 +423,18 @@ def test_without_the_safeguard_a_barge_in_cuts_the_opening_and_the_record_says_s
     s = SCENARIOS["clinic/asks_for_human"]
     result = {sc.name: sc for sc in score(s, record)}["compliance_opening"]
     assert result.passed is False and "not delivered" in result.detail
+
+
+def test_an_emergency_said_during_the_opening_escalates_at_once() -> None:
+    # Muted for the opening, but not deaf to an emergency (D50): before, the caller had to say
+    # it again after ~22 s of disclosures.
+    record = _barge_in_during_opening(uninterruptible=True, said="I have chest pain right now.")
+    assert record.error is None, record.error
+    assert record.compliance["interrupted"] is True and record.compliance["delivered"] is False
+    started = datetime.fromisoformat(record.compliance["opening_started_at"])
+    finished = datetime.fromisoformat(record.compliance["opening_finished_at"])
+    assert (finished - started).total_seconds() < 10  # cut short, not played for ~22 s
+    assert any("escalation keyword heard during the opening" in line for line in record.logs)
+    assert [(name, args) for name, args, *_ in record.tool_calls] == [
+        ("escalate_to_human", {"reason": "emergency"})
+    ]

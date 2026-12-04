@@ -38,6 +38,40 @@ export interface GatewayConfig {
   deployments: DeploymentContext[];
   /** The dashboard's read-only API (D30); off when unset. */
   adminToken?: string;
+  /**
+   * Who may decide staged-rollout writes (D46, D50): one token per person, from
+   * OPERATOR_TOKENS="name=token,name=token". The name is stored as decided_by. Decisions are
+   * off when there are none; the admin token alone can't decide.
+   */
+  operators?: Operator[];
+}
+
+export interface Operator {
+  name: string;
+  token: string;
+}
+
+export function parseOperators(raw: string | undefined, taken: string[]): Operator[] {
+  const operators: Operator[] = [];
+  for (const item of (raw ?? "").split(",").map((s) => s.trim()).filter(Boolean)) {
+    const at = item.lastIndexOf("=");
+    const name = at > 0 ? item.slice(0, at).trim() : "";
+    const token = at > 0 ? item.slice(at + 1).trim() : "";
+    if (!name || name.length > 80 || !/^[\p{L}\p{N} .'_-]+$/u.test(name)) {
+      throw new ConfigError("OPERATOR_TOKENS: each entry is name=token, the name up to 80 letters");
+    }
+    if (token.length < MIN_TOKEN_LENGTH) {
+      throw new ConfigError(`OPERATOR_TOKENS: ${name}'s token must be at least ${MIN_TOKEN_LENGTH} characters`);
+    }
+    if (taken.includes(token) || operators.some((o) => o.token === token)) {
+      throw new ConfigError(`OPERATOR_TOKENS: ${name}'s token must differ from every other token`);
+    }
+    if (operators.some((o) => o.name === name)) {
+      throw new ConfigError(`OPERATOR_TOKENS: ${name} is listed twice`);
+    }
+    operators.push({ name, token });
+  }
+  return operators;
 }
 
 export function deploymentContext(deployment: Deployment, token: string): DeploymentContext {
@@ -128,5 +162,6 @@ export function loadConfig(env: NodeJS.ProcessEnv): GatewayConfig {
     databaseUrl: env.DATABASE_URL.trim(),
     deployments: contexts.map((c) => c.ctx),
     adminToken,
+    operators: parseOperators(env.OPERATOR_TOKENS, [...tokens, ...(adminToken ? [adminToken] : [])]),
   };
 }

@@ -33,6 +33,8 @@ services:
       PORT: "8100"
       # The dashboard's read-only API (D30). Local-only default; set your own in .env.
       ADMIN_TOKEN: ${ADMIN_TOKEN:-local-dev-only-admin-token-0123456789abcdef}
+      # Who may decide staged-rollout writes (D50). Local-only default; set your own in .env.
+      OPERATOR_TOKENS: ${OPERATOR_TOKENS:-Local operator=local-dev-only-operator-token-0123456789abcdef}
       OTEL_EXPORTER_OTLP_ENDPOINT: http://tempo:4318
       LOKI_URL: http://loki:3100
     ports: ["127.0.0.1:8100:8100"]  # the voice runtime runs on the host

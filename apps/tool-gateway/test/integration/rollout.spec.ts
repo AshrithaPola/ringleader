@@ -2,9 +2,15 @@
 import { randomUUID } from "node:crypto";
 import request from "supertest";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { type Fixture, setup } from "./fixture.js";
+import { type Fixture, setup, TOKEN } from "./fixture.js";
 
 const ADMIN = "admin-rollout-token-0123456789abcdef0123";
+const DANA = "operator-dana-token-0123456789abcdef0123";
+const SAM = "operator-sam-token-0123456789abcdef01234";
+const OPERATORS = [
+  { name: "Dana at the front desk", token: DANA },
+  { name: "Sam", token: SAM },
+];
 const key = () => `k-${randomUUID()}`;
 
 let shadow: Fixture;
@@ -12,11 +18,14 @@ let assisted: Fixture;
 let full: Fixture;
 
 beforeAll(async () => {
-  shadow = await setup((d) => ({ ...d, rollout_mode: "shadow" }), [], { adminToken: ADMIN });
+  shadow = await setup((d) => ({ ...d, rollout_mode: "shadow" }), [], {
+    adminToken: ADMIN,
+    operators: OPERATORS,
+  });
   assisted = await setup(
     (d) => ({ ...d, rollout_mode: "assisted", rollout_approval_timeout_s: 2 }),
     [],
-    { adminToken: ADMIN },
+    { adminToken: ADMIN, operators: OPERATORS },
   );
   full = await setup((d) => ({ ...d, rollout_mode: "full" }));
 });
@@ -30,11 +39,13 @@ const admin = (f: Fixture) => ({
     request(f.app.getHttpServer())
       .get(`/admin/approvals?status=${status}`)
       .set("Authorization", `Bearer ${ADMIN}`),
-  decide: (id: string, decision: string, body: object = {}) =>
-    request(f.app.getHttpServer())
+  decide: (id: string, decision: string, body: object = {}, operator: string | null = SAM) => {
+    const req = request(f.app.getHttpServer())
       .post(`/admin/approvals/${id}/${decision}`)
-      .set("Authorization", `Bearer ${ADMIN}`)
-      .send(body),
+      .set("Authorization", `Bearer ${ADMIN}`);
+    if (operator !== null) req.set("X-Operator-Token", operator);
+    return req.send(body);
+  },
 });
 
 async function rows(f: Fixture, callId: string) {
@@ -128,7 +139,8 @@ describe("shadow", () => {
     expect(listed).not.toHaveProperty("request"); // the stored request never leaves
 
     expect((await admin(shadow).decide(row.id, "approve")).status).toBe(400);
-    const done = await admin(shadow).decide(row.id, "done", { by: "Dana at the front desk" });
+    // decided_by is whoever's operator token it was; a "by" in the body is ignored (D50).
+    const done = await admin(shadow).decide(row.id, "done", { by: "someone else" }, DANA);
     expect(done.status).toBe(200);
     expect(done.body).toMatchObject({ status: "done", decided_by: "Dana at the front desk" });
     expect((await admin(shadow).list()).body.map((r: { id: string }) => r.id)).not.toContain(row.id);
@@ -143,16 +155,72 @@ describe("shadow", () => {
     expect((await admin(shadow).decide(randomUUID(), "done")).status).toBe(404);
     expect((await admin(shadow).decide(randomUUID(), "delete")).status).toBe(404);
   });
+
+  it("needs a person's operator token to decide, not just the admin token (D50)", async () => {
+    const callId = await shadow.verifiedCall("priya");
+    await shadow.call("book_appointment", { slot_id: shadow.slots.tue11, idempotency_key: key() }, { callId });
+    const [row] = await rows(shadow, callId);
+    const none = await admin(shadow).decide(row.id, "done", {}, null);
+    expect(none.status).toBe(401);
+    expect(none.body.error).toBe("unauthorized");
+    expect((await admin(shadow).decide(row.id, "done", {}, ADMIN)).status).toBe(401);
+    expect((await admin(shadow).decide(row.id, "done", {}, `${SAM}x`)).status).toBe(401);
+    expect((await rows(shadow, callId))[0]).toMatchObject({ status: "routed", decided_by: null });
+    // An operator token without the admin token gets nowhere either.
+    const noAdmin = await request(shadow.app.getHttpServer())
+      .post(`/admin/approvals/${row.id}/done`)
+      .set("X-Operator-Token", SAM);
+    expect(noAdmin.status).toBe(401);
+  });
+
+  it("turns decisions off when no operators are set up", async () => {
+    const plain = await setup((d) => ({ ...d, rollout_mode: "shadow" }), [], { adminToken: ADMIN });
+    try {
+      const callId = await plain.verifiedCall("priya");
+      await plain.call("book_appointment", { slot_id: plain.slots.tue11, idempotency_key: key() }, { callId });
+      const [row] = await rows(plain, callId);
+      expect((await admin(plain).list()).status).toBe(200); // reading still works
+      const res = await admin(plain).decide(row.id, "done");
+      expect(res.status).toBe(404);
+      expect(res.body.message).toContain("OPERATOR_TOKENS");
+    } finally {
+      await plain.close();
+    }
+  });
 });
 
 describe("assisted", () => {
+  it("stops holding when the caller hangs up, so a later approval writes nothing (D50)", async () => {
+    const callId = await assisted.verifiedCall("jordan");
+    const body = { slot_id: assisted.slots.tue10, idempotency_key: key() };
+    // The runtime's tool call is cancelled when the call ends: its request closes early.
+    const hungUp = request(assisted.app.getHttpServer())
+      .post("/tools/book_appointment")
+      .set("X-Call-Id", callId)
+      .set("Authorization", `Bearer ${TOKEN}`)
+      .timeout(400)
+      .send(body)
+      .then(
+        () => "answered",
+        (e: { timeout?: number }) => (e.timeout ? "aborted" : "error"),
+      );
+    const id = await pendingFor(assisted, callId);
+    expect(await hungUp).toBe("aborted");
+    for (let i = 0; i < 50 && (await rows(assisted, callId))[0]?.status === "pending"; i++) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    expect((await rows(assisted, callId))[0]).toMatchObject({ status: "expired", decided_by: "caller_gone" });
+    expect((await admin(assisted).decide(id, "approve", {}, DANA)).status).toBe(400); // too late
+    expect(await appointments(assisted, callId)).toEqual([]);
+  });
+
   it("holds the write until an operator approves, then makes it", async () => {
     const callId = await assisted.verifiedCall("jordan");
     const body = { slot_id: assisted.slots.tue10, idempotency_key: key() };
     const pending = assisted.call("book_appointment", body, { callId }).then((r) => r);
     const id = await pendingFor(assisted, callId);
     expect(await appointments(assisted, callId)).toEqual([]); // nothing yet, while the caller holds
-    const ok = await admin(assisted).decide(id, "approve", { by: "ops" });
+    const ok = await admin(assisted).decide(id, "approve", {}, DANA);
     expect(ok.status).toBe(200);
 
     const res = await pending;
@@ -161,7 +229,7 @@ describe("assisted", () => {
     expect(await appointments(assisted, callId)).toEqual([
       { id: res.body.appointment.appointment_id, status: "booked" },
     ]);
-    expect((await rows(assisted, callId))[0]).toMatchObject({ status: "approved", outcome: "ok", decided_by: "ops" });
+    expect((await rows(assisted, callId))[0]).toMatchObject({ status: "approved", outcome: "ok", decided_by: "Dana at the front desk" });
 
     // A retry under the same key replays the booking: no second hold, no second booking.
     const again = await assisted.call("book_appointment", body, { callId });
