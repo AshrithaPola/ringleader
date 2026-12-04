@@ -1,0 +1,13 @@
+# gitleaks (docs/SECURITY.md): the default rules, minus two reviewed false positives.
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Public, local-only values that are documented as such"
+regexes = [
+  # The dev Temporal payload key in .env.example: public by design, refused at startup
+  # outside RINGLEADER_ENV=development (D49).
+  '''cmluZ2xlYWRlci1sb2NhbC1kZXYta2V5LW5vdC1zZWM=''',
+  # README's example of a deliberately broken key.
+  '''ANTHROPIC_API_KEY=bad''',
+]
