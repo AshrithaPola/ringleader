@@ -15,9 +15,10 @@ import yaml
 from pydantic import BaseModel, ValidationError
 
 from postcall_crew.cost import plan, usd
-from postcall_crew.crew import CREW_VERSION, run
+from postcall_crew.crew import run
 from postcall_crew.llms import FakeLLM, canned, production_llm
 from postcall_models import (
+    CREW_VERSION,
     CallSummary,
     CheckResult,
     CrewInput,
