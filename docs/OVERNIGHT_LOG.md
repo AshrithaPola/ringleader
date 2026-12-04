@@ -1,5 +1,76 @@
 # Overnight log
 
+## Morning summary: Night 2 (2026-12-04)
+
+**Every queue item is merged** (PRs #32 to #41), each only after CI passed on its final commit
+(head SHA checked against the run). Nothing is open or blocked. No API keys were used and no
+paid service was called. This summary is its own small docs PR.
+
+| # | Item | PR | Decision |
+|---|---|---|---|
+| 0 | Audit and plan | [#32](https://github.com/AshrithaPola/ringleader/pull/32) | |
+| | CI flake: a cancellation leaking out of a finished call | [#33](https://github.com/AshrithaPola/ringleader/pull/33) | |
+| 1a | Crew results reused only for the current crew version | [#34](https://github.com/AshrithaPola/ringleader/pull/34) | D47 |
+| 1b | Safe id patterns kept by both redactors | [#35](https://github.com/AshrithaPola/ringleader/pull/35) | D48 |
+| 1c | Temporal payload encryption, codec server | [#36](https://github.com/AshrithaPola/ringleader/pull/36) | D49 |
+| 2 | Review fixes from the production gap pass | [#37](https://github.com/AshrithaPola/ringleader/pull/37) | D50 |
+| 3 | Dockerfiles, Helm chart, kind smoke test in CI, DEPLOYMENT.md | [#38](https://github.com/AshrithaPola/ringleader/pull/38) | D51 |
+| 4 | Security scans in CI, endpoint inventory, SECURITY.md | [#39](https://github.com/AshrithaPola/ringleader/pull/39) | D52 |
+| 5 | Fresh-clone quickstart check, coverage gaps | [#40](https://github.com/AshrithaPola/ringleader/pull/40) | |
+| 6 | WALKTHROUGH.md | [#41](https://github.com/AshrithaPola/ringleader/pull/41) | |
+
+**Tests on `main`:** Python 752 passed (4 skipped: the large-spaCy-model tests), tool gateway
+134, dashboard 19, crew 22, evals 23/23 with the fake LLM. Coverage: Python 95%, gateway 91% of
+statements (`make coverage`). CI now has six jobs: `test`, `evals`, `crew`, `dashboard`,
+`deploy` (Helm lint plus a kind cluster running the whole chart and one keyless call, about
+9 minutes) and `security` (pip-audit, npm audit, gitleaks, semgrep).
+
+**Found along the way, and fixed**
+- **`.env.example` broke every `uv run` after one line.** `OPERATOR_TOKENS=Local operator=...`
+  (from #37) can't be parsed by uv, which then silently drops every later setting: Temporal's
+  address and payload key, `RINGLEADER_ENV`, OTEL, the drain timeout. A fresh clone's
+  `make worker` would not start. Quoted, with a test (#40). **Your local `.env` had the same
+  line, so I quoted that one value** (unchanged otherwise; backup at
+  `/tmp/rl-build/env.backup`).
+- **The kind run found three deployment bugs** before any real cluster could: image users that
+  Kubernetes can't verify as non-root, CrewAI writing to `$HOME` on a read-only filesystem,
+  and a ConfigMap mount that hid the knowledge docs, which made the warehouse API answer 500
+  and would have failed the worker's first call (#38).
+- **Liveness on `/healthz` would restart a pod in the middle of draining calls**, so the
+  runtime has `/livez` (#38).
+- **Security:** a dnspython CVE, moderate glob/minimatch advisories in the gateway, CI actions
+  on movable tags, no dependency cooldown, `LOKI_URL` able to name a `file://` URL (#39).
+- **Untested branches on critical paths**, now tested: a write handler's own verification
+  check, a lockout with the transfer trigger off, Twilio failing mid-transfer, a keypress
+  racing a hang-up, and a staged write without an idempotency key (#40).
+
+**Decisions to review**
+1. **D51, Postgres and Temporal are not in the chart.** The customer brings managed,
+   BAA-covered ones. The kind test uses throwaway stand-ins.
+2. **D51, autoscaling needs prometheus-adapter**, and targets 40 active calls per pod (D44's
+   planning figure is 50, not yet measured with real providers). Without the adapter, the HPA
+   holds at its minimum.
+3. **D51, the local warehouse in a cluster** pins the post-call worker to one replica (one
+   DuckDB writer) on a kept volume. A pilot convenience: production should use Snowflake.
+4. **D51, the `postcall-api` image is about 2 GB** for two small APIs, because it installs the
+   whole post-call package. It could be slimmed with its own dependency group.
+5. **D52, CI fails on any new advisory**, so a build can go red with no change of ours. That
+   is intended: fix, upgrade, or record the exception in SECURITY.md.
+6. **D52, a 7-day dependency cooldown** delays even urgent fixes. `uv lock --upgrade-package`
+   with an override is the escape hatch.
+7. **D50 (from #37), operator tokens are shared secrets, not sign-in**, and every operator
+   can decide for every customer. The dashboard still has no sign-in of its own (SECURITY.md
+   accepted risks 1 and 2).
+
+**What needs keys or accounts:** unchanged, plus LIVE_VERIFICATION **step 9**, a real cluster:
+install the chart, a phone call through the ingress, the HPA's metric, an upgrade during a live
+call, the codec server with the Temporal UI, and the dashboard behind SSO.
+
+**Loose ends:** this run installed `helm`, `kind`, `gitleaks` and `semgrep` with Homebrew. The
+kind cluster was deleted. Merged branches are still on GitHub (deleting them was refused by
+this session's permissions before); the local worktrees used for items 4 to 6 were removed. Item 5's fresh-clone `make up` briefly took over the shared compose
+containers with default tokens; `make up` from this checkout restored them.
+
 ## Night 2 plan (2026-12-03)
 
 Queue from `~/ringleader-overnight/prompt2.md`, copied so a stopped run can resume. Rules: no
@@ -111,7 +182,7 @@ installed locally.
   the cold fallback and while stopping the staff call; a keypress racing the caller's hang-up;
   an impossible date in redaction; a staged write without an idempotency key. The critical
   modules now: flows 98%, warm 99%, redaction 99%, guardrail 98%.
-- **6, WALKTHROUGH.md** (branch `walkthrough`). One clinic call from the Twilio webhook through
+- **6, WALKTHROUGH.md** (branch `walkthrough`, **merged** as PR #41 after CI passed on its final commit). One clinic call from the Twilio webhook through
   the stream token, the per-call pipeline, the Flows graph and its three verification layers,
   the gateway (auth, tenant scoping, idempotency, staged rollout), the output guardrail, the
   warm transfer, transcript redaction, the encrypted call-ended event, the post-call workflow
@@ -787,3 +858,5 @@ at the top of this log, and "QUEUE COMPLETE" at the end.
   dashboard section (in #29). This morning summary.
 
 QUEUE COMPLETE
+
+NIGHT2 COMPLETE
