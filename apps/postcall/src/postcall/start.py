@@ -5,7 +5,8 @@ re-run one. The voice runtime starts them itself at the end of each call.
     make postcall-start PENDING=50        # up to 50 saved calls with no crew result yet
 
 A call whose workflow is already running is joined, not started twice. To re-analyse a call
-whose result is stored, delete its call_analyses row first (the crew is not paid for twice).
+whose result is stored for the current crew version, delete its call_analyses row first
+(the crew is not paid for twice; a CREW_VERSION bump redoes every re-run call, D47).
 """
 
 import argparse
