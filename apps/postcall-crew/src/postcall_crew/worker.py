@@ -5,11 +5,13 @@
 
 Its own process and environment because CrewAI pins pydantic and openai below the platform's.
 Settings: TEMPORAL_ADDRESS (default localhost:7233), TEMPORAL_NAMESPACE, CREW_METRICS_PORT
-(default 9465), OTEL_EXPORTER_OTLP_ENDPOINT (traces).
+(default 9465), OTEL_EXPORTER_OTLP_ENDPOINT (traces), TEMPORAL_PAYLOAD_KEY (required: payloads
+are encrypted, D49).
 """
 
 import asyncio
 import os
+import sys
 from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
 
@@ -17,13 +19,13 @@ from crewai.llms.base_llm import BaseLLM
 from temporalio import activity
 from temporalio.client import Client
 from temporalio.contrib.opentelemetry import TracingInterceptor
-from temporalio.contrib.pydantic import pydantic_data_converter
 from temporalio.runtime import PrometheusConfig, Runtime, TelemetryConfig
 from temporalio.worker import Worker
 
 from postcall_crew.crew import run
 from postcall_crew.llms import FakeLLM, production_llm
 from postcall_models import CREW_ACTIVITY, CREW_TASK_QUEUE, CrewInput, CrewResult
+from postcall_models.codec import CodecConfigError, encrypted_data_converter
 
 
 def llm_for(inp: CrewInput, env: Mapping[str, str]) -> BaseLLM:
@@ -65,6 +67,10 @@ def worker(client: Client, pool: ThreadPoolExecutor) -> Worker:
 
 
 async def main(env: Mapping[str, str]) -> None:
+    try:
+        converter = encrypted_data_converter(env)  # payloads are encrypted (D49)
+    except CodecConfigError as e:
+        sys.exit(f"crew worker: {e}")
     setup_tracing(env)
     port = env.get("CREW_METRICS_PORT", "9465")
     rt = Runtime(
@@ -73,7 +79,7 @@ async def main(env: Mapping[str, str]) -> None:
     client = await Client.connect(
         env.get("TEMPORAL_ADDRESS") or "localhost:7233",
         namespace=env.get("TEMPORAL_NAMESPACE") or "default",
-        data_converter=pydantic_data_converter,
+        data_converter=converter,
         interceptors=[TracingInterceptor()],
         runtime=rt,
     )

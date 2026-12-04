@@ -1643,3 +1643,41 @@ Night 2, item 1b. `pii_redaction.safe_id_patterns` in the deployment schema,
   ticket numbers as digits in our transcripts, and a spelled-out run is caught as a number
   anyway. The gateway's audit redactor is unchanged: it redacts by field, not by pattern, and the
   ticket number field was never redacted there.
+
+## D49. Temporal payloads encrypted with AES-GCM; a codec server for the UI
+
+Night 2, item 1c. `postcall_models.codec` (the `temporal` extra), used by all three Temporal
+clients: the voice runtime (starts workflows), the post-call worker and the crew's worker.
+`postcall.codec_server` for the Temporal UI.
+
+- **Why.** Temporal's history kept every step's input and output in plaintext: the crew's input
+  (a redacted transcript) and its result. Redacted is not the same as harmless (D28's limits),
+  and the history lives wherever Temporal's database lives. ARCHITECTURE said a real deployment
+  needed a payload codec or a BAA-covered Temporal Cloud.
+- **AES-256-GCM per payload,** a fresh 12-byte nonce each time, the whole original payload
+  (metadata too) as the encrypted body, and the key id in the metadata and authenticated as
+  associated data, so a payload relabelled with another key id fails. Failure messages and
+  stack traces are encrypted too (`DefaultFailureConverterWithEncodedAttributes`): an exception
+  message could quote text. Checked on the real dev server: every payload in a finished
+  workflow's history is `binary/encrypted`; the UI shows a failure as "Encoded failure".
+- **One key, from the environment.** `TEMPORAL_PAYLOAD_KEY` (base64, 32 bytes) and
+  `TEMPORAL_PAYLOAD_KEY_ID`. Rotation: the old key moves to `TEMPORAL_PAYLOAD_OLD_KEYS`
+  (decrypt only) under a new key id, and stays there until no running or retained workflow
+  uses it. A KMS-held key (envelope encryption) would be the next step for a customer that
+  wants one; the codec's interface wouldn't change.
+- **Fails at startup, not at the end of a call.** The runtime checks the key when
+  `TEMPORAL_ADDRESS` is set; both workers check it before connecting. Production is the
+  default: only `RINGLEADER_ENV=development` accepts the public key in `.env.example`, so a
+  copied `.env` can't reach production encrypted with a key everyone has.
+- **Unencrypted payloads still decode,** so histories written before this change stay
+  readable. New ones are always encrypted.
+- **Codec server.** The Temporal UI decodes in the browser by POSTing payloads to a codec
+  endpoint, so the server never sees the key. Ours answers `/decode` and `/encode`, CORS for the
+  UI's origin only, and a bearer token (`CODEC_SERVER_TOKEN`) that is required in production.
+  Without a token (development only) it listens on 127.0.0.1. The compose Temporal UI points at
+  `http://localhost:8888`. **Limit:** the Temporal UI sends a codec endpoint its own OIDC access
+  token, not a static one, so a production UI needs the codec server behind the same SSO proxy as
+  the UI (the proxy adds the token). Validating the UI's OIDC token in the codec server is left
+  until there is an identity provider to test against.
+- **What stays readable:** workflow ids (they contain the call id, which is not PHI), activity
+  names, timings, the task queue, search attributes. Enough to operate it, nothing from a call.

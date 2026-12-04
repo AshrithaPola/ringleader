@@ -7,6 +7,10 @@ requires-python = ">=3.12"
 # (CrewAI caps pydantic below 2.13) both install this package.
 dependencies = ["pydantic>=2.11,<3"]
 
+[project.optional-dependencies]
+# postcall_models.codec, Temporal payload encryption (D49), for every Temporal client.
+temporal = ["temporalio>=1.37,<2", "cryptography>=45"]
+
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
