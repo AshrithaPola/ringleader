@@ -27,6 +27,7 @@ from voice_runtime.phone import (
     SettingsError,
     TwilioSettings,
     caller_number,
+    finish_call,
     stream_token,
     transfer_for,
     twilio_router,
@@ -433,3 +434,31 @@ def test_provider_failure_on_a_phone_call_transfers_it(
     # The opening (D45) is recorded when it starts playing, which here is after the handoff.
     said = [t.text for t in saved[0].turns if not t.metadata.get("opening")]
     assert said[-1] == failures.handoff_line(CLINIC)
+
+
+# -- the end of a call (flake seen in CI: test_provider_failure_on_a_phone_call_transfers_it) --
+
+
+def test_a_cancellation_leaking_out_of_a_finished_call_is_absorbed() -> None:
+    async def call_whose_teardown_leaks() -> None:
+        inner = asyncio.create_task(asyncio.sleep(10))
+        await asyncio.sleep(0)
+        inner.cancel()
+        await inner  # raises CancelledError here, though nobody cancelled this task
+
+    async def main() -> str:
+        await finish_call(call_whose_teardown_leaks())
+        return "returned normally"
+
+    assert asyncio.run(main()) == "returned normally"
+
+
+def test_a_real_cancellation_of_the_call_still_propagates() -> None:
+    async def main() -> None:
+        task = asyncio.create_task(finish_call(asyncio.sleep(10)))
+        await asyncio.sleep(0)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(main())
