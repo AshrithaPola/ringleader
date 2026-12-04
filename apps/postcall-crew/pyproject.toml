@@ -33,3 +33,7 @@ files = ["src", "tests"]
 testpaths = ["tests"]
 faulthandler_timeout = 60
 filterwarnings = ["ignore::DeprecationWarning:crewai.*"]
+
+[tool.uv]
+# Dependency cooldown: never resolve a release younger than a week (docs/SECURITY.md).
+exclude-newer = "7 days"

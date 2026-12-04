@@ -104,3 +104,14 @@ def test_errors_counted_by_service(capsys: pytest.CaptureFixture[str]) -> None:
     assert line["call_id"] == "c1"
     assert line["level"] == "ERROR"
     assert line["source"] == "AnthropicLLMService"
+
+
+def test_loki_sink_accepts_only_http_urls() -> None:
+    import pytest
+
+    from voice_runtime.observability import LokiSink
+
+    for bad in ("file:///etc/passwd", "ftp://loki:3100", "loki:3100"):
+        with pytest.raises(ValueError, match="http"):
+            LokiSink(bad)
+    LokiSink("https://loki.example.com")  # accepted
