@@ -42,7 +42,7 @@ installed locally.
   `MG-4K7Q2P` as `[MRN]`. `pii_redaction.safe_id_patterns`, validated on load against their
   examples and a set of caller-data probes (so `[0-9]+` is refused); both passes keep a match
   and still redact what's around it. Tests for both customers in both passes.
-- **1c, Temporal payload encryption** (branch `temporal-encryption`, D49). AES-256-GCM codec in
+- **1c, Temporal payload encryption** (branch `temporal-encryption`, **merged** as PR #36 after CI passed on its final commit, D49). AES-256-GCM codec in
   `postcall_models.codec`, used by the runtime, both workers and `postcall-start`; failure
   messages encrypted too; key rotation through old keys. Missing key, or the public dev key
   outside `RINGLEADER_ENV=development`, stops each process at startup. Codec server
@@ -54,6 +54,16 @@ installed locally.
   held only ciphertext, and the codec server decoded the result. My local `uv sync` had dropped
   the large spaCy model, so the first attempt failed in redact (showing as "Encoded failure" in
   Temporal); `make worker` reinstalls it. Local `.env` got the dev key lines.
+- **2, review fixes** (branch `review-fixes`, PR #37, D50). Fixed, each with tests: decisions
+  on staged-rollout writes need a person's own operator token (`OPERATOR_TOKENS`), and their
+  name is `decided_by`; an assisted hold ends as `caller_gone` when the runtime's request closes,
+  so a later approval writes nothing (the test fails without the fix); the Approvals tab title
+  counts callers on hold; an escalation keyword heard during the muted opening cuts it short
+  and escalates (the muted user aggregator swallows interruptions, so the interruption is
+  pushed from the guardrail); the assisted hold line is in the transcript. Not fixed, with
+  reasons in D50: D44 capacity (real providers), D43's 9-word run (deliberate), D42's BAA
+  (contract), polling vs LISTEN/NOTIFY. Deleting the five merged gap-pass branches was refused
+  again by this session's permissions. Local: Python 664, gateway 130, dashboard 19, evals pass.
 
 ## Paused (2026-11-28)
 
