@@ -29,6 +29,7 @@ from postcall.workflow import PostCallOutcome, PostCallWorkflow
 from postcall_models import (
     CREW_ACTIVITY,
     CREW_TASK_QUEUE,
+    CREW_VERSION,
     WORKFLOW,
     CallEnded,
     CheckResult,
@@ -92,8 +93,9 @@ def call_id() -> Iterator[str]:
 class Crew:
     """Stands in for the crew's worker: records what it was given."""
 
-    def __init__(self) -> None:
+    def __init__(self, version: str = CREW_VERSION) -> None:
         self.inputs: list[CrewInput] = []
+        self.version = version
 
     def activity(self) -> Any:
         @activity.defn(name=CREW_ACTIVITY)
@@ -102,7 +104,7 @@ class Crew:
             return CrewResult.model_validate(
                 {
                     "call_id": inp.call_id, "customer_id": inp.customer_id,
-                    "crew_version": "crew-1",
+                    "crew_version": self.version,
                     "summary": {"intent": "book a checkup", "outcome": "slot offered",
                                 "resolved": False, "escalation_reason": None,
                                 "sentiment": "neutral",
@@ -127,9 +129,11 @@ async def env() -> AsyncIterator[WorkflowEnvironment]:
     await e.shutdown()
 
 
-def activities(tmp_path: Path) -> tuple[PostCallActivities, LocalWarehouse]:
+def activities(
+    tmp_path: Path, crew_version: str = CREW_VERSION
+) -> tuple[PostCallActivities, LocalWarehouse]:
     wh = LocalWarehouse(tmp_path / "w.duckdb")
-    acts = PostCallActivities(dsn(), {}, sinks=lambda _d, _e: wh)
+    acts = PostCallActivities(dsn(), {}, sinks=lambda _d, _e: wh, crew_version=crew_version)
     return acts, wh
 
 
@@ -193,6 +197,37 @@ async def test_a_whole_call_runs_through_and_reruns_never_duplicate(
         acts.load_warehouse(ev)
     assert table_counts(call_id) == first_db
     assert {t: wh.count(t) for t in TABLES} == first_wh
+
+
+async def test_a_rerun_redoes_the_crew_only_when_its_version_changed(
+    env: WorkflowEnvironment, call_id: str, tmp_path: Path
+) -> None:
+    ev = CallEnded(call_id=call_id, customer_id="clinic-demo")
+    old_acts, wh = activities(tmp_path, crew_version="crew-old")
+    old = Crew(version="crew-old")
+    await run_workflow(env, old_acts, old, ev, workflow_id(call_id))
+    assert _stored(call_id).crew_version == "crew-old"
+
+    # The same version again: skipped.
+    again = await run_workflow(env, old_acts, old, ev, workflow_id(call_id) + "-same")
+    assert again.crew_skipped and len(old.inputs) == 1
+
+    # A newer crew: the old result is not reused; the crew runs and its row replaces the old.
+    new_acts, _ = activities(tmp_path, crew_version="crew-new")
+    new = Crew(version="crew-new")
+    out = await run_workflow(env, new_acts, new, ev, workflow_id(call_id) + "-new")
+    assert not out.crew_skipped and len(new.inputs) == 1
+    assert _stored(call_id).crew_version == "crew-new"
+    assert table_counts(call_id)["call_analyses"] == 1
+    assert wh.count("CURATED.CALL_SUMMARIES") == 1
+
+    # And the newer version is now the one a re-run reuses.
+    last = await run_workflow(env, new_acts, new, ev, workflow_id(call_id) + "-new-again")
+    assert last.crew_skipped and len(new.inputs) == 1
+
+
+async def test_the_crew_and_the_worker_share_one_version() -> None:
+    assert PostCallActivities(dsn(), {}).crew_version == CREW_VERSION
 
 
 def _stored(call_id: str) -> CrewResult:
