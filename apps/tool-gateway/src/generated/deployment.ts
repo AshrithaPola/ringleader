@@ -313,6 +313,30 @@ export interface PiiRedaction {
    * mask: typed placeholder such as [NAME], [DOB], [PHONE]; hash: salted hash so joins still work (not supported by the voice runtime yet); remove: drop the span.
    */
   strategy: "mask" | "hash" | "remove";
+  /**
+   * Identifiers this business issues that are not about a person (helpdesk ticket numbers, appointment confirmation codes). Both redaction passes keep a match instead of treating it as a record id or a phone number. Each pattern must match all its examples and none of the built-in probes (phone numbers, SSNs, cards, emails, bare digit runs), so a pattern too broad to be safe fails validation.
+   */
+  safe_id_patterns?: SafeIdPattern[];
+}
+/**
+ * This interface was referenced by `Deployment`'s JSON-Schema
+ * via the `definition` "SafeIdPattern".
+ */
+export interface SafeIdPattern {
+  /**
+   * What the id is, e.g. ticket_number.
+   */
+  name: string;
+  /**
+   * A Python regular expression for the whole id, matched without case and only as a whole word (not inside a longer token).
+   */
+  pattern: string;
+  /**
+   * Ids the pattern must match in full; checked when the deployment loads.
+   *
+   * @minItems 1
+   */
+  examples: [string, ...string[]];
 }
 /**
  * This interface was referenced by `Deployment`'s JSON-Schema

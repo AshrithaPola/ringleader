@@ -612,6 +612,43 @@
             "remove"
           ],
           "description": "mask: typed placeholder such as [NAME], [DOB], [PHONE]; hash: salted hash so joins still work (not supported by the voice runtime yet); remove: drop the span."
+        },
+        "safe_id_patterns": {
+          "type": "array",
+          "description": "Identifiers this business issues that are not about a person (helpdesk ticket numbers, appointment confirmation codes). Both redaction passes keep a match instead of treating it as a record id or a phone number. Each pattern must match all its examples and none of the built-in probes (phone numbers, SSNs, cards, emails, bare digit runs), so a pattern too broad to be safe fails validation.",
+          "items": {
+            "$ref": "#/$defs/SafeIdPattern"
+          }
+        }
+      }
+    },
+    "SafeIdPattern": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "pattern",
+        "examples"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]*$",
+          "description": "What the id is, e.g. ticket_number."
+        },
+        "pattern": {
+          "type": "string",
+          "minLength": 1,
+          "description": "A Python regular expression for the whole id, matched without case and only as a whole word (not inside a longer token)."
+        },
+        "examples": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "Ids the pattern must match in full; checked when the deployment loads."
         }
       }
     },
