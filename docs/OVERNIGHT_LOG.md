@@ -27,17 +27,17 @@ installed locally.
 - **Plan** merged as PR #32. Its first CI run failed in `test_phone.py` with a `CancelledError`
   at websocket teardown, on a docs-only change: the Gap 3 flake again, in a different test. The
   rerun of the same commit was green.
-- **CI flake** (branch `phone-teardown-flake`, PR #33). The traceback shows the stream route's
+- **CI flake** (branch `phone-teardown-flake`, **merged** as PR #33 after CI passed on its final commit). The traceback shows the stream route's
   task ending in a `CancelledError` the test client didn't cause: a cancellation leaking out of
   the pipeline's teardown after a transfer. `finish_call` absorbs (and logs) a `CancelledError`
   when its own task isn't being cancelled; a real cancellation still propagates. Couldn't
   reproduce locally in 70 runs (some with the CPU saturated), so the tests simulate the leak;
   the leak test fails without the guard.
-- **1a, crew version** (branch `crew-version`, PR #34, D47). The version was stored but a re-run
+- **1a, crew version** (branch `crew-version`, **merged** as PR #34 after CI passed on its final commit, D47). The version was stored but a re-run
   skipped the crew whatever it was. `CREW_VERSION` moved into the shared contract and
   `load_transcript` reuses only a current-version result. Tests on real Postgres and DuckDB:
   same version skipped, newer version re-run and replaced (one row, one warehouse summary).
-- **1b, safe id patterns** (branch `safe-id-patterns`, PR #35, D48). Before: the helpdesk's
+- **1b, safe id patterns** (branch `safe-id-patterns`, **merged** as PR #35, D48; its first run hit the teardown flake before #33 was in, and the rebased head was green). Before: the helpdesk's
   `INC-004211` came out as `[EMPLOYEE_ID]` (rules) and `[NAME]` (Presidio), the clinic's
   `MG-4K7Q2P` as `[MRN]`. `pii_redaction.safe_id_patterns`, validated on load against their
   examples and a set of caller-data probes (so `[0-9]+` is refused); both passes keep a match
