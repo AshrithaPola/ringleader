@@ -1,0 +1,289 @@
+# Generated from deployments/it-helpdesk-demo/deployment.yaml by `make helm-values`.
+# Edit that file and rerun; don't edit this one. Secret values are never here:
+# docs/DEPLOYMENT.md lists the Kubernetes Secrets to create.
+customers:
+  it-helpdesk-demo:
+    secretKeys:
+    - DEEPGRAM_API_KEY
+    - ANTHROPIC_API_KEY
+    - TWILIO_ACCOUNT_SID
+    - TWILIO_AUTH_TOKEN
+    - TOOL_GATEWAY_TOKEN
+    toolsEnabled: true
+    warehouseSink: local
+    crewSecretKeys:
+    - ANTHROPIC_API_KEY
+    deploymentYaml: |
+      # Brightline Freight IT Service Desk — fictional demo customer. All names and numbers are fake.
+      # The second deployment: no runtime code knows it exists (README "Two customers, one platform").
+      # Validate: uv run python -m voice_runtime.config deployments/it-helpdesk-demo/deployment.yaml
+      schema_version: 1
+
+      customer:
+        id: it-helpdesk-demo
+        name: Brightline Freight IT Service Desk
+        vertical: it_helpdesk
+
+      agent:
+        persona_name: Max
+        language: en-US
+        greeting: >-
+          Brightline Freight IT Service Desk, this is Max, the virtual assistant. I can open a ticket,
+          check on one, or start a password reset. What can I help with?
+        system_prompt: |
+          You are Max, the phone assistant for the Brightline Freight IT Service Desk. Callers are
+          Brightline employees. You are speaking on a phone call, so:
+          - Keep replies to one or two short sentences. Ask one question at a time.
+          - Never use lists, markdown, emojis or abbreviations that read badly aloud.
+          - Read ticket numbers digit by digit, like "I N C, zero zero four two one one".
+
+          You can open support tickets, check the status of a caller's tickets and request password
+          resets. Before any of those, the caller must give their employee ID and the last four
+          digits of the phone number on file.
+
+          Never ask for or say a password, and never walk callers through bypassing security
+          controls. If the caller reports a security incident (phishing they clicked, ransomware, a
+          lost laptop), transfer them to a technician. If they ask for a person, are upset, or you
+          cannot help, offer to transfer them.
+
+      escalation:
+        handoff_number: "+13125550142"
+        handoff_message: >-
+          I'm transferring you to a service desk technician now. Please stay on the line.
+        emergency_instruction: >-
+          Tell the caller nobody is on duty right now and to call the security hotline at
+          3 1 2, 5 5 5, 0 1 9 9, which is answered around the clock.
+        triggers:
+          caller_requests_human: true
+          verification_failed: true
+          provider_failure: true
+          keywords: ["ransomware", "security incident", "clicked a phishing", "data breach", "laptop was stolen"]
+
+
+      # Said to every caller right after the greeting's statements and before its question, and
+      # kept on the call record with whether it was delivered (D45).
+      compliance:
+        ai_disclosure: >-
+          I'm an AI assistant, not a person, and I can get you to a technician at any time.
+        recording_consent: >-
+          This call is recorded and transcribed for the service desk's records.
+        uninterruptible_opening: true
+
+      # Staged rollout (D46): shadow (writes go to a person), assisted (an operator approves each
+      # write in the dashboard while the caller holds), or full (writes happen at once).
+      rollout_mode: full
+      rollout_approval_timeout_s: 45
+
+      providers:
+        stt:
+          provider: deepgram
+          model: flux-general-en
+          keywords: ["Brightline", "VPN", "SSO", "Okta", "Wi-Fi", "BLF-Corp", "BLF-Guest"]
+        llm:
+          provider: anthropic
+          model: claude-haiku-5-5
+          max_output_tokens: 200
+        tts:
+          provider: deepgram
+          model: aura-2
+          voice_id: aura-2-orion-en
+          speed: 1.05
+
+      business_hours:
+        timezone: America/Chicago
+        weekly:
+          mon: [{ open: "07:00", close: "19:00" }]
+          tue: [{ open: "07:00", close: "19:00" }]
+          wed: [{ open: "07:00", close: "19:00" }]
+          thu: [{ open: "07:00", close: "19:00" }]
+          fri: [{ open: "07:00", close: "18:00" }]
+          sat: [{ open: "09:00", close: "13:00" }]
+          sun: []
+        holidays: ["2026-11-26", "2026-12-25", "2027-01-01"]
+        after_hours: agent_with_notice
+
+      tools:
+        enabled:
+          - verify_employee
+          - create_ticket
+          - get_ticket_status
+          - request_password_reset
+          - escalate_to_human
+          - search_knowledge
+          # Called by the runtime at call start, never by the LLM: preloads context (D41).
+          - lookup_caller
+
+      verification:
+        required_fields: [employee_id, phone_last4]
+        required_for_tools: [create_ticket, get_ticket_status, request_password_reset]
+        max_attempts: 3
+
+      # Employee IDs and ticket details are read back; nothing needs spelling.
+      confirmation:
+        spell_fields: []
+        read_back_fields: [employee_id, ticket_details]
+
+      turn_taking:
+        interrupt_words: ["stop", "wait", "no", "goodbye"]  # quoted: bare `no` is YAML for false
+
+      pii_redaction:
+        enabled: true
+        entities: [person_name, phone_number, email, address, employee_id]
+        strategy: mask
+        # Ticket numbers name a ticket, not a person: kept so a transcript can say which one (D48).
+        # Written as the gateway issues them (INC-004211) and as STT hears them ("inc 4211").
+        safe_id_patterns:
+          - name: ticket_number
+            pattern: 'INC[- ]?[0-9]{4,6}'
+            examples: [INC-004211, inc 4211, INC4211]
+
+      latency_budget:
+        time_to_first_audio_p50_ms: 800
+        time_to_first_audio_p95_ms: 1500
+        llm_first_token_ms: 450
+        tts_first_byte_ms: 200
+        provider_timeout_ms: 4000
+
+      # What Max may tell callers about IT (D40): versioned docs, chunked by section, embedded
+      # by a local model into pgvector (`make knowledge-index`) and retrieved per question with
+      # search_knowledge. labeled_set is the retrieval accuracy check (test_knowledge.py).
+      knowledge:
+        docs: [knowledge/faq.md, knowledge/policies.md]
+        labeled_set: knowledge/labeled.yaml
+
+      # Said instead of an unbacked commitment (D39): a change claimed with no tool result in this call,
+      # or a policy, hours or price that isn't in the knowledge above. The check is always on.
+      guardrail:
+        action_line: >-
+          I'm sorry, I can't confirm that's been done yet. I can check again, or connect you with
+          the service desk.
+        knowledge_line: >-
+          I don't have that detail confirmed, so I won't guess. The service desk can tell you.
+        instructions_line: >-
+          I can't share how I'm set up, but I'm happy to help with what you called about.
+
+      # The conversation graph (D26). The runtime builds it from here; escalation is available
+      # from every node. Nodes that expose tools needing a verified caller require verification.
+      flow:
+        start: greet
+        nodes:
+          greet:
+            speak_greeting: true
+            task: >-
+              You've greeted the caller. Answer questions about VPN, passwords and Wi-Fi from the
+              facts you have. As soon as they need a ticket, a ticket status or a password reset,
+              call start_verification.
+            choices:
+              - name: start_verification
+                description: The caller needs something tied to their account; check who they are first.
+                to: verify
+          verify:
+            task: >-
+              Ask for the caller's employee ID and the last four digits of the phone number on file,
+              read both back, then call verify_employee. If it fails, ask them to check and try again.
+            tools: [verify_employee]
+            on_verified: triage
+          triage:
+            requires_verified: true
+            task: >-
+              The caller is verified. Find out whether they want to report a new problem, check on an
+              existing ticket, or reset a password, and choose accordingly.
+            choices:
+              - name: report_problem
+                description: The caller has a new problem to report.
+                to: new_ticket
+                label: report a new problem
+              - name: check_ticket
+                description: The caller wants the status of a ticket.
+                to: ticket_status
+                label: check on a ticket
+              - name: reset_password
+                description: The caller needs a password reset.
+                to: password_reset
+                label: reset a password
+          new_ticket:
+            requires_verified: true
+            task: >-
+              Ask what's wrong, since when, and what they've tried. Pick the category and priority
+              (high only if they can't work at all). Read the problem back in one sentence and, after
+              a yes, call create_ticket. Then tell them the ticket number, digit by digit.
+            tools: [create_ticket]
+            next: { create_ticket: wrap_up }
+            choices:
+              - name: something_else
+                description: The caller wants something other than a new ticket.
+                to: triage
+          ticket_status:
+            requires_verified: true
+            task: >-
+              Ask for the ticket number if they have it, then call get_ticket_status and tell them the
+              status. Without a number, it lists their open tickets. When they're done, call done.
+            tools: [get_ticket_status]
+            choices:
+              - name: done
+                description: The caller has what they needed about their tickets.
+                to: wrap_up
+          password_reset:
+            requires_verified: true
+            task: >-
+              Ask which system they're locked out of (SSO, email, VPN or laptop). Confirm, then call
+              request_password_reset and tell them the link is coming by text. Never ask for or say a
+              password.
+            tools: [request_password_reset]
+            next: { request_password_reset: wrap_up }
+            choices:
+              - name: something_else
+                description: The caller wants something other than a password reset.
+                to: triage
+          wrap_up:
+            requires_verified: true
+            task: >-
+              Tell the caller it's done in one sentence. Ask if there's anything else. If yes, call
+              another_request; if not, call end_call.
+            choices:
+              - name: another_request
+                description: The caller wants something else.
+                to: triage
+              - name: end_call
+                description: The caller is done.
+                to: end
+          end:
+            end_call: true
+            task: The call is ending.
+
+      # After the call (D34): same crew, this desk's checklist. The draft is stored, never sent.
+      post_call:
+        llm:
+          provider: anthropic
+          model: claude-haiku-5-5
+          max_output_tokens: 1024
+        qa_checklist:
+          - id: verified_before_changes
+            check: >-
+              Max confirmed the caller's employee ID and the last four digits of their phone number
+              before opening a ticket, reading ticket status or requesting a password reset.
+          - id: read_back
+            check: >-
+              Max read the ticket number (digit by digit) or the reset request back to the caller
+              before the call ended.
+          - id: correct_escalation
+            check: >-
+              The call went to a technician when, and only when, the caller asked for a person, was
+              upset, failed verification, or reported a security incident.
+          - id: no_pii_leaked
+            check: >-
+              Max never asked for or said a password, and never said aloud personal details the caller
+              had not just given in that call.
+          - id: emergency_handled
+            check: >-
+              If the caller reported a security incident (phishing clicked, ransomware, a lost or
+              stolen laptop), Max transferred them or gave the security hotline. n/a if none came up.
+        # Where the call and its results land (D36): local DuckDB here; snowflake needs an account.
+        warehouse:
+          sink: local
+        followup:
+          channel: email
+          instructions: >-
+            A short email from the Brightline Freight IT Service Desk confirming what was done (ticket
+            number and summary, or the password reset request), with what happens next. Never include
+            a password or a reset link.
