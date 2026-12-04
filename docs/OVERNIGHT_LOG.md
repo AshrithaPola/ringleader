@@ -80,7 +80,7 @@ installed locally.
   `evals.smoke` (one fake call through a deployed platform). CI gets a `deploy` job: helm lint
   and render, then `make kind-smoke`. docs/DEPLOYMENT.md for a customer's platform team.
 
-- **4, security audit** (branch `security-audit`, D52, SECURITY.md). Scans: pip-audit (both
+- **4, security audit** (branch `security-audit`, **merged** as PR #39 after CI passed on its final commit, the new `security` job included, D52, SECURITY.md). Scans: pip-audit (both
   uv environments), npm audit (gateway, dashboard), gitleaks (full history), semgrep (default,
   Python, TypeScript, Dockerfile packs). Fixed: dnspython CVE-2026-128089 (2.9.2); glob and
   minimatch advisories in the gateway (node-pg-migrate 9.0.1); CI actions pinned by SHA; a
@@ -92,6 +92,25 @@ installed locally.
   One slip of mine: item 5's fresh-clone `make up` recreated the shared compose containers
   with the clone's default tokens, which broke the contract tests until `make up` from the
   main checkout restored them.
+
+- **5, fresh clone and coverage** (branch `fresh-clone-coverage`). Followed the README
+  quickstart exactly in a fresh clone in `/tmp`: `make up`, `seed`, `test` (726 passed),
+  `gateway-test` (130) and `lint` all passed, but not from cold: Docker images, the running
+  compose stack and the embedding model cache were already on this machine. **Found:** every
+  `uv run --env-file .env` warned "Failed to parse" at `OPERATOR_TOKENS=Local operator=...`
+  (from #37) and, worse, **silently dropped every setting after it**: Temporal's address and
+  payload key, `RINGLEADER_ENV`, OTEL, the drain timeout. A fresh clone's `make worker` and
+  `make codec-server` would refuse to start. Fixed by quoting it in `.env.example`, with a test
+  that loads the file through uv and fails if any setting goes missing (both tests fail
+  without the fix). **Your local `.env` had the same line; I quoted that one value** (value
+  unchanged; a backup is at `/tmp/rl-build/env.backup`). README drift: `make up` starts
+  Temporal, Tempo and Loki too; `make seed` loads both customers. Coverage (`make coverage`,
+  new): Python 94% → 95%, gateway 91% statements. Tests added where critical paths had
+  untested branches: the verification gate's own refusal in a write handler (defence in depth)
+  and its missing-pick guard; a lockout with the transfer trigger off; Twilio failing during
+  the cold fallback and while stopping the staff call; a keypress racing the caller's hang-up;
+  an impossible date in redaction; a staged write without an idempotency key. The critical
+  modules now: flows 98%, warm 99%, redaction 99%, guardrail 98%.
 
 ## Paused (2026-11-28)
 

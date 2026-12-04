@@ -122,6 +122,16 @@ describe("shadow", () => {
     expect(await rows(shadow, callId)).toEqual([]);
   });
 
+  it("refuses a staged write without an idempotency key, and neither queues nor books it", async () => {
+    for (const f of [shadow, assisted]) {
+      const callId = await f.verifiedCall("jordan");
+      const res = await f.call("book_appointment", { slot_id: f.slots.tue10 }, { callId });
+      expect([res.status, res.body.error]).toEqual([400, "invalid_request"]);
+      expect(await rows(f, callId)).toEqual([]);
+      expect(await appointments(f, callId)).toEqual([]);
+    }
+  });
+
   it("still requires verification before any write", async () => {
     const res = await shadow.call("book_appointment", { slot_id: shadow.slots.tue10, idempotency_key: key() });
     expect(res.status).toBe(403);

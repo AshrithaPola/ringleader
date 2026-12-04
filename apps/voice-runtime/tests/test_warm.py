@@ -207,6 +207,30 @@ def test_unknown_rooms_are_ignored() -> None:
     assert client.calls.by_sid == {}
 
 
+def test_a_failed_cold_fallback_is_logged_and_never_retried() -> None:
+    # Twilio refuses to move the caller (they hung up at the same moment): no crash, and a
+    # second no-answer event doesn't try again.
+    client = twilio()
+    warm = started(client)
+    client.calls(CALLER).update_async.side_effect = RuntimeError("twilio 404")
+    run(warm.staff_call_event(ROOM, "no-answer"))
+    run(warm.staff_call_event(ROOM, "no-answer"))
+    assert len(client.calls.updates(CALLER)) == 2  # hold, then the one failed fallback
+
+
+def test_pressing_1_as_the_caller_hangs_up_says_they_disconnected() -> None:
+    # The race: the caller leaves between the keypress arriving and the accept being claimed.
+    class HangUpDuringAccept(MemoryWarmStore):
+        async def claim_accept(self, name: str) -> bool:
+            await self.mark_caller_gone(name)
+            return await super().claim_accept(name)
+
+    client = twilio()
+    warm = started(client, HangUpDuringAccept())
+    root = ET.fromstring(run(warm.accept(ROOM, "1")))
+    assert root.find("Dial") is None and root[0].text == DISCONNECTED
+
+
 # -- the caller hangs up on hold --------------------------------------------------------------
 
 
@@ -218,6 +242,15 @@ def test_caller_hangs_up_while_the_front_desk_is_ringing_cancels_that_call() -> 
     # Then the staff call ends unanswered: no cold transfer for a caller who's gone.
     run(warm.staff_call_event(ROOM, "canceled"))
     assert len(client.calls.updates(CALLER)) == 1
+
+
+def test_if_the_front_desk_call_cannot_be_stopped_the_hang_up_is_still_recorded() -> None:
+    client = twilio()
+    warm = started(client)
+    client.calls(STAFF).update_async.side_effect = RuntimeError("twilio 500")
+    run(warm.conference_event(ROOM, "participant-leave", CALLER))  # logged, not raised
+    run(warm.staff_call_event(ROOM, "completed"))
+    assert len(client.calls.updates(CALLER)) == 1  # still no cold transfer for nobody
 
 
 def test_caller_hangs_up_while_staff_hear_the_briefing() -> None:
