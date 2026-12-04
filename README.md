@@ -126,7 +126,14 @@ make up                                 # includes Temporal; UI on http://localh
 make worker                             # the workflow and every step but the crew
 POSTCALL_CREW_LLM=fake make crew-worker # the crew on the fake LLM (drop the variable for the real model)
 make postcall-start PENDING=50          # start workflows for saved calls that have none
+make codec-server                       # lets the Temporal UI show the (encrypted) payloads
 ```
+
+Every payload Temporal stores is AES-GCM encrypted (D49): the runtime and both workers need the
+same `TEMPORAL_PAYLOAD_KEY`. `.env.example` has a public development key that only works with
+`RINGLEADER_ENV=development`; anywhere else a missing key or that key stops the process at
+startup. The Temporal UI shows payloads through `make codec-server` (port 8888), which it calls
+from your browser.
 
 Set `TEMPORAL_ADDRESS` in `.env` for the runtime to start workflows itself. Grafana's "post-call
 workflows" dashboard shows ok and failed counts per customer, step failures and step durations;
