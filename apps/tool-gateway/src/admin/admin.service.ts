@@ -4,11 +4,14 @@
  * (transcript_turns.redacted), and never raw text: an unredacted turn comes back withheld.
  */
 import { Inject, Injectable } from "@nestjs/common";
+import { createHash, timingSafeEqual } from "node:crypto";
 import type { Pool } from "pg";
 import { CATALOG, type ToolName } from "../contract.js";
 import type { GatewayConfig } from "../config.js";
 import { ToolFailure } from "../errors.js";
 import { CONFIG, POOL } from "../tokens.js";
+
+const digest = (s: string) => createHash("sha256").update(s).digest();
 
 const OUTCOME_LABEL: Partial<Record<ToolName, string>> = {
   book_appointment: "booked",
@@ -183,7 +186,24 @@ export class AdminService {
    * shadow write done once a person has made it. A decision only moves a row out of its open
    * status, so two operators (or an operator and the timeout) can't both decide one write.
    */
-  async decide(id: string, decision: string, body: unknown) {
+  /**
+   * The operator a token belongs to (D50): decisions need a person, not the dashboard's shared
+   * admin token. Compared in constant time against every operator.
+   */
+  operator(token: string | undefined): string {
+    const operators = this.config.operators ?? [];
+    if (!operators.length) {
+      throw new ToolFailure("tool_not_enabled", "No operators are set up (OPERATOR_TOKENS), so writes can't be decided here.");
+    }
+    const given = digest(token ?? "");
+    const found = operators.find((o) => timingSafeEqual(digest(o.token), given));
+    if (!token || !found) {
+      throw new ToolFailure("unauthorized", "An operator token is needed to decide a write.");
+    }
+    return found.name;
+  }
+
+  async decide(id: string, decision: string, body: unknown, by: string) {
     const moves: Record<string, { from: string; to: string; mode: string }> = {
       approve: { from: "pending", to: "approved", mode: "assisted" },
       reject: { from: "pending", to: "rejected", mode: "assisted" },
@@ -192,10 +212,9 @@ export class AdminService {
     const move = moves[decision];
     if (!move) throw new ToolFailure("not_found", "Decisions are approve, reject and done.");
     const b = (typeof body === "object" && body !== null ? body : {}) as Record<string, unknown>;
-    const by = typeof b.by === "string" && b.by.trim() ? b.by.trim() : "dashboard";
     const reason = typeof b.reason === "string" && b.reason.trim() ? b.reason.trim() : null;
-    if (by.length > 80 || (reason?.length ?? 0) > 300) {
-      throw new ToolFailure("invalid_request", "by is at most 80 characters, reason 300.");
+    if ((reason?.length ?? 0) > 300) {
+      throw new ToolFailure("invalid_request", "reason is at most 300 characters.");
     }
     const { rows } = await this.pool.query(
       `update pending_writes set status = $3, decided_by = $4, decided_at = now(), reason = $5
