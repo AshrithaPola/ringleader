@@ -26,8 +26,8 @@ COPY --from=build /app/apps/tool-gateway/dist apps/tool-gateway/dist
 COPY apps/tool-gateway/migrations apps/tool-gateway/migrations
 COPY --chmod=0755 apps/tool-gateway/docker-entrypoint.sh /usr/local/bin/gateway
 WORKDIR /app/apps/tool-gateway
-# The image's own unprivileged user (uid 1000).
-USER node
+# The image's own unprivileged user (node, uid 1000), numeric so Kubernetes can check runAsNonRoot.
+USER 1000:1000
 EXPOSE 8100
 HEALTHCHECK --interval=10s --timeout=3s --start-period=20s --retries=3 CMD \
     wget -q -O /dev/null "http://127.0.0.1:${PORT}/healthz" || exit 1
