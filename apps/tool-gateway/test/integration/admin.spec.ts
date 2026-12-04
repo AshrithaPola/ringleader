@@ -84,6 +84,46 @@ describe("auth", () => {
   });
 });
 
+describe("endpoint inventory (docs/SECURITY.md)", () => {
+  // Every route the gateway serves. A new one fails here until its protection is decided and
+  // added to SECURITY.md's endpoint table.
+  const OPEN = ["GET /healthz", "GET /readyz"];
+  const SERVICE_TOKEN = ["POST /tools/:name"];
+  const ADMIN_TOKEN = [
+    "GET /admin/deployments",
+    "GET /admin/deployments/:id",
+    "GET /admin/calls",
+    "GET /admin/calls/:id",
+    "GET /admin/approvals",
+    "POST /admin/approvals/:id/:decision", // plus the person's operator token (D50)
+  ];
+
+  const routes = (): string[] => {
+    const router = f.app.getHttpAdapter().getInstance().router as {
+      stack: { route?: { path: string; methods: Record<string, boolean> } }[];
+    };
+    return router.stack
+      .filter((l) => l.route)
+      .flatMap((l) => Object.keys(l.route!.methods).map((m) => `${m.toUpperCase()} ${l.route!.path}`))
+      .sort();
+  };
+
+  it("lists exactly the reviewed routes", () => {
+    expect(routes()).toEqual([...OPEN, ...SERVICE_TOKEN, ...ADMIN_TOKEN].sort());
+  });
+
+  it("refuses every non-open route without a token", async () => {
+    const id = randomUUID();
+    for (const route of [...SERVICE_TOKEN, ...ADMIN_TOKEN]) {
+      const [method, path = ""] = route.split(" ");
+      const url = path.replace(":name", "verify_caller").replace(":decision", "approve").replace(/:id/g, id);
+      const req = request(f.app.getHttpServer());
+      const res = await (method === "GET" ? req.get(url) : req.post(url).send({}));
+      expect([route, res.status]).toEqual([route, 401]);
+    }
+  });
+});
+
 describe("views", () => {
   it("lists deployments with their config summary", async () => {
     const res = await get("/admin/deployments");
