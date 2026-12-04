@@ -68,7 +68,7 @@ installed locally.
 - **Resumed run (2026-12-04):** the previous run had stopped with #37 open (green on its head
   commit, now merged) and item 3's Dockerfiles uncommitted on a branch cut from a stale
   `main`; they were moved onto the current `main` and checked before committing.
-- **3, deployment packaging** (branch `deployment-packaging`, D51). Production Dockerfiles for
+- **3, deployment packaging** (branch `deployment-packaging`, **merged** as PR #38 after CI passed on its final commit, including the new `deploy` job's kind run in 8.5 min, D51). Production Dockerfiles for
   every service (multi-stage, non-root, digest-pinned, healthchecks; all seven images built
   locally and checked to run as non-root). One Helm chart (`deploy/helm/ringleader`): a
   runtime per customer from values generated out of `deployment.yaml` (`make helm-values`,
@@ -79,6 +79,19 @@ installed locally.
   `/readyz`, the warehouse API binding `HOST` and refusing the dev token in production, and
   `evals.smoke` (one fake call through a deployed platform). CI gets a `deploy` job: helm lint
   and render, then `make kind-smoke`. docs/DEPLOYMENT.md for a customer's platform team.
+
+- **4, security audit** (branch `security-audit`, D52, SECURITY.md). Scans: pip-audit (both
+  uv environments), npm audit (gateway, dashboard), gitleaks (full history), semgrep (default,
+  Python, TypeScript, Dockerfile packs). Fixed: dnspython CVE-2026-128089 (2.9.2); glob and
+  minimatch advisories in the gateway (node-pg-migrate 9.0.1); CI actions pinned by SHA; a
+  7-day uv dependency cooldown; `LOKI_URL` limited to http(s); the load test's caller on wss
+  for https; no privilege escalation in the kind fixtures. False positives annotated where
+  they occur. Endpoint review of every route, now kept honest by inventory tests for the
+  runtime and the gateway (a new route fails CI until it is in SECURITY.md's table). New CI
+  job `security` (`make security`). Local: Python 743, gateway 133, scans clean, kind smoke ok.
+  One slip of mine: item 5's fresh-clone `make up` recreated the shared compose containers
+  with the clone's default tokens, which broke the contract tests until `make up` from the
+  main checkout restored them.
 
 ## Paused (2026-11-28)
 
