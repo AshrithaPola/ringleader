@@ -152,7 +152,7 @@ and how each hop is protected. (Designed with HIPAA in mind; not a compliance cl
 | `pending_writes` (D46) | Request as the agent made it (may hold a visit reason) | Kept so an approved write can be made; the admin API returns only a summary (PHI fields as placeholders, the slot's time and provider), never the request or who the caller is |
 | Gateway call sessions | Which patient a call verified as | A patient id per call id; no names or dates |
 | Transcripts table (Phase 1) | Redacted conversation | Rule-based redaction before insert (D18); names said without a cue can slip through, so treat the table as PHI |
-| `redacted_transcripts` (Phase 4) | Much less | Transcripts after both passes (rules at insert, Presidio post-call, D28); the only transcript source for the crew and the warehouse |
+| `redacted_transcripts` (Phase 4) | Much less | Transcripts after both passes (rules at insert, Presidio post-call, D28); the only transcript source for the crew and the warehouse. The business's own ids that match its `safe_id_patterns` (ticket numbers, confirmation codes) are kept by both passes (D48) |
 | Temporal workflow history (Phase 4) | Much less | Step inputs and outputs are kept in the history: the crew's input (redacted transcript) and its result. Never raw text. Dev server: SQLite in a Docker volume; a real deployment needs Temporal's data encryption (a payload codec) or a BAA-covered Temporal Cloud |
 | Crew model provider (Phase 4) | Much less | Only text redacted by both passes, plus the checklist; same BAA and zero-retention rule as the live providers. CrewAI's own telemetry is off (D34) |
 | `call_analyses` (Phase 4) | Much less | The crew's result, run through the rule redactor once more before storing; the follow-up draft is never sent |
