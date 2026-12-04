@@ -3116,8 +3116,19 @@ dependencies = [
     { name = "pydantic" },
 ]
 
+[package.optional-dependencies]
+temporal = [
+    { name = "cryptography" },
+    { name = "temporalio" },
+]
+
 [package.metadata]
-requires-dist = [{ name = "pydantic", specifier = ">=2.11,<3" }]
+requires-dist = [
+    { name = "cryptography", marker = "extra == 'temporal'", specifier = ">=45" },
+    { name = "pydantic", specifier = ">=2.11,<3" },
+    { name = "temporalio", marker = "extra == 'temporal'", specifier = ">=1.37,<2" },
+]
+provides-extras = ["temporal"]
 
 [[package]]
 name = "preshed"
@@ -4920,7 +4931,7 @@ dependencies = [
     { name = "opentelemetry-exporter-otlp-proto-http" },
     { name = "opentelemetry-sdk" },
     { name = "pipecat-ai", extra = ["anthropic", "deepgram", "runner", "tracing", "webrtc", "websocket"] },
-    { name = "postcall-models" },
+    { name = "postcall-models", extra = ["temporal"] },
     { name = "prometheus-client" },
     { name = "psycopg", extra = ["binary"] },
     { name = "pydantic" },
@@ -4942,7 +4953,7 @@ requires-dist = [
     { name = "opentelemetry-exporter-otlp-proto-http", specifier = "==1.45.2" },
     { name = "opentelemetry-sdk", specifier = "==1.45.2" },
     { name = "pipecat-ai", extras = ["anthropic", "deepgram", "runner", "silero", "tracing", "webrtc", "websocket"], specifier = "==1.15.0" },
-    { name = "postcall-models", editable = "packages/postcall-models" },
+    { name = "postcall-models", extras = ["temporal"], editable = "packages/postcall-models" },
     { name = "prometheus-client", specifier = "==0.26.0" },
     { name = "psycopg", extras = ["binary"], specifier = "==3.3.6" },
     { name = "pydantic", specifier = "==2.14.2" },
