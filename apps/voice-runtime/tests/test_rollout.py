@@ -14,6 +14,7 @@ from voice_runtime.flows import HOLD_LINE
 from voice_runtime.gateway import TIMEOUT_S, GatewayClient, GatewaySettings, hold_seconds
 from voice_runtime.guardrail import check
 from voice_runtime.pipeline import system_prompt
+from voice_runtime.transcripts import Transcript
 
 SHADOW = CLINIC.model_copy(update={"rollout_mode": "shadow"})
 ASSISTED = CLINIC.model_copy(update={"rollout_mode": "assisted", "rollout_approval_timeout_s": 30})
@@ -88,6 +89,17 @@ def test_assisted_the_caller_hears_the_hold_line_then_the_approved_booking() -> 
     assert call.nodes()[-1] == "wrap_up"
     assert call.tts.said.count(HOLD_LINE) == 1
     assert check(BOOKED, call.flow.evidence).ok  # approved and made: the booking backs it
+
+
+def test_the_hold_line_is_in_the_transcript() -> None:
+    call = Call(HAPPY_BOOKING, d=ASSISTED)
+    spoken: list[tuple[str, str]] = []
+    call.flow.on_spoken = lambda text, kind: spoken.append((text, kind))
+    call.run("I'd like to book a check-up.", "Yes, that's right.")
+    assert spoken == [(HOLD_LINE, "hold")]
+    t = Transcript(call_id="c", customer_id="clinic-demo", channel="phone")
+    turn = t.add_spoken(HOLD_LINE, "hold")
+    assert (turn.role, turn.text, turn.metadata) == ("agent", HOLD_LINE, {"hold": True})
 
 
 def test_assisted_a_rejected_or_expired_booking_backs_no_claim() -> None:
