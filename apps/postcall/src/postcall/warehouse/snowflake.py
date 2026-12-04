@@ -86,7 +86,8 @@ class SnowflakeWarehouse:
         tables. This checks that the session works and each table is visible."""
         with self._session() as conn, conn.cursor() as cur:
             for table in TABLES:
-                cur.execute(f"select 1 from {table} limit 0")
+                # A name from the TABLES constant, never from input.
+                cur.execute(f"select 1 from {table} limit 0")  # nosemgrep
 
     def load(self, batch: CallLoad) -> None:
         with self._session() as conn:

@@ -222,7 +222,10 @@ class HashEmbedder:
         for word in re.findall(r"[a-z0-9]+", text.lower()):
             if len(word) > 2:
                 word = word.rstrip("s") or word
-                vector[int(hashlib.md5(word.encode()).hexdigest(), 16) % EMBEDDING_DIM] += 1.0
+                vector[
+                    int(hashlib.md5(word.encode(), usedforsecurity=False).hexdigest(), 16)
+                    % EMBEDDING_DIM
+                ] += 1.0
         norm = sum(v * v for v in vector) ** 0.5 or 1.0
         return [v / norm for v in vector]
 

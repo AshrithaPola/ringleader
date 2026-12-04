@@ -45,10 +45,11 @@ class LocalWarehouse:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self._connect() as conn:
             for schema in sorted({t.split(".")[0] for t in TABLES}):
-                conn.execute(f"create schema if not exists {schema}")
+                # Identifiers from the TABLES constant, never from input.
+                conn.execute(f"create schema if not exists {schema}")  # nosemgrep
             for table, cols in TABLES.items():
                 body = ", ".join(f"{name} {DUCK_TYPES[kind]}" for name, kind in cols)
-                conn.execute(f"create table if not exists {table} ({body})")
+                conn.execute(f"create table if not exists {table} ({body})")  # nosemgrep
 
     def load(self, batch: CallLoad) -> None:
         self.ensure_schema()

@@ -123,7 +123,8 @@ class SimGateway:
         body = json.loads(request.content)
         status, answer = self.answer(tool, body)
         if self.mark_calls and self.record is not None:
-            self.record.agent_said.append((time.monotonic(), f"<call {tool}>"))
+            # A transcript marker, not HTML.
+            self.record.agent_said.append((time.monotonic(), f"<call {tool}>"))  # nosemgrep
         if self.record is not None:
             self.record.tool_calls.append((tool, body, status, answer))
         return httpx.Response(status, json=answer)
