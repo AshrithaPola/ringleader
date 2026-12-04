@@ -93,7 +93,7 @@ installed locally.
   with the clone's default tokens, which broke the contract tests until `make up` from the
   main checkout restored them.
 
-- **5, fresh clone and coverage** (branch `fresh-clone-coverage`). Followed the README
+- **5, fresh clone and coverage** (branch `fresh-clone-coverage`, **merged** as PR #40 after CI passed on its final commit). Followed the README
   quickstart exactly in a fresh clone in `/tmp`: `make up`, `seed`, `test` (726 passed),
   `gateway-test` (130) and `lint` all passed, but not from cold: Docker images, the running
   compose stack and the embedding model cache were already on this machine. **Found:** every
@@ -111,6 +111,14 @@ installed locally.
   the cold fallback and while stopping the staff call; a keypress racing the caller's hang-up;
   an impossible date in redaction; a staged write without an idempotency key. The critical
   modules now: flows 98%, warm 99%, redaction 99%, guardrail 98%.
+- **6, WALKTHROUGH.md** (branch `walkthrough`). One clinic call from the Twilio webhook through
+  the stream token, the per-call pipeline, the Flows graph and its three verification layers,
+  the gateway (auth, tenant scoping, idempotency, staged rollout), the output guardrail, the
+  warm transfer, transcript redaction, the encrypted call-ended event, the post-call workflow
+  and the warehouse, with file and function names and the decision behind each step. Every
+  reference was checked against the code; my first draft misdescribed the guardrail (it checks
+  action and knowledge claims, not every fact) and cited a few wrong decision numbers, fixed
+  before committing.
 
 ## Paused (2026-11-28)
 
