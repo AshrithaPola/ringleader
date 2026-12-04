@@ -16,6 +16,7 @@ from pydantic import BaseModel
 
 from postcall_crew.cost import usd
 from postcall_models import (
+    CREW_VERSION,
     CallSummary,
     CrewInput,
     CrewResult,
@@ -25,10 +26,6 @@ from postcall_models import (
     Turn,
     Usage,
 )
-
-# Stored with every result: bump when a prompt or an output model changes, so old and new
-# results can be told apart in the warehouse.
-CREW_VERSION = "crew-1"
 
 REDACTED = (
     "Text in square brackets such as [NAME] or [DATE_OF_BIRTH] was removed by the redactor "
