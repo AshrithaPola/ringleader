@@ -303,16 +303,20 @@ Requires [uv](https://docs.astral.sh/uv/), Node.js 24+, Docker, and `make` (Wind
 
 ```bash
 make up        # copies .env.example → .env, installs deps, starts Postgres, the tool gateway,
-               # Prometheus and Grafana
-make seed      # applies migrations (apps/tool-gateway/migrations), loads synthetic clinic data,
-               # and indexes the knowledge docs (first run downloads a ~67 MB local model)
+               # Temporal, Prometheus, Grafana, Tempo and Loki
+make seed      # applies migrations (apps/tool-gateway/migrations), loads synthetic data for
+               # both customers, and indexes the knowledge docs (first run downloads a ~67 MB
+               # local model)
 make test      # Python unit + DB tests + client/gateway contract tests
 make gateway-test  # tool gateway unit + integration tests
 make lint      # ruff, mypy, gateway typecheck, schema→code drift check, validates deployments
+make coverage  # optional: coverage reports for Python and the gateway, in data/coverage/
 ```
 
 An existing `.env` from before Phase 2 needs `TOOL_GATEWAY_TOKEN` (e.g. `openssl rand -hex 32`)
-and `TOOL_GATEWAY_URL=http://localhost:8100`; see `.env.example`.
+and `TOOL_GATEWAY_URL=http://localhost:8100`; see `.env.example`. If `uv run` warns "Failed to
+parse environment file", quote that value (`OPERATOR_TOKENS="Name=token"`): uv ignores every
+line after one it can't read.
 
 Talk to the clinic agent from your browser (needs `DEEPGRAM_API_KEY` and `ANTHROPIC_API_KEY`
 in `.env`, and the gateway from `make up`; use headphones so the agent doesn't hear itself):

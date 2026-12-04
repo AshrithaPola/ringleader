@@ -1,4 +1,4 @@
-.PHONY: help up down migrate seed knowledge-index knowledge-eval evals-plan evals-live load postcall postcall-test-large crew-sync crew-test crew-plan worker crew-worker postcall-start warehouse-api codec-server evals dashboard dashboard-test test test-unit lint fmt codegen validate talk serve gateway gateway-lint gateway-test helm-values helm-lint kind-smoke security
+.PHONY: help up down migrate seed knowledge-index knowledge-eval evals-plan evals-live load postcall postcall-test-large crew-sync crew-test crew-plan worker crew-worker postcall-start warehouse-api codec-server evals dashboard dashboard-test test test-unit lint fmt codegen validate talk serve gateway gateway-lint gateway-test helm-values helm-lint kind-smoke security coverage
 
 SCHEMA := packages/deployment-schema/deployment.schema.json
 MODELS := apps/voice-runtime/src/voice_runtime/config/models.py
@@ -158,3 +158,11 @@ kind-smoke: ## Build every image, install the chart in a kind cluster, one keyle
 
 security: ## Dependency audits, secret scan and static analysis; fails on any finding (docs/SECURITY.md)
 	scripts/security-scan.sh
+
+coverage: .env ## Coverage reports: Python (data/coverage/python) and the gateway (data/coverage/gateway)
+	uv run --env-file .env --with pytest-cov pytest -q --cov=voice_runtime --cov=postcall --cov=postcall_models \
+	  --cov-report=term:skip-covered --cov-report=html:data/coverage/python
+	npm --prefix $(GATEWAY) i --no-save --no-audit --no-fund --silent @vitest/coverage-v8@5.1.2
+	cd $(GATEWAY) && uv run --no-sync --env-file ../../.env -- npx vitest run --coverage \
+	  --coverage.include='src/**' --coverage.reporter=text-summary --coverage.reporter=html \
+	  --coverage.reportsDirectory=../../data/coverage/gateway

@@ -449,6 +449,48 @@ def test_booking_nodes_cannot_even_be_built_unverified() -> None:
             flow.node(name, unverified)  # type: ignore[arg-type]
 
 
+def _handler(node: str, tool: str) -> tuple[Any, list[str]]:
+    """A ConfigFlow tool handler wired to a gateway that records what reaches it."""
+    reached: list[str] = []
+
+    def gateway(request: httpx.Request) -> httpx.Response:
+        reached.append(request.url.path)
+        return httpx.Response(200, json={"status": "booked"})
+
+    client = GatewayClient(GatewaySettings("http://gateway.test", "t" * 32), "c",
+                           http=httpx.AsyncClient(transport=httpx.MockTransport(gateway)))  # fmt: skip
+    return ConfigFlow(CLINIC, client)._tool(node, tool).handler, reached
+
+
+def test_a_write_handler_refuses_an_unverified_caller_on_its_own() -> None:
+    # Defence in depth: even if a gated tool reached the LLM before verification (a graph
+    # bug), its handler refuses and the gateway never sees the call.
+    handle, reached = _handler("confirm_booking", "book_appointment")
+    fm = SimpleNamespace(state={"verified": False, "picked": {"slot_id": "s1"}})
+    result, node = asyncio.run(handle({}, fm))
+    assert "Verify the caller first" in json.dumps(result) and node is None
+    assert reached == []
+
+
+def test_a_write_handler_needs_the_caller_to_have_chosen_first() -> None:
+    handle, reached = _handler("confirm_booking", "book_appointment")
+    fm = SimpleNamespace(state={"verified": True, "picked": {}})
+    result, node = asyncio.run(handle({}, fm))
+    assert "Nothing has been chosen for slot_id" in json.dumps(result) and node is None
+    assert reached == []
+
+
+def test_locked_verification_without_the_transfer_trigger_ends_without_a_transfer() -> None:
+    triggers = CLINIC.escalation.triggers.model_copy(update={"verification_failed": False})
+    escalation = CLINIC.escalation.model_copy(update={"triggers": triggers})
+    d = CLINIC.model_copy(update={"escalation": escalation})
+    gw = FakeGateway(verify_caller=[(200, {"verified": False, "attempts_remaining": 0})])
+    call = Call({**HAPPY_BOOKING}, gw, d=d).run("Book me.")
+    assert call.gateway.tools_called() == ["verify_caller"]  # no escalate_to_human
+    assert call.briefings == [] and call.cold_lines == []
+    assert "request" not in call.nodes()
+
+
 def test_llm_cannot_book_a_slot_it_was_not_offered_or_touch_unlisted_appointments() -> None:
     script: dict[str, list[Action]] = {
         **HAPPY_BOOKING,
