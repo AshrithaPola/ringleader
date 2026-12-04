@@ -1,0 +1,31 @@
+{{- if .Values.gateway.migrateJob }}
+# Database migrations before every install and upgrade (the gateway owns the schema). They
+# take an advisory lock, so a gateway that migrates on its own start can't race this.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "rl.name" . }}-migrate
+  labels: {{- include "rl.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-weight: "0"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 3
+  activeDeadlineSeconds: 600
+  template:
+    metadata:
+      labels: {{- include "rl.selector" (dict "ctx" $ "component" "migrate") | nindent 8 }}
+    spec:
+      {{- include "rl.podSecurity" . | nindent 6 }}
+      restartPolicy: Never
+      containers:
+        - name: migrate
+          image: {{ include "rl.image" (dict "ctx" $ "repo" .Values.images.toolGateway) }}
+          imagePullPolicy: {{ .Values.images.pullPolicy }}
+          args: [migrate]
+          env: {{- include "rl.databaseEnv" . | nindent 12 }}
+          securityContext: {{- toYaml .Values.containerSecurityContext | nindent 12 }}
+          volumeMounts: [{ name: tmp, mountPath: /tmp }]
+      volumes: [{ name: tmp, emptyDir: {} }]
+{{- end }}

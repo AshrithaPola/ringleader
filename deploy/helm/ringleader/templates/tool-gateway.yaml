@@ -1,0 +1,97 @@
+{{- $name := printf "%s-tool-gateway" (include "rl.name" .) -}}
+{{- $sel := dict "ctx" $ "component" "tool-gateway" -}}
+{{- $paths := list -}}
+{{- range $id, $c := .Values.customers }}{{- if $c.toolsEnabled }}{{- $paths = append $paths (printf "deployments/%s/deployment.yaml" $id) }}{{- end }}{{- end }}
+# The tool gateway (D26): one for every customer, one token each. Owns the schema.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels: {{- include "rl.labels" . | nindent 4 }}
+    app.kubernetes.io/component: tool-gateway
+spec:
+  replicas: {{ .Values.gateway.replicas }}
+  selector:
+    matchLabels: {{- include "rl.selector" $sel | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "rl.selector" $sel | nindent 8 }}
+      annotations:
+        checksum/deployments: {{ include (print $.Template.BasePath "/deployments-configmap.yaml") . | sha256sum }}
+    spec:
+      {{- include "rl.podSecurity" . | nindent 6 }}
+      terminationGracePeriodSeconds: {{ .Values.gateway.terminationGracePeriodSeconds }}
+      containers:
+        - name: tool-gateway
+          image: {{ include "rl.image" (dict "ctx" $ "repo" .Values.images.toolGateway) }}
+          imagePullPolicy: {{ .Values.images.pullPolicy }}
+          args: [serve]
+          ports: [{ name: http, containerPort: {{ .Values.gateway.port }} }]
+          env:
+            {{- include "rl.databaseEnv" . | nindent 12 }}
+            - name: PORT
+              value: {{ .Values.gateway.port | quote }}
+            - name: DEPLOYMENTS
+              value: {{ required "no customer has tools enabled" (join "," $paths) | quote }}
+            {{- range $id, $c := .Values.customers }}{{ if $c.toolsEnabled }}
+            - name: {{ include "rl.tokenSetting" $id }}
+              valueFrom: { secretKeyRef: { name: {{ include "rl.customerSecret" (dict "id" $id "customer" $c) }}, key: TOOL_GATEWAY_TOKEN } }
+            {{- end }}{{ end }}
+            - name: ADMIN_TOKEN
+              valueFrom: { secretKeyRef: { name: {{ .Values.secrets.gateway }}, key: ADMIN_TOKEN } }
+            - name: OPERATOR_TOKENS
+              valueFrom: { secretKeyRef: { name: {{ .Values.secrets.gateway }}, key: OPERATOR_TOKENS, optional: true } }
+            - name: OTEL_SERVICE_NAME
+              value: tool-gateway
+            {{- with .Values.observability.otlpEndpoint }}
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.observability.lokiUrl }}
+            - name: LOKI_URL
+              value: {{ . | quote }}
+            {{- end }}
+          readinessProbe:
+            httpGet: { path: /readyz, port: http }
+            periodSeconds: 5
+            failureThreshold: 3
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 10
+            failureThreshold: 6
+          startupProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 2
+            failureThreshold: 30
+          resources: {{- toYaml .Values.gateway.resources | nindent 12 }}
+          securityContext: {{- toYaml .Values.containerSecurityContext | nindent 12 }}
+          volumeMounts:
+            - { name: deployments, mountPath: /app/deployments }
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - name: deployments
+          configMap:
+            name: {{ include "rl.name" . }}-deployments
+            items: {{- include "rl.deploymentItems" . | nindent 14 }}
+        - { name: tmp, emptyDir: {} }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels: {{- include "rl.labels" . | nindent 4 }}
+spec:
+  selector: {{- include "rl.selector" $sel | nindent 4 }}
+  ports: [{ name: http, port: {{ .Values.gateway.port }}, targetPort: http }]
+{{- if gt (int .Values.gateway.replicas) 1 }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $name }}
+  labels: {{- include "rl.labels" . | nindent 4 }}
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels: {{- include "rl.selector" $sel | nindent 6 }}
+{{- end }}

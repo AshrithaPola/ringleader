@@ -1,0 +1,155 @@
+{{- if .Values.postcall.enabled }}
+{{- $name := printf "%s-postcall-worker" (include "rl.name" .) -}}
+{{- $sel := dict "ctx" $ "component" "postcall-worker" -}}
+{{- $local := include "rl.anyLocalWarehouse" . -}}
+{{- $snowflake := include "rl.anySnowflake" . -}}
+{{- if and $local (gt (int .Values.postcall.worker.replicas) 1) }}
+{{- fail "postcall.worker.replicas must be 1 while a customer uses the local warehouse (one DuckDB writer)" }}
+{{- end }}
+{{- if $local }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "rl.name" . }}-warehouse
+  labels: {{- include "rl.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/resource-policy: keep   # an uninstall never deletes the warehouse
+spec:
+  accessModes: [ReadWriteOnce]
+  {{- with .Values.postcall.localWarehouse.storageClassName }}
+  storageClassName: {{ . }}
+  {{- end }}
+  resources: { requests: { storage: {{ .Values.postcall.localWarehouse.size }} } }
+---
+{{- end }}
+# The post-call worker (D37): load, Presidio redaction, write results, warehouse. With the
+# local warehouse, the dashboard's warehouse API runs beside it on the same volume.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels: {{- include "rl.labels" . | nindent 4 }}
+    app.kubernetes.io/component: postcall-worker
+spec:
+  replicas: {{ .Values.postcall.worker.replicas }}
+  {{- if $local }}
+  strategy: { type: Recreate }   # the volume is ReadWriteOnce
+  {{- end }}
+  selector:
+    matchLabels: {{- include "rl.selector" $sel | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "rl.selector" $sel | nindent 8 }}
+      annotations:
+        checksum/deployments: {{ include (print $.Template.BasePath "/deployments-configmap.yaml") . | sha256sum }}
+    spec:
+      {{- include "rl.podSecurity" . | nindent 6 }}
+      # A Temporal activity in flight is retried elsewhere if cut off (each step is idempotent).
+      terminationGracePeriodSeconds: 60
+      containers:
+        - name: worker
+          image: {{ include "rl.image" (dict "ctx" $ "repo" .Values.images.postcallWorker) }}
+          imagePullPolicy: {{ .Values.images.pullPolicy }}
+          ports: [{ name: metrics, containerPort: 9464 }]
+          env:
+            {{- include "rl.commonEnv" . | nindent 12 }}
+            {{- include "rl.temporalEnv" . | nindent 12 }}
+            {{- include "rl.databaseEnv" . | nindent 12 }}
+            - name: OTEL_SERVICE_NAME
+              value: postcall-worker
+            {{- if $local }}
+            - name: WAREHOUSE_PATH
+              value: /var/lib/ringleader/warehouse.duckdb
+            {{- end }}
+            {{- if $snowflake }}
+            - name: SNOWFLAKE_ACCOUNT
+              valueFrom: { secretKeyRef: { name: {{ .Values.secrets.snowflake }}, key: SNOWFLAKE_ACCOUNT } }
+            - name: SNOWFLAKE_USER
+              valueFrom: { secretKeyRef: { name: {{ .Values.secrets.snowflake }}, key: SNOWFLAKE_USER } }
+            - name: SNOWFLAKE_PRIVATE_KEY_PASSPHRASE
+              valueFrom: { secretKeyRef: { name: {{ .Values.secrets.snowflake }}, key: SNOWFLAKE_PRIVATE_KEY_PASSPHRASE, optional: true } }
+            - name: SNOWFLAKE_PRIVATE_KEY_PATH
+              value: /var/run/secrets/ringleader/snowflake/rsa_key.p8
+            {{- end }}
+          # A Temporal worker serves no HTTP: its metrics endpoint answers once it is running.
+          livenessProbe:
+            tcpSocket: { port: metrics }
+            periodSeconds: 15
+            failureThreshold: 4
+          readinessProbe:
+            httpGet: { path: /metrics, port: metrics }
+            periodSeconds: 10
+          startupProbe:
+            tcpSocket: { port: metrics }
+            periodSeconds: 5
+            failureThreshold: 60
+          resources: {{- toYaml .Values.postcall.worker.resources | nindent 12 }}
+          securityContext: {{- toYaml .Values.containerSecurityContext | nindent 12 }}
+          volumeMounts:
+            {{- include "rl.deploymentMounts" . | nindent 12 }}
+            - { name: tmp, mountPath: /tmp }
+            {{- if $local }}
+            - { name: warehouse, mountPath: /var/lib/ringleader }
+            {{- end }}
+            {{- if $snowflake }}
+            - { name: snowflake-key, mountPath: /var/run/secrets/ringleader/snowflake, readOnly: true }
+            {{- end }}
+        {{- if and $local .Values.postcall.warehouseApi.enabled }}
+        - name: warehouse-api
+          image: {{ include "rl.image" (dict "ctx" $ "repo" .Values.images.postcallApi) }}
+          imagePullPolicy: {{ .Values.images.pullPolicy }}
+          command: [python, -m, postcall.api]
+          ports: [{ name: http, containerPort: {{ .Values.postcall.warehouseApi.port }} }]
+          env:
+            {{- include "rl.commonEnv" . | nindent 12 }}
+            - name: HOST
+              value: 0.0.0.0
+            - name: WAREHOUSE_API_PORT
+              value: {{ .Values.postcall.warehouseApi.port | quote }}
+            - name: WAREHOUSE_PATH
+              value: /var/lib/ringleader/warehouse.duckdb
+            - name: ADMIN_TOKEN
+              valueFrom: { secretKeyRef: { name: {{ .Values.secrets.gateway }}, key: ADMIN_TOKEN } }
+          readinessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 15
+            failureThreshold: 4
+          resources:
+            requests: { cpu: 50m, memory: 256Mi }
+            limits: { memory: 512Mi }
+          securityContext: {{- toYaml .Values.containerSecurityContext | nindent 12 }}
+          volumeMounts:
+            {{- include "rl.deploymentMounts" . | nindent 12 }}
+            - { name: tmp, mountPath: /tmp }
+            - { name: warehouse, mountPath: /var/lib/ringleader }
+        {{- end }}
+      volumes:
+        - name: deployments
+          configMap: { name: {{ include "rl.name" . }}-deployments }
+        - { name: tmp, emptyDir: {} }
+        {{- if $local }}
+        - name: warehouse
+          persistentVolumeClaim: { claimName: {{ include "rl.name" . }}-warehouse }
+        {{- end }}
+        {{- if $snowflake }}
+        - name: snowflake-key
+          secret:
+            secretName: {{ .Values.secrets.snowflake }}
+            items: [{ key: rsa_key.p8, path: rsa_key.p8 }]
+            defaultMode: 0400
+        {{- end }}
+{{- if and $local .Values.postcall.warehouseApi.enabled }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "rl.name" . }}-warehouse-api
+  labels: {{- include "rl.labels" . | nindent 4 }}
+spec:
+  selector: {{- include "rl.selector" $sel | nindent 4 }}
+  ports: [{ name: http, port: {{ .Values.postcall.warehouseApi.port }}, targetPort: http }]
+{{- end }}
+{{- end }}

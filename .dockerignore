@@ -5,3 +5,9 @@
 .env
 **/__pycache__
 **/.pytest_cache
+**/.venv
+**/.ruff_cache
+**/.mypy_cache
+data
+apps/dashboard/node_modules
+*.log

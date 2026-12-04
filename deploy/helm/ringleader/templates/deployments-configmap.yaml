@@ -1,0 +1,15 @@
+{{- if not .Values.customers }}
+{{- fail "no customers: pass at least one generated values file, e.g. -f deploy/helm/values/clinic-demo.yaml" }}
+{{- end }}
+# Each customer's deployment.yaml, exactly as validated by make helm-values (D51).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "rl.name" . }}-deployments
+  labels: {{- include "rl.labels" . | nindent 4 }}
+data:
+{{- range $id, $c := .Values.customers }}
+  {{- include "rl.checkCustomer" (dict "id" $id "customer" $c "smoke" $.Values.smoke.enabled) }}
+  {{ $id }}.yaml: |
+    {{- $c.deploymentYaml | nindent 4 }}
+{{- end }}

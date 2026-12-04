@@ -101,6 +101,7 @@ def test_health_turns_503_and_new_phone_calls_hear_the_call_back_line() -> None:
         app.state.calls.start_draining()
         health = client.get("/healthz")
         assert health.status_code == 503
+        assert client.get("/livez").status_code == 200  # liveness: never restart a drain
         assert health.json() == {"status": "draining", "deployment": "clinic-demo",
                                  "active_calls": 0}  # fmt: skip
         twiml = _signed_post(client, "/twilio/voice", INCOMING).text
