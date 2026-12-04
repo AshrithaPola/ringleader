@@ -24,7 +24,7 @@ item 4). Scans run on every pull request (CI's `security` job) and locally with
 | CI actions referenced by mutable tags (`actions/checkout@v7.0.1` and others) | supply chain | every action pinned to a commit SHA, tag in a comment |
 | No dependency cooldown: `uv lock` could pick a package published minutes earlier | supply chain | `exclude-newer = "7 days"` in both uv projects |
 | `LokiSink` passed `LOKI_URL` to `urllib`, which also opens `file://` and `ftp://` | low (an operator setting, not caller input) | only `http(s)` URLs are accepted; test |
-| The load test's caller always used `ws://`, even for an `https` server | low (test tool) | `https` becomes `wss` |
+| The load test's caller always used unencrypted WebSockets, even for an `https` server | low (test tool) | `https` becomes `wss` |
 | No test kept the endpoint list and its protection in step | process | inventory tests for the runtime and the gateway: a new route fails CI until it is added to the table below |
 
 Item 3 (deployment packaging, D51) also fixed: images whose non-numeric user stopped
