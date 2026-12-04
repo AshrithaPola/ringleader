@@ -1,8 +1,9 @@
 import { Body, Controller, Get, Headers, HttpCode, Inject, Param, Post, Req, Res } from "@nestjs/common";
 import type { Response } from "express";
+import type { Pool } from "pg";
 import type { GatewayConfig } from "../config.js";
 import { Public, type ScopedRequest } from "../auth.guard.js";
-import { CONFIG } from "../tokens.js";
+import { CONFIG, POOL } from "../tokens.js";
 import { contextFrom, SpanStatusCode, withToolSpan } from "../tracing.js";
 import { ToolsService } from "./tools.service.js";
 
@@ -11,12 +12,26 @@ export class ToolsController {
   constructor(
     @Inject(ToolsService) private readonly tools: ToolsService,
     @Inject(CONFIG) private readonly config: GatewayConfig,
+    @Inject(POOL) private readonly pool: Pool,
   ) {}
 
   @Public(true)
   @Get("healthz")
   healthz() {
     return { status: "ok", deployments: this.config.deployments.map((d) => d.customerId) };
+  }
+
+  /** Readiness (Kubernetes): the database answers. /healthz stays a liveness check. */
+  @Public(true)
+  @Get("readyz")
+  async readyz(@Res({ passthrough: true }) res: Response) {
+    try {
+      await this.pool.query("select 1");
+      return { status: "ready" };
+    } catch {
+      res.status(503);
+      return { status: "unavailable", message: "The database isn't answering." };
+    }
   }
 
   @Post("tools/:name")

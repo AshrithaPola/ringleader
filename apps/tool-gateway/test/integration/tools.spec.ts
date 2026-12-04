@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { POOL } from "../../src/tokens.js";
 import { type Fixture, setup } from "./fixture.js";
 
 let f: Fixture;
@@ -36,6 +37,23 @@ describe("service auth", () => {
     const { default: request } = await import("supertest");
     const res = await request(f.app.getHttpServer()).get("/healthz");
     expect(res.body).toEqual({ status: "ok", deployments: [f.customerId] });
+  });
+
+  it("answers /readyz while the database does, and 503 when it doesn't", async () => {
+    const { default: request } = await import("supertest");
+    const ok = await request(f.app.getHttpServer()).get("/readyz");
+    expect([ok.status, ok.body.status]).toEqual([200, "ready"]);
+    const pool = f.app.get(POOL) as { query: (sql: string) => Promise<unknown> };
+    const real = pool.query.bind(pool);
+    pool.query = async () => {
+      throw new Error("connection refused");
+    };
+    try {
+      const down = await request(f.app.getHttpServer()).get("/readyz");
+      expect([down.status, down.body.status]).toEqual([503, "unavailable"]);
+    } finally {
+      pool.query = real;
+    }
   });
 });
 
