@@ -1,4 +1,4 @@
-.PHONY: help up down migrate seed knowledge-index knowledge-eval evals-plan evals-live load postcall postcall-test-large crew-sync crew-test crew-plan worker crew-worker postcall-start warehouse-api codec-server evals dashboard dashboard-test test test-unit lint fmt codegen validate talk serve gateway gateway-lint gateway-test helm-values helm-lint kind-smoke
+.PHONY: help up down migrate seed knowledge-index knowledge-eval evals-plan evals-live load postcall postcall-test-large crew-sync crew-test crew-plan worker crew-worker postcall-start warehouse-api codec-server evals dashboard dashboard-test test test-unit lint fmt codegen validate talk serve gateway gateway-lint gateway-test helm-values helm-lint kind-smoke security
 
 SCHEMA := packages/deployment-schema/deployment.schema.json
 MODELS := apps/voice-runtime/src/voice_runtime/config/models.py
@@ -155,3 +155,6 @@ helm-lint: ## Lint and render the Helm chart for both demo customers
 
 kind-smoke: ## Build every image, install the chart in a kind cluster, one keyless call (KEEP=1 keeps it)
 	scripts/kind-smoke.sh
+
+security: ## Dependency audits, secret scan and static analysis; fails on any finding (docs/SECURITY.md)
+	scripts/security-scan.sh
