@@ -10,6 +10,9 @@ from voice_runtime.config.models import PiiRedaction
 from voice_runtime.redaction import Redactor, redactor_for
 
 CLINIC = load_deployment(Path(__file__).parents[3] / "deployments/clinic-demo/deployment.yaml")
+HELPDESK = load_deployment(
+    Path(__file__).parents[3] / "deployments/it-helpdesk-demo/deployment.yaml"
+)
 TODAY = date(2026, 11, 26)
 
 
@@ -255,3 +258,55 @@ def test_remove_strategy_drops_the_span() -> None:
 def test_hash_strategy_is_refused() -> None:
     with pytest.raises(ValueError, match="hash"):
         Redactor(CLINIC.pii_redaction.model_copy(update={"strategy": "hash"}))
+
+
+# -- the business's own ids (D48) -------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "My ticket number is INC-004211.",
+        "it's inc 4211, still open",
+        "Ticket INC4211 please.",
+    ],
+)
+def test_helpdesk_ticket_numbers_are_kept(said: str) -> None:
+    assert redactor_for(HELPDESK, today=TODAY).redact(said)[0] == said
+
+
+def test_helpdesk_still_removes_what_is_about_the_caller() -> None:
+    r = redactor_for(HELPDESK, today=TODAY)
+    said = "Ticket INC-004211, my employee ID is E10234, call me on 202-555-0143."
+    assert (
+        r.redact(said)[0]
+        == "Ticket INC-004211, my employee ID is [EMPLOYEE_ID], call me on [PHONE]."
+    )
+
+
+@pytest.mark.parametrize("said", ["My confirmation code is MG-4K7Q2P.", "code mg-83k2qa, yes"])
+def test_clinic_confirmation_codes_are_kept(r: Redactor, said: str) -> None:
+    assert one(r, said) == said
+
+
+def test_clinic_still_removes_record_ids_that_look_alike(r: Redactor) -> None:
+    said = "Code MG-4K7Q2P, my MRN is DEMO-000123."
+    assert one(r, said) == "Code MG-4K7Q2P, my MRN is [MRN]."
+
+
+def test_a_safe_pattern_matches_whole_ids_only(r: Redactor) -> None:
+    # Longer than the pattern, or glued to another token: not one of the clinic's codes.
+    assert one(r, "My MRN is MG-4K7Q2P9.") == "My MRN is [MRN]."
+    assert one(r, "My MRN is XMG-4K7Q2P.") == "My MRN is [MRN]."
+
+
+def test_one_customers_ids_are_not_safe_for_another(r: Redactor) -> None:
+    assert one(r, "My member ID is INC-004211.") == "My member ID is [INSURANCE_ID]."
+    h = redactor_for(HELPDESK, today=TODAY)
+    assert h.redact("Employee ID MG-4K7Q2P")[0] == "Employee ID [EMPLOYEE_ID]"
+
+
+def test_a_turn_with_a_safe_id_redacts_everything_else_as_before() -> None:
+    r = redactor_for(HELPDESK, today=TODAY)
+    said = "Ticket INC-004211. Call me at (202) 555-0143 or +1 202 555 0144."
+    assert r.redact(said)[0] == "Ticket INC-004211. Call me at [PHONE] or [PHONE]."

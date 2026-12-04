@@ -264,28 +264,24 @@ class Escalation(BaseModel):
     """
 
 
-class PiiRedaction(BaseModel):
+type Example = Annotated[str, Field(min_length=1)]
+
+
+class SafeIdPattern(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
     )
-    enabled: bool
-    entities: list[
-        Literal[
-            "person_name",
-            "date_of_birth",
-            "phone_number",
-            "email",
-            "address",
-            "ssn",
-            "medical_record_number",
-            "insurance_id",
-            "credit_card",
-            "employee_id",
-        ]
-    ]
-    strategy: Literal["mask", "hash", "remove"]
+    name: Annotated[str, Field(pattern="^[a-z][a-z0-9_]*$")]
     """
-    mask: typed placeholder such as [NAME], [DOB], [PHONE]; hash: salted hash so joins still work (not supported by the voice runtime yet); remove: drop the span.
+    What the id is, e.g. ticket_number.
+    """
+    pattern: Annotated[str, Field(min_length=1)]
+    """
+    A Python regular expression for the whole id, matched without case and only as a whole word (not inside a longer token).
+    """
+    examples: Annotated[list[Example], Field(min_length=1)]
+    """
+    Ids the pattern must match in full; checked when the deployment loads.
     """
 
 
@@ -519,6 +515,35 @@ class Providers(BaseModel):
     A second hosted LLM, used when the primary times out or returns a 5xx, and while the primary's circuit breaker is open (D42). Must be a different provider.
     """
     llm_circuit_breaker: CircuitBreaker | None = None
+
+
+class PiiRedaction(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    enabled: bool
+    entities: list[
+        Literal[
+            "person_name",
+            "date_of_birth",
+            "phone_number",
+            "email",
+            "address",
+            "ssn",
+            "medical_record_number",
+            "insurance_id",
+            "credit_card",
+            "employee_id",
+        ]
+    ]
+    strategy: Literal["mask", "hash", "remove"]
+    """
+    mask: typed placeholder such as [NAME], [DOB], [PHONE]; hash: salted hash so joins still work (not supported by the voice runtime yet); remove: drop the span.
+    """
+    safe_id_patterns: list[SafeIdPattern] | None = None
+    """
+    Identifiers this business issues that are not about a person (helpdesk ticket numbers, appointment confirmation codes). Both redaction passes keep a match instead of treating it as a record id or a phone number. Each pattern must match all its examples and none of the built-in probes (phone numbers, SSNs, cards, emails, bare digit runs), so a pattern too broad to be safe fails validation.
+    """
 
 
 class FlowNode(BaseModel):

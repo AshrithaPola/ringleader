@@ -1614,3 +1614,32 @@ Night 2, item 1a. `CREW_VERSION` moved from the crew into `postcall_models`, and
   again (about $0.0008 a call, D34). Calls aren't re-run on their own: a bump changes only the
   calls someone backfills. The new row replaces the old one (upsert), so `call_analyses` and
   the warehouse keep one result per call; the old one isn't kept.
+
+## D48. Safe id patterns: a business's own identifiers survive both redaction passes
+
+Night 2, item 1b. `pii_redaction.safe_id_patterns` in the deployment schema,
+`voice_runtime/safe_ids.py`, used by the rule pass (D18) and the Presidio pass (D28).
+
+- **Why.** A helpdesk ticket number (INC-004211) mixes letters and digits, so the rule pass
+  removed it as `[EMPLOYEE_ID]`, and the small spaCy model tagged it as a `[NAME]`. The clinic's
+  confirmation codes came out as `[MRN]`. These name a ticket or an appointment, not a person.
+  Staff reading a transcript need to know which ticket, and the QA crew needs to see that the
+  agent read it back.
+- **Per deployment, as regular expressions with examples.** The helpdesk's `INC[- ]?[0-9]{4,6}`
+  covers the gateway's own form and how STT writes a spoken one. The clinic's
+  `MG-` plus six letters or digits is the reminder-text format we've given the demo practice
+  system. A match must be a whole token (`INC-0042119` and `XINC-004211` aren't matches), and
+  matching ignores case. One customer's pattern never applies to another's calls (tested).
+- **A pattern too broad to be safe fails to load.** Each must match all its examples and none
+  of a fixed set of caller-data probes: phone numbers in five forms, an SSN, card numbers,
+  an email, dates of birth, digit runs of 4, 5 and 7, a name and a street address. So `[0-9]+`,
+  `\S+` or `[a-z ]+` is refused with the probe it would have kept. This can't prove a pattern
+  safe; it catches the obvious mistakes.
+- **A safe match is never redacted; what's around it still is.** A detection inside a match is
+  dropped. One that runs over it (Presidio's "Ticket INC-004211" as a PERSON) is cut down to the
+  parts outside the match, which are redacted as before. Edges are trimmed only at the cut, so a
+  phone number in the same turn still loses its parenthesis.
+- **Limits.** Spelled-out forms ("I N C zero zero four two one one") aren't matched: STT writes
+  ticket numbers as digits in our transcripts, and a spelled-out run is caught as a number
+  anyway. The gateway's audit redactor is unchanged: it redacts by field, not by pattern, and the
+  ticket number field was never redacted there.

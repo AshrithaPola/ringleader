@@ -14,6 +14,7 @@ import yaml
 from pydantic import ValidationError
 from pydantic_core import ErrorDetails
 
+from voice_runtime import safe_ids
 from voice_runtime.config.models import Deployment
 from voice_runtime.knowledge import KnowledgeDocError, doc_paths, load_docs
 
@@ -167,6 +168,7 @@ def _semantic_problems(d: Deployment) -> list[str]:
         problems.append(
             "pii_redaction.strategy: 'hash' is not supported by this runtime yet; use mask or remove"
         )
+    problems += safe_ids.problems(d.pii_redaction.safe_id_patterns or [])
     return problems + _provider_problems(d) + _flow_problems(d) + _post_call_problems(d)
 
 
