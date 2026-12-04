@@ -63,7 +63,9 @@ services:
   # file in a volume, so workflows survive a restart. The workers run on the host.
   temporal:
     image: temporalio/temporal:1.10.1
-    command: ["server", "start-dev", "--ip", "0.0.0.0", "--db-filename", "/var/temporal/temporal.db"]
+    # The UI decrypts payloads (D49) through `make codec-server`, called from your browser.
+    command: ["server", "start-dev", "--ip", "0.0.0.0", "--db-filename", "/var/temporal/temporal.db",
+              "--ui-codec-endpoint", "http://localhost:8888"]
     user: root  # the image's user can't write a fresh named volume
     volumes: [temporal-data:/var/temporal]
     ports: ["127.0.0.1:7233:7233", "127.0.0.1:8233:8233"]

@@ -26,6 +26,7 @@ from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from twilio.http.async_http_client import AsyncTwilioHttpClient
 from twilio.rest import Client
 
+from postcall_models.codec import CodecConfigError, codec_from_env
 from voice_runtime.browser import add_browser_routes
 from voice_runtime.config import Deployment, load_deployment
 from voice_runtime.drain import DEFAULT_DRAIN_TIMEOUT_S, CallTracker, DrainingServer
@@ -198,7 +199,9 @@ def main(argv: list[str] | None = None) -> None:
         require(env, required_settings(deployment, browser=args.browser))
         twilio = None if args.browser else TwilioSettings.from_env(env)
         gateway = GatewaySettings.from_env(env) if deployment.tools.enabled else None
-    except SettingsError as e:
+        if env.get("TEMPORAL_ADDRESS", "").strip():
+            codec_from_env(env)  # payloads are encrypted (D49): fail now, not at a call's end
+    except (SettingsError, CodecConfigError) as e:
         sys.exit(f"voice-runtime: {e}. Set them in the environment or .env (see README).")
     configure_logging(env.get("LOG_LEVEL", "INFO"), env.get("LOKI_URL", "").strip() or None)
     setup_tracing(env)  # OTLP to OTEL_EXPORTER_OTLP_ENDPOINT if set (D27)

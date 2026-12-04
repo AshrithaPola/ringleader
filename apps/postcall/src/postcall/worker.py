@@ -7,7 +7,8 @@ must be running for a workflow to finish; until then Temporal holds it, so nothi
 
 Settings: TEMPORAL_ADDRESS (default localhost:7233), TEMPORAL_NAMESPACE (default), DATABASE_URL,
 POSTCALL_METRICS_PORT (default 9464: workflow and activity counts for Prometheus),
-OTEL_EXPORTER_OTLP_ENDPOINT (traces; the steps join each call's trace).
+OTEL_EXPORTER_OTLP_ENDPOINT (traces; the steps join each call's trace), TEMPORAL_PAYLOAD_KEY
+(required: payloads are encrypted, D49; see postcall_models.codec).
 """
 
 import asyncio
@@ -19,13 +20,13 @@ from concurrent.futures import ThreadPoolExecutor
 from loguru import logger
 from temporalio.client import Client
 from temporalio.contrib.opentelemetry import TracingInterceptor
-from temporalio.contrib.pydantic import pydantic_data_converter
 from temporalio.runtime import PrometheusConfig, Runtime, TelemetryConfig
 from temporalio.worker import Worker
 
 from postcall.activities import PostCallActivities
 from postcall.workflow import PostCallWorkflow
 from postcall_models import TASK_QUEUE
+from postcall_models.codec import CodecConfigError, encrypted_data_converter
 from voice_runtime.tracing import setup_tracing
 
 
@@ -40,7 +41,7 @@ async def connect(env: Mapping[str, str], rt: Runtime | None = None) -> Client:
     return await Client.connect(
         env.get("TEMPORAL_ADDRESS") or "localhost:7233",
         namespace=env.get("TEMPORAL_NAMESPACE") or "default",
-        data_converter=pydantic_data_converter,
+        data_converter=encrypted_data_converter(env),
         interceptors=[TracingInterceptor()],
         runtime=rt,
     )
@@ -61,6 +62,10 @@ async def main(env: Mapping[str, str]) -> None:
     dsn = env.get("DATABASE_URL")
     if not dsn:
         sys.exit("postcall worker: DATABASE_URL is not set")
+    try:
+        encrypted_data_converter(env)
+    except CodecConfigError as e:
+        sys.exit(f"postcall worker: {e}")
     setup_tracing({**env, "OTEL_SERVICE_NAME": env.get("OTEL_SERVICE_NAME") or "postcall-worker"})
     client = await connect(env, runtime(env))
     with ThreadPoolExecutor(max_workers=4) as pool:

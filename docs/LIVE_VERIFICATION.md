@@ -358,6 +358,8 @@ the local dev server, and Snowflake only against a mocked connector. Use the cal
 **Workflow** (D37)
 - [ ] `TEMPORAL_ADDRESS=localhost:7233` in `.env`; `make worker` and `make crew-worker` (real
       model) running; `make postcall-start PENDING=50` for the calls made before this step.
+- [ ] With `make codec-server` running, a workflow's input and result read as JSON in the
+      Temporal UI; with it stopped, they show as encrypted (D49).
 - [ ] Each call's workflow completes in the Temporal UI (http://localhost:8233). Grafana's
       "post-call workflows" dashboard counts them per customer; Tempo shows RunWorkflow and the
       five RunActivity spans inside each call's trace.

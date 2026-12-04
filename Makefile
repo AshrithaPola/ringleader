@@ -1,4 +1,4 @@
-.PHONY: help up down migrate seed knowledge-index knowledge-eval evals-plan evals-live load postcall postcall-test-large crew-sync crew-test crew-plan worker crew-worker postcall-start warehouse-api evals dashboard dashboard-test test test-unit lint fmt codegen validate talk serve gateway gateway-lint gateway-test
+.PHONY: help up down migrate seed knowledge-index knowledge-eval evals-plan evals-live load postcall postcall-test-large crew-sync crew-test crew-plan worker crew-worker postcall-start warehouse-api codec-server evals dashboard dashboard-test test test-unit lint fmt codegen validate talk serve gateway gateway-lint gateway-test
 
 SCHEMA := packages/deployment-schema/deployment.schema.json
 MODELS := apps/voice-runtime/src/voice_runtime/config/models.py
@@ -99,6 +99,9 @@ worker: .env ## Post-call worker: workflow + load, redact, write results, wareho
 
 crew-worker: .env ## Crew worker (real model, costs money); POSTCALL_CREW_LLM=fake for keyless
 	cd apps/postcall-crew && uv run --locked --env-file ../../.env python -m postcall_crew.worker
+
+codec-server: .env ## Decrypt Temporal payloads for the Temporal UI (D49): http://127.0.0.1:8888
+	$(WITH_ENV) python -m postcall.codec_server
 
 postcall-start: .env ## Start post-call workflows by hand: CALL=<id> or PENDING=<n>
 	$(WITH_ENV) python -m postcall.start $(if $(CALL),--call $(CALL),--pending $(or $(PENDING),50))
