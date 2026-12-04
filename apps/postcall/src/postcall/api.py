@@ -13,6 +13,7 @@ so it waits out the worker's brief write locks instead of failing.
 
 import hmac
 import os
+import sys
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Annotated, Any
@@ -22,6 +23,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException
 from postcall.run import deployments as repo_deployments
 from postcall.warehouse import DEFAULT_PATH
 from postcall.warehouse.local import LocalWarehouse
+from postcall_models.codec import is_production
 from voice_runtime.config import Deployment
 
 MIN_TOKEN = 32
@@ -91,16 +93,33 @@ def create_app(
     return app
 
 
+DEV_TOKEN = "local-dev-only-admin-token-0123456789abcdef"
+
+
 def app_from_env(env: Mapping[str, str]) -> FastAPI:
-    token = env.get("ADMIN_TOKEN") or "local-dev-only-admin-token-0123456789abcdef"
-    return create_app(LocalWarehouse(Path(env.get("WAREHOUSE_PATH") or DEFAULT_PATH)), token)
+    """The app, or ValueError. Outside development the public dev token is refused."""
+    token = (env.get("ADMIN_TOKEN") or "").strip()
+    if is_production(env) and token in ("", DEV_TOKEN):
+        raise ValueError("ADMIN_TOKEN must be set to your own token outside development")
+    return create_app(
+        LocalWarehouse(Path(env.get("WAREHOUSE_PATH") or DEFAULT_PATH)), token or DEV_TOKEN
+    )
+
+
+def main(env: Mapping[str, str] = os.environ) -> None:
+    import uvicorn
+
+    try:
+        app = app_from_env(env)
+    except ValueError as e:
+        sys.exit(f"warehouse API: {e}")
+    # HOST=0.0.0.0 in the container image; a local run stays on this machine.
+    uvicorn.run(
+        app,
+        host=env.get("HOST", "127.0.0.1"),
+        port=int(env.get("WAREHOUSE_API_PORT", "8200")),
+    )
 
 
 if __name__ == "__main__":
-    import uvicorn
-
-    uvicorn.run(
-        app_from_env(os.environ),
-        host="127.0.0.1",
-        port=int(os.environ.get("WAREHOUSE_API_PORT", "8200")),
-    )
+    main()
