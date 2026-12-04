@@ -16,7 +16,7 @@ from loguru import logger
 from openai import AsyncOpenAI
 from opentelemetry.trace import Span
 from pipecat.flows import FlowManager
-from pipecat.frames.frames import Frame, TTSSpeakFrame
+from pipecat.frames.frames import Frame, InterruptionFrame, TTSSpeakFrame
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.worker import PipelineParams, PipelineWorker
 from pipecat.processors.aggregators.llm_context import LLMContext
@@ -37,7 +37,12 @@ from pipecat.turns.user_mute import (
 from pipecat.turns.user_stop import EagerUserTurnStopStrategy, ExternalUserTurnStopStrategy
 from pipecat.turns.user_turn_strategies import UserTurnStrategies
 
-from voice_runtime.compliance import ComplianceRecord, OpeningObserver, opening
+from voice_runtime.compliance import (
+    ComplianceRecord,
+    OpeningEmergencyWatch,
+    OpeningObserver,
+    opening,
+)
 from voice_runtime.config import Deployment
 from voice_runtime.failures import ProviderFailureHandler, Transfer
 from voice_runtime.guardrail import Evidence, OutputGuardrail
@@ -483,6 +488,20 @@ def build_worker(
                 await flow.on_caller_turn(fm, msg.content)
 
         aggregators.user().add_event_handler("on_user_turn_stopped", caller_turn)
+
+        if d.compliance.uninterruptible_opening is not False:
+            # Muted for the opening, but an emergency can't wait for it to end (D50).
+            async def emergency_in_opening(text: str) -> None:
+                logger.warning("escalation keyword heard during the opening; cutting it short")
+                # From after the user aggregator: while muted it swallows interruptions.
+                await guardrail.push_frame(InterruptionFrame())
+                await flow.on_caller_turn(fm, text)
+
+            worker.add_observer(
+                OpeningEmergencyWatch(
+                    compliance, d.escalation.triggers.keywords or [], emergency_in_opening
+                )
+            )
 
     async def greet(_transport: BaseTransport, _client: object) -> None:
         failures.start()
