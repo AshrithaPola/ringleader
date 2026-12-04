@@ -75,3 +75,14 @@ def test_an_empty_warehouse_still_answers(tmp_path: Path) -> None:
     client = TestClient(create_app(LocalWarehouse(tmp_path / "none.duckdb"), TOKEN))
     body = client.get("/warehouse/qa", headers=AUTH).json()
     assert {c["calls"] for c in body} == {0}
+
+
+def test_outside_development_the_dev_token_is_refused(tmp_path: Path) -> None:
+    from postcall.api import DEV_TOKEN, app_from_env
+
+    path = str(tmp_path / "wh.duckdb")
+    for token in ("", DEV_TOKEN):
+        with pytest.raises(ValueError, match="your own token"):
+            app_from_env({"ADMIN_TOKEN": token, "WAREHOUSE_PATH": path})
+    app_from_env({"ADMIN_TOKEN": "x" * 40, "WAREHOUSE_PATH": path})
+    app_from_env({"RINGLEADER_ENV": "development", "WAREHOUSE_PATH": path})
