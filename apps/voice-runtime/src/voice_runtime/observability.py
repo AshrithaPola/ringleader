@@ -15,6 +15,7 @@ import queue
 import sys
 import threading
 import time
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from typing import Any
@@ -121,6 +122,9 @@ class LokiSink:
     """
 
     def __init__(self, url: str, service: str = "voice-runtime", max_queue: int = 10_000) -> None:
+        # urlopen also reads file:// and ftp:// URLs: only an http(s) LOKI_URL is accepted.
+        if urllib.parse.urlsplit(url).scheme not in ("http", "https"):
+            raise ValueError(f"LOKI_URL must be an http(s) URL, not {url!r}")
         self._url = url.rstrip("/") + "/loki/api/v1/push"
         self._service = service
         self._queue: queue.Queue[tuple[str, str]] = queue.Queue(max_queue)
@@ -145,7 +149,8 @@ class LokiSink:
             self._url, json.dumps(body).encode(), {"Content-Type": "application/json"}
         )
         with contextlib.suppress(OSError):
-            urllib.request.urlopen(request, timeout=3).close()
+            # The URL's scheme was checked in __init__ (http or https only).
+            urllib.request.urlopen(request, timeout=3).close()  # nosemgrep
 
 
 def configure_logging(level: str = "INFO", loki_url: str | None = None) -> None:
