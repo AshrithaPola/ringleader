@@ -64,6 +64,53 @@ def test_uncued_employee_id_for_the_helpdesk() -> None:
     assert p.redact("Employee E10234 calling.").text == "Employee [EMPLOYEE_ID] calling."
 
 
+# -- the business's own ids, kept by both passes (D48) ---------------------------------------
+
+
+@pytest.mark.parametrize(
+    "said",
+    ["My ticket number is INC-004211.", "it's inc 4211, still open", "Ticket INC4211 please."],
+)
+def test_helpdesk_ticket_numbers_survive_both_passes(said: str) -> None:
+    assert both(said, HELPDESK) == (said, said)
+
+
+def test_helpdesk_ticket_kept_while_the_caller_is_removed() -> None:
+    _, final = both("Jordan Testwell here about INC-004211, employee E10234.", HELPDESK)
+    assert final == "[NAME] here about INC-004211, employee [EMPLOYEE_ID]."
+
+
+@pytest.mark.parametrize("said", ["My confirmation code is MG-4K7Q2P.", "code mg-83k2qa, yes"])
+def test_clinic_confirmation_codes_survive_both_passes(said: str) -> None:
+    assert both(said) == (said, said)
+
+
+def test_presidio_keeps_safe_ids_the_rule_pass_never_saw() -> None:
+    # Presidio on its own (as if the rule pass had been off) still keeps them.
+    p = PresidioPass(HELPDESK)
+    text = p.redact("Ticket INC-004211, chart number INC-004212.").text
+    assert "INC-004211" in text and "chart number INC-004212." in text
+    assert PresidioPass(CLINIC).redact("My member ID is MG-4K7Q2P").text == (
+        "My member ID is MG-4K7Q2P"
+    )
+
+
+def test_a_detection_running_over_a_safe_id_keeps_the_id_and_redacts_the_rest() -> None:
+    p = PresidioPass(HELPDESK)
+    from presidio_analyzer import RecognizerResult
+
+    text = "Jordan INC-004211 called"
+    cut = p._outside_safe_ids(text, [RecognizerResult("PERSON", 0, 17, 0.9)])
+    assert [(r.start, r.end) for r in cut] == [(0, 6)]
+    assert p._apply(text, cut).text == "[NAME] INC-004211 called"
+
+
+def test_presidio_still_redacts_ids_that_are_not_safe() -> None:
+    assert PresidioPass(CLINIC).redact("My member ID is INC004211").text == (
+        "My member ID is [INSURANCE_ID]"
+    )
+
+
 def test_counts_what_it_added() -> None:
     result = PresidioPass(CLINIC).redact("Jordan Testwell takes metformin.")
     assert result.found == {"[NAME]": 1, "[MEDICAL]": 1}

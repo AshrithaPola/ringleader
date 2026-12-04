@@ -10,7 +10,9 @@ insert time, and catches what rules can't:
 
 Output uses the same typed placeholders as the rule pass ([NAME], [DOB], ...). Appointment
 times are kept on purpose: Presidio's generic DATE_TIME is not used (D18 keeps them too).
-The business's own public names (staff, FAQ facts) are allow-listed, as in the rule pass.
+The business's own public names (staff, FAQ facts) are allow-listed, as in the rule pass, and
+so are its own identifiers (pii_redaction.safe_id_patterns: ticket numbers, confirmation codes,
+D48).
 
 The spaCy model is a setting (D32): `en_core_web_lg` in production (the default; catches uncommon
 single names the small one misses), `en_core_web_sm` in CI and the default test run
@@ -34,6 +36,7 @@ from spacy.util import is_package
 
 from voice_runtime.config import Deployment
 from voice_runtime.redaction import redactor_for
+from voice_runtime.safe_ids import SafeIds
 
 # spaCy model -> its version, both pinned by URL in apps/postcall/pyproject.toml.
 MODELS = {"en_core_web_lg": "3.8.0", "en_core_web_sm": "3.8.0"}
@@ -169,6 +172,7 @@ class PresidioPass:
         # Public names the rule pass keeps (staff, the business, FAQ words, the persona): same
         # here, compared without case (Presidio's own allow list is case-sensitive).
         self.public = {w.lower() for w in rules._public_names if len(w) > 2}
+        self.safe_ids = rules.safe_ids
 
     def redact(self, text: str) -> Result:
         if not self.entities or not text.strip():
@@ -178,10 +182,24 @@ class PresidioPass:
         )
         kept = [
             r
-            for r in results
+            for r in self._outside_safe_ids(text, results)
             if not self._inside_placeholder(text, r) and not self._public(text[r.start : r.end])
         ]
         return self._apply(text, kept)
+
+    def _outside_safe_ids(
+        self, text: str, results: list[RecognizerResult]
+    ) -> list[RecognizerResult]:
+        """The business's own ids are never redacted (D48): a detection is cut down to what
+        lies outside them."""
+        safe = self.safe_ids.spans(text)
+        if not safe:
+            return results
+        return [
+            RecognizerResult(r.entity_type, a, b, r.score)
+            for r in results
+            for a, b in SafeIds.outside(text, safe, r.start, r.end)
+        ]
 
     def _public(self, span: str) -> bool:
         words = re.findall(r"[a-z][a-z'-]+", span.lower())

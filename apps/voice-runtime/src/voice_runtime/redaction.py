@@ -18,6 +18,7 @@ from pathlib import Path
 
 from voice_runtime.config import Deployment
 from voice_runtime.config.models import PiiRedaction
+from voice_runtime.safe_ids import SafeIds
 
 PLACEHOLDERS = {
     "person_name": "[NAME]",
@@ -454,6 +455,8 @@ class Redactor:
 
     public: proper nouns and facts the business publishes (its name, the agent's name, staff
     names, FAQ answers, the front desk number). They aren't caller data, so they're kept.
+    Identifiers matching the policy's safe_id_patterns (ticket numbers, confirmation codes) are
+    kept too (D48).
     """
 
     def __init__(
@@ -475,6 +478,7 @@ class Redactor:
             for m in re.finditer(r"\+?[0-9][0-9 ().-]{6,}[0-9]", " ".join(public_text))
         }
         self._today = today or date.today()
+        self.safe_ids = SafeIds.of(policy.safe_id_patterns)
 
     # -- public API ---------------------------------------------------------------------------
 
@@ -499,13 +503,16 @@ class Redactor:
 
     def spans(self, text: str, names: set[str], previous: str = "") -> list[Span]:
         found: list[Span] = []
+        safe = self.safe_ids.spans(text)
 
         def add(start: int, end: int, entity: str) -> None:
             if entity not in self.enabled or start >= end:
                 return
-            if any(s.start < end and start < s.end for s in found):
-                return  # an earlier, more specific rule already covers it
-            found.append(Span(start, end, entity))
+            # The business's own ids are never redacted (D48): only what lies outside them.
+            for a, b in SafeIds.outside(text, safe, start, end) if safe else [(start, end)]:
+                if any(s.start < b and a < s.end for s in found):
+                    continue  # an earlier, more specific rule already covers it
+                found.append(Span(a, b, entity))
 
         def context(start: int) -> str:
             """The words just before a match. An answer at the start of a turn also gets the

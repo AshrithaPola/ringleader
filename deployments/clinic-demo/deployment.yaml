@@ -124,6 +124,13 @@ pii_redaction:
   enabled: true
   entities: [person_name, date_of_birth, phone_number, email, address, medical_record_number, insurance_id]
   strategy: mask
+  # Confirmation codes from the practice system's reminder texts (MG- and six letters or
+  # digits). They name an appointment, not a patient, so they're kept (D48). MRNs (DEMO-...)
+  # are still removed.
+  safe_id_patterns:
+    - name: confirmation_code
+      pattern: 'MG-(?=[A-Z0-9]*[0-9])[A-Z0-9]{6}'
+      examples: [MG-4K7Q2P, mg-83k2qa]
 
 latency_budget:
   time_to_first_audio_p50_ms: 800
