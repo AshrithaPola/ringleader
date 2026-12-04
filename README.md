@@ -310,6 +310,7 @@ make seed      # applies migrations (apps/tool-gateway/migrations), loads synthe
 make test      # Python unit + DB tests + client/gateway contract tests
 make gateway-test  # tool gateway unit + integration tests
 make lint      # ruff, mypy, gateway typecheck, schema→code drift check, validates deployments
+make coverage  # optional: coverage reports for Python and the gateway, in data/coverage/
 ```
 
 An existing `.env` from before Phase 2 needs `TOOL_GATEWAY_TOKEN` (e.g. `openssl rand -hex 32`)
