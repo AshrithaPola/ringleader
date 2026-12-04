@@ -5,7 +5,7 @@ description = "Ring Leader post-call crew: summary, QA audit and follow-up draft
 requires-python = ">=3.12,<3.14"
 dependencies = [
     "crewai[anthropic]==1.15.45",
-    "postcall-models",
+    "postcall-models[temporal]",
     "temporalio==1.37.0",
     "opentelemetry-exporter-otlp-proto-http>=1.45.2,<2",
 ]

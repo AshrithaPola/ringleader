@@ -16,7 +16,7 @@ dependencies = [
     "python-dotenv==1.2.4",
     "python-multipart==0.0.32",
     "pyyaml==6.0.3",
-    "postcall-models",
+    "postcall-models[temporal]",
     "temporalio==1.37.0",
     "twilio==9.13.0",
     "tzdata==2026.6",
