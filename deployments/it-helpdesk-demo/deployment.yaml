@@ -114,6 +114,12 @@ pii_redaction:
   enabled: true
   entities: [person_name, phone_number, email, address, employee_id]
   strategy: mask
+  # Ticket numbers name a ticket, not a person: kept so a transcript can say which one (D48).
+  # Written as the gateway issues them (INC-004211) and as STT hears them ("inc 4211").
+  safe_id_patterns:
+    - name: ticket_number
+      pattern: 'INC[- ]?[0-9]{4,6}'
+      examples: [INC-004211, inc 4211, INC4211]
 
 latency_budget:
   time_to_first_audio_p50_ms: 800
