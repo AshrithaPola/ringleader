@@ -3,7 +3,7 @@
     python -m voice_runtime.server              # phone calls through Twilio
     python -m voice_runtime.server --browser    # talk from your browser, no Twilio
 
-Both serve /healthz and /metrics. Real environment variables win over .env.
+Both serve /healthz (readiness: 503 while draining), /livez and /metrics. Real environment variables win over .env.
 DEPLOYMENT picks the deployment.yaml (default: the clinic demo).
 """
 
@@ -135,6 +135,12 @@ def create_app(
         body = {"status": status, "deployment": deployment.customer.id,
                 "active_calls": calls.active}  # fmt: skip
         return JSONResponse(body, status_code=200 if calls.accepting else 503)
+
+    @app.get("/livez")
+    async def livez() -> dict[str, str]:
+        """Liveness: the process answers. 200 while draining too, unlike /healthz (the
+        readiness check), so an orchestrator never restarts a pod that is finishing calls."""
+        return {"status": "alive"}
 
     @app.get("/metrics")
     async def metrics() -> Response:
