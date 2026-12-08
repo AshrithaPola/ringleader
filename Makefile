@@ -79,7 +79,7 @@ serve: .env ## Take phone calls through Twilio (see README)
 	uv run --env-file .env python -m voice_runtime.server
 
 # The post-call crew has its own environment and lockfile (D34): CrewAI pins pydantic and
-# openai below the voice runtime. Its tests clear ANTHROPIC_API_KEY so none can spend money.
+# openai below the voice runtime. Its tests clear the LLM keys so none can spend money.
 CREW := cd apps/postcall-crew && uv run --locked
 
 crew-sync: ## Install the post-call crew's own environment
