@@ -77,7 +77,9 @@ class CrewInput(_Strict):
     customer_name: str
     vertical: str
     persona: str
-    llm_model: str = Field(description="provider/model, e.g. groq/openai/gpt-oss-120b or anthropic/claude-haiku-5-5")
+    llm_model: str = Field(
+        description="provider/model, e.g. groq/openai/gpt-oss-120b or anthropic/claude-haiku-5-5"
+    )
     max_output_tokens: int = Field(gt=0)
     checklist: list[ChecklistItem] = Field(min_length=1)
     followup_channel: Literal["sms", "email"]
