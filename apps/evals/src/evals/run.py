@@ -54,6 +54,23 @@ def table(results: list[tuple[str, list[Score]]]) -> str:
 UNLIMITED = Limits(rpm=10**6, tpm=10**9)  # no throttling; a 429 is still waited out
 
 
+def _trace(record: Record) -> dict[str, Any]:
+    """What the agent did, for reading a failure: the graph path, each tool call's name and
+    status (never its arguments or answer, which carry caller details), tools it tried but
+    couldn't see, guardrail rewrites by kind, and the error that ended the run."""
+    return {
+        "nodes": record.nodes,
+        "tool_calls": [{"tool": t, "status": status} for t, _, status, _ in record.tool_calls],
+        "refused": record.refused,
+        "guardrail": [
+            {"turn": i, "kind": g.get("kind")}
+            for i, m in enumerate(record.turn_metadata)
+            for g in m.get("guardrail") or []
+        ],
+        "error": record.error,
+    }
+
+
 def sample(scenarios: list[Scenario], n: int | None) -> list[Scenario]:
     """At most n scenarios, taken in turn from each customer, so a small run covers them all."""
     if not n or n >= len(scenarios):
@@ -218,6 +235,7 @@ def main(argv: list[str] | None = None) -> int:
         for (name, s, record), (_, scores) in zip(runs, results, strict=True):
             row: dict[str, Any] = {"scenario": name, "condition": record.condition,
                                    "scores": [sc.__dict__ for sc in scores]}  # fmt: skip
+            row.update(_trace(record))
             if args.mode == "live":
                 row["usage"] = record.usage
                 row["usd"] = cost.actual(s, record.usage).usd
