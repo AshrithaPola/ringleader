@@ -35,6 +35,7 @@ from evals.ratelimit import Limits, RateLimiter, ThrottledTransport, limits_for
 from evals.scenario import Scenario, discover
 from evals.scorers import Score, score
 from evals.sim import Record, run_scenario
+from voice_runtime.tracing import flush_tracing, setup_tracing
 
 
 def table(results: list[tuple[str, list[Score]]]) -> str:
@@ -212,7 +213,10 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         limits = Limits(args.llm_rpm, args.llm_tpm) if args.llm_rpm and args.llm_tpm else None
         throttles = Throttles(limits, not args.no_throttle, args.max_429_retries)
+        traced = setup_tracing(os.environ)  # one trace per call, as in production (D27)
         runs = asyncio.run(_live(scenarios, args.runs, conditions, throttles))
+        if traced:
+            flush_tracing()
     else:
         runs = [(s.name, s, asyncio.run(run_scenario(s))) for s in scenarios]
     results = [(name, score(s, record)) for name, s, record in runs]

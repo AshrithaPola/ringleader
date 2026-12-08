@@ -17,6 +17,10 @@ from typing import Any
 import httpx
 import httpx2
 import pytest
+from opentelemetry import trace
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from pipecat.frames.frames import (
     Frame,
     InputAudioRawFrame,
@@ -42,6 +46,7 @@ from evals.scenario import discover
 from evals.scorers import latency, score
 from evals.sim import Record
 from voice_runtime.pipeline import build_services, without_fallback
+from voice_runtime.tracing import DropContent, setup_tracing
 
 SCENARIOS = {s.name: s for s in discover()}
 SPEECH = b"\x00\x30" * 4800  # 0.3 s of 16 kHz audio that is clearly not silence
@@ -232,6 +237,45 @@ def test_a_live_run_drives_the_real_llm_with_a_synthesized_caller() -> None:
     assert scores["correct_escalation"].passed is True
     assert scores["no_pii_in_logs"].passed is True
     assert scores["latency"].passed is True, scores["latency"].detail  # fakes are fast
+
+
+def _span_exporter() -> InMemorySpanExporter:
+    """Spans in memory. The global provider can be set once per process: the voice-runtime
+    tests may have installed it already (one pytest run), so add to it if so."""
+    exporter = InMemorySpanExporter()
+    provider = trace.get_tracer_provider()
+    if isinstance(provider, TracerProvider):
+        provider.add_span_processor(DropContent(SimpleSpanProcessor(exporter)))
+    else:
+        setup_tracing({}, exporter)
+    return exporter
+
+
+def test_a_live_run_is_one_trace_under_a_call_span_with_no_transcript_text() -> None:
+    # Live evals are the first real calls; their traces are checked in Tempo (D27, step 2).
+    spans = _span_exporter()
+    s = copy.deepcopy(SCENARIOS["clinic/asks_for_human"])
+    voice, claude = FakeVoice(), MockClaude()
+    record = asyncio.run(run_live(
+        s, env={}, voice=voice, services=_services(voice, claude, s),
+        timeout_s=40, quiet_s=0.6, reply_timeout_s=5,
+    ))  # fmt: skip
+    assert record.error is None, record.error
+    finished = spans.get_finished_spans()
+    (call,) = [sp for sp in finished if sp.name == "call"]
+    assert call.attributes is not None and call.parent is None
+    assert call.attributes["eval.scenario"] == "clinic/asks_for_human"
+    assert call.attributes["call.channel"] == "eval" and call.attributes["call.id"]
+    trace_ids = {sp.context.trace_id for sp in finished if sp.context}
+    assert trace_ids == {call.context.trace_id}  # every span of the call, one trace
+    assert {"conversation", "turn"} <= {sp.name for sp in finished}
+    nodes = [sp for sp in finished if sp.name.startswith("flow.node")]
+    assert len(nodes) >= 2 and all(n.parent and n.parent.span_id == call.context.span_id
+                                   for n in nodes)  # fmt: skip
+    said = [t for _, t in record.caller_said] + [t for _, t in record.agent_said]
+    for sp in finished:
+        for value in (sp.attributes or {}).values():
+            assert not any(line and line in str(value) for line in said), (sp.name, value)
 
 
 def test_a_provider_error_ends_the_scenario_not_the_run() -> None:
