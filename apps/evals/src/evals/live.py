@@ -1,8 +1,8 @@
 """Live eval runs (D33): a scenario as a real call to the real models, with a synthesized caller.
 
 What is real: the pipeline (build_worker), the deployment's conversation graph, and, through
-`services` (default: voice_runtime.pipeline.build_services), the real Flux STT, Claude and Aura
-TTS. The caller's lines are synthesized speech (`CallerVoice`, default Deepgram Aura with a
+`services` (default: voice_runtime.pipeline.build_services), the real Flux STT, the deployment's
+LLM (Groq by default, D53) and Aura TTS. The caller's lines are synthesized speech (`CallerVoice`, default Deepgram Aura with a
 different voice from the agent's), streamed into the pipeline at real-time pace from a
 "microphone" that sends silence between lines, as a phone would. The agent's audio is "played"
 on a real-time clock (`PlaybackOutput`), so Ava is speaking for as long as her audio lasts:
@@ -12,7 +12,11 @@ What stays simulated: the tool gateway (SimGateway, as in fake mode), transfers 
 network. The scenario's `agent:` script is ignored: the model decides.
 
 Both provider seams (`services`, `CallerVoice`) are injectable, so tests run this whole path with
-fakes and a mocked Anthropic API; nothing here calls a provider unless given real ones.
+fakes and mocked LLM APIs; nothing here calls a provider unless given real ones.
+
+On Groq's free plan the LLM's HTTP client is throttled (evals.ratelimit): `llm_http` carries the
+limiter, and `held` tells the conversation when the limiter is holding a request, so waiting
+for the agent's reply doesn't time out while the rate limit, not the model, is the delay.
 """
 
 import asyncio
@@ -23,6 +27,7 @@ from functools import partial
 from typing import Any, Protocol
 
 import httpx
+import httpx2
 from loguru import logger
 from pipecat.frames.frames import (
     BotStartedSpeakingFrame,
@@ -48,10 +53,16 @@ from evals.audio import CALLER_VOICE, CONDITIONS, CallerLine, Condition
 from evals.scenario import Scenario
 from evals.sim import Passthrough, Record, SimGateway, flow_and_client, record_logs
 from voice_runtime.config import Deployment
-from voice_runtime.pipeline import ServicesFactory, build_services, build_worker, without_fallback
+from voice_runtime.pipeline import (
+    LLM_KEYS,
+    ServicesFactory,
+    build_services,
+    build_worker,
+    without_fallback,
+)
 from voice_runtime.transcripts import Transcript
 
-LIVE_KEYS = ("DEEPGRAM_API_KEY", "ANTHROPIC_API_KEY")
+LIVE_KEYS = ("DEEPGRAM_API_KEY",)  # plus the primary LLM's key (LLM_KEYS), per deployment
 CALLER_VOICE_MODEL = CALLER_VOICE  # not the agent's voice, so transcripts are unambiguous
 MIC_RATE = 16000
 CHUNK_S = 0.02
@@ -93,14 +104,18 @@ class DeepgramCallerVoice:
         await self.http.aclose()
 
 
-def missing_keys(env: Mapping[str, str]) -> list[str]:
-    return [k for k in LIVE_KEYS if not env.get(k)]
+def missing_keys(env: Mapping[str, str], scenarios: list[Scenario] | None = None) -> list[str]:
+    """Deepgram's key and each scenario deployment's primary LLM key (Groq by default)."""
+    llm = [LLM_KEYS.get(s.deployment.providers.llm.provider, "") for s in scenarios or []]
+    keys = dict.fromkeys([*LIVE_KEYS, *(k for k in llm if k)])
+    return [k for k in keys if not env.get(k)]
 
 
-def live_services(s: Scenario) -> ServicesFactory:
-    """The production services, with the system prompt's "now" set to the scenario's clock."""
+def live_services(s: Scenario, llm_http: httpx2.AsyncClient | None = None) -> ServicesFactory:
+    """The production services, with the system prompt's "now" set to the scenario's clock.
+    `llm_http`: the LLM's HTTP client (a rate-limited one on Groq's free plan, D53)."""
     # The primary model only: the fallback LLM is mock-tested (D42), not what the evals measure.
-    return lambda d, env: build_services(without_fallback(d), env, now=s.clock)
+    return lambda d, env: build_services(without_fallback(d), env, now=s.clock, llm_http=llm_http)
 
 
 class PlaybackOutput(FrameProcessor):
@@ -233,9 +248,11 @@ async def run_live(
     quiet_s: float = QUIET_S,
     reply_timeout_s: float = REPLY_TIMEOUT_S,
     condition: Condition = CONDITIONS["clean"],
+    held: Callable[[], bool] = lambda: False,
 ) -> Record:
     """`condition`: how the caller's audio reaches the pipeline (evals.audio). The caller's
-    voice model is the caller of this function's business (`voice`); the condition names it."""
+    voice model is the caller of this function's business (`voice`); the condition names it.
+    `held`: true while a rate limiter holds the LLM's request; reply waits are extended then."""
     record = Record(mode="live", condition=condition.name)
     usage: dict[str, float] = dict.fromkeys(
         ("llm_input_tokens", "llm_output_tokens", "stt_seconds", "agent_tts_chars",
@@ -256,7 +273,7 @@ async def run_live(
         try:
             await asyncio.wait_for(
                 _converse(scenario, worker, transport, output, voice, record, usage,
-                          quiet_s, reply_timeout_s, CallerLine(condition)),
+                          quiet_s, reply_timeout_s, CallerLine(condition), held),
                 timeout_s,
             )  # fmt: skip
         except TimeoutError:
@@ -274,11 +291,16 @@ async def run_live(
     return record
 
 
-async def _wait(cond: Callable[[], bool], timeout_s: float) -> bool:
+async def _wait(
+    cond: Callable[[], bool], timeout_s: float, held: Callable[[], bool] = lambda: False
+) -> bool:
+    """Until `cond`, for `timeout_s`, not counting time while `held` (a throttled request)."""
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
         if cond():
             return True
+        if held():
+            deadline += CHUNK_S
         await asyncio.sleep(CHUNK_S)
     return False
 
@@ -286,7 +308,7 @@ async def _wait(cond: Callable[[], bool], timeout_s: float) -> bool:
 async def _converse(
     s: Scenario, worker: Any, transport: LiveTransport, output: PlaybackOutput,
     voice: CallerVoice, record: Record, usage: dict[str, float], quiet_s: float,
-    reply_timeout_s: float, line: CallerLine,
+    reply_timeout_s: float, line: CallerLine, held: Callable[[], bool] = lambda: False,
 ) -> None:  # fmt: skip
     runner = WorkerRunner(handle_sigint=False)
     await runner.add_workers(worker)
@@ -299,19 +321,19 @@ async def _converse(
         await transport._call_event_handler("on_client_connected", None)
         last_heard = time.monotonic()
 
-        def quiet() -> bool:
+        def quiet() -> bool:  # a held request means the agent isn't done, just waiting
             last = max(output.playing_until, last_heard)
-            return time.monotonic() - last > quiet_s
+            return not held() and time.monotonic() - last > quiet_s
 
-        await _wait(lambda: bool(output.audio_times), reply_timeout_s)  # the greeting
+        await _wait(lambda: bool(output.audio_times), reply_timeout_s, held)  # the greeting
         for step in s.caller:
             if task.done():
                 break
             kind, text = next(iter(step.items()))
             if kind == "interrupt":  # barge in once the agent is talking again
-                await _wait(lambda: output.busy, reply_timeout_s)
+                await _wait(lambda: output.busy, reply_timeout_s, held)
             else:
-                await _wait(quiet, reply_timeout_s * 2)
+                await _wait(quiet, reply_timeout_s * 2, held)
             audio = line.prepare(await voice.synthesize(str(text)))
             usage["caller_tts_chars"] += len(str(text))
             replies_before = len(output.audio_times)
@@ -319,10 +341,11 @@ async def _converse(
             mic.say(audio)
             await mic.finished.wait()
             spoke_at = time.monotonic()
-            if await _wait(partial(_more, output.audio_times, replies_before), reply_timeout_s):
+            replied = partial(_more, output.audio_times, replies_before)
+            if await _wait(replied, reply_timeout_s, held):
                 record.response_ms.append((output.audio_times[replies_before] - spoke_at) * 1000)
             last_heard = time.monotonic()
-        await _wait(quiet, reply_timeout_s * 2)
+        await _wait(quiet, reply_timeout_s * 2, held)
     finally:
         record.ended = task.done()
         if mic_task:

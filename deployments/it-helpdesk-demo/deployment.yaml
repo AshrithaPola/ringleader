@@ -63,10 +63,24 @@ providers:
     provider: deepgram
     model: flux-general-en
     keywords: ["Brightline", "VPN", "SSO", "Okta", "Wi-Fi", "BLF-Corp", "BLF-Guest"]
+  # Groq is the default (D53): gpt-oss-120b, fast, with tool calling; "low" keeps its reasoning
+  # (and so the first spoken word) short. max_output_tokens may count that reasoning. Claude is
+  # supported by config: provider: anthropic, model: claude-haiku-5-5, max_output_tokens: 200
+  # (needs ANTHROPIC_API_KEY).
   llm:
-    provider: anthropic
-    model: claude-haiku-5-5
-    max_output_tokens: 200
+    provider: groq
+    model: openai/gpt-oss-120b
+    effort: low
+    max_output_tokens: 512
+  # Used when the primary times out, returns a 5xx or is rate-limited, and while its circuit
+  # breaker is open (D42). Groq's limits are per model, so a second Groq model covers a 429 or a
+  # model incident with the same key; it doesn't cover a Groq-wide outage (Anthropic would).
+  llm_fallback:
+    provider: groq
+    model: openai/gpt-oss-20b
+    effort: low
+    max_output_tokens: 512
+  llm_circuit_breaker: { failures: 3, window_s: 60, open_s: 30 }
   tts:
     provider: deepgram
     model: aura-2
@@ -237,10 +251,13 @@ flow:
 
 # After the call (D34): same crew, this desk's checklist. The draft is stored, never sent.
 post_call:
+  # The crew's model (D34, D53): Groq by default; provider: anthropic, model: claude-haiku-5-5
+  # by config. On Groq's free plan it shares gpt-oss-120b's per-minute token limit with live
+  # calls: the crew waits out a 429 (SDK and Temporal retries), the caller doesn't have to.
   llm:
-    provider: anthropic
-    model: claude-haiku-5-5
-    max_output_tokens: 1024
+    provider: groq
+    model: openai/gpt-oss-120b
+    max_output_tokens: 2048
   qa_checklist:
     - id: verified_before_changes
       check: >-

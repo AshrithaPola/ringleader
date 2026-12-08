@@ -27,7 +27,7 @@ secrets:
   database: ringleader-database               # DATABASE_URL
   temporalCodec: ringleader-temporal-codec    # TEMPORAL_PAYLOAD_KEY [, TEMPORAL_PAYLOAD_OLD_KEYS], CODEC_SERVER_TOKEN
   gateway: ringleader-gateway                 # ADMIN_TOKEN, OPERATOR_TOKENS
-  crew: ringleader-crew                       # the crew model's key (ANTHROPIC_API_KEY)
+  crew: ringleader-crew                       # the crew model's key (GROQ_API_KEY by default)
   snowflake: ringleader-snowflake             # SNOWFLAKE_ACCOUNT, SNOWFLAKE_USER, rsa_key.p8 [, SNOWFLAKE_PRIVATE_KEY_PASSPHRASE]
   # Each customer's runtime reads ringleader-customer-<id> unless customers.<id>.secret is set.
 

@@ -31,7 +31,9 @@ def test_every_deployment_is_valid(path: Path) -> None:
 
 def test_clinic_values_parse() -> None:
     d = load_deployment(CLINIC)
-    assert d.providers.llm.provider == "anthropic"
+    assert d.providers.llm.provider == "groq"  # the default (D53)
+    assert d.providers.llm_fallback and d.providers.llm_fallback.provider == "groq"
+    assert d.post_call.llm.provider == "groq"
     assert "book_appointment" in d.verification.required_for_tools
     assert d.business_hours.weekly.sun == []
 
@@ -60,11 +62,15 @@ def test_clinic_values_parse() -> None:
         ),
         # Provider/model capabilities the schema can't express.
         (
-            lambda r: r["providers"]["llm"].update(temperature=0.3),
+            lambda r: r["providers"]["llm"].update(
+                provider="anthropic", model="claude-haiku-5-5", temperature=0.3
+            ),
             "providers.llm.temperature: not supported by claude-haiku-5-5",
         ),
         (
-            lambda r: r["providers"]["llm"].update(top_p=0.9),
+            lambda r: r["providers"]["llm"].update(
+                provider="anthropic", model="claude-haiku-5-5", top_p=0.9
+            ),
             "providers.llm.top_p: not supported by claude-haiku-5-5",
         ),
         (

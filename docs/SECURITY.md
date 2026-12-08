@@ -41,7 +41,7 @@ admin token in production.
 - **semgrep, "raw HTML"** in the eval simulator: a `<call tool>` transcript marker, not HTML.
 - **gitleaks, two "API keys"**: the public dev Temporal key in `.env.example` (refused at
   startup outside `RINGLEADER_ENV=development`, D49) and README's `ANTHROPIC_API_KEY=bad`
-  example. Allowlisted by exact value in `.gitleaks.toml`, not by file.
+  example (now `GROQ_API_KEY=bad`, D53; both kept, as history has the first). Allowlisted by exact value in `.gitleaks.toml`, not by file.
 
 ## Endpoints and what protects them
 

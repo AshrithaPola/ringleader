@@ -16,7 +16,7 @@ flowchart LR
     subgraph live[Live call path · budget ~300-800 ms per turn]
         rt[voice-runtime<br/>FastAPI + Pipecat]
         rt <--> stt[STT]
-        rt <--> llm[LLM<br/>primary, or the fallback<br/>per circuit breaker]
+        rt <--> llm[LLM: Groq gpt-oss-120b<br/>or the fallback gpt-oss-20b<br/>per circuit breaker]
         llm -->|reply, clause by clause| guard[output guardrail<br/>claims need tool results<br/>or approved knowledge]
         guard -->|checked text| tts[TTS]
         tts --> rt
@@ -41,6 +41,34 @@ flowchart LR
     dash --> whapi[warehouse API] --> wh
 ```
 
+## LLM providers (D53)
+
+Every LLM is built from config by one function (`pipeline.build_llm`) and reached through
+Pipecat's LLM interface, so the pipeline, Flows, the guardrail and the failure handling never
+know which provider answered.
+
+| Where | Default | Supported by config | Key |
+|---|---|---|---|
+| Live calls (`providers.llm`) | Groq `openai/gpt-oss-120b`, `effort: low` | `anthropic` (Claude Haiku 5.5), `openai` | `GROQ_API_KEY` |
+| Fallback (`providers.llm_fallback`) | Groq `openai/gpt-oss-20b` (Groq's limits are per model) | any of the above; must differ in provider or model | the same key |
+| Post-call crew (`post_call.llm`) | Groq `openai/gpt-oss-120b`, via CrewAI's OpenAI client | `anthropic` | the same key |
+
+Each provider gets the call's per-attempt budget and no SDK retries (D16): failures are retried
+or failed over by `ProviderFailureHandler`, which now treats a 429 like a 5xx. A setup needs
+`GROQ_API_KEY` and `DEEPGRAM_API_KEY`; the runtime requires only the keys its deployment names.
+
+**What holds whatever the model** (enforced in code and tested on Groq's output as on Claude's):
+the output guardrail (text checks on the reply as it streams); which tools exist at each step
+(Flows offers only the current node's tools, and `_require_verified` refuses a gated node); the
+gateway's verified session per call (one person per call, required before any write); the
+compliance opening (spoken from config); redaction (rules and Presidio); the crew's outputs
+(validated models, a QA answer for every checklist item and nothing else, rule-redacted again).
+
+**What may be weaker with an open model** is behaviour asked for only in the prompt: read-backs,
+spelling requests, not reading out ids, refusing to recite instructions in paraphrase, and the
+crew's judgement. The guardrail turns an unbacked claim into the safe line, so the cost is a
+worse call, not a false commitment. The live evals measure all of it; the full list is in D53.
+
 ## Components
 
 | Component | Phase | Role |
@@ -60,7 +88,7 @@ flowchart LR
 | `voice_runtime/drain.py` | gap | Graceful shutdown: the first SIGTERM stops new calls (health 503), lets active calls finish up to `DRAIN_TIMEOUT_S`, ends the rest with an apology, then exits (D44) |
 | `evals/load.py` | gap | Load test: N concurrent Twilio-protocol callers against a real server process with fake providers; TTFA, gateway latency, loop lag, CPU per level (D44) |
 | Staged rollout (gateway `ToolsService`, `/admin/approvals`) | gap | `rollout_mode` per deployment: shadow routes every write to a person after a dry run, assisted holds it for an operator's approval in the dashboard, full writes at once (D46) |
-| `voice_runtime/llm_failover.py` | gap | Fallback LLM behind the same interface (Pipecat `LLMSwitcher`), switched on a timeout or 5xx, circuit breaker per provider and model, per-provider metrics (D42) |
+| `voice_runtime/llm_failover.py` | gap | Fallback LLM behind the same interface (Pipecat `LLMSwitcher`), switched on a timeout, 5xx or 429, circuit breaker per provider and model, per-provider metrics (D42, D53) |
 | evals | 3, gap | Simulated callers; task success, escalation, read-back, entity accuracy, red-team set (scripted agent falls for each attack; the platform must hold), audio conditions for live runs (D29, D33, D43) |
 | `apps/postcall` | 4 | Post-call worker: the Temporal workflow and its load, Presidio, write-results and warehouse steps (D28, D37); the warehouse sinks (D36); the dashboard's warehouse API (D38) |
 | `apps/postcall-crew` | 4 | CrewAI crew (summary, QA audit, follow-up draft) and its Temporal worker, in its own environment (D34) |
@@ -98,7 +126,7 @@ flowchart TB
     t --> a1 --> a2 --> a3 --> a4 --> a5
     pg --> a1
     a2 -->|redacted_transcripts| pg
-    a3 <-->|redacted text only| llm[Claude Haiku<br/>from post_call.llm]
+    a3 <-->|redacted text only| llm[Groq gpt-oss-120b<br/>from post_call.llm]
     a4 -->|call_analyses| pg
     a5 -->|replace the call's rows| wh[(WarehouseSink<br/>local DuckDB / Snowflake)]
     cfg[/deployment.yaml post_call:<br/>model · QA checklist · follow-up · sink/] -.-> a2 & a5
@@ -144,7 +172,7 @@ and how each hop is protected. (Designed with HIPAA in mind; not a compliance cl
 | Where | PHI present | Protection |
 |---|---|---|
 | Phone audio (Twilio) | Voice, spoken name/DOB | Twilio BAA required; TLS media streams; recording disabled by default; webhooks signature-checked, streams token-checked (D19) |
-| STT / LLM / TTS providers | Transcribed speech, prompts | Only use providers under a BAA with zero data retention; TLS; nothing stored provider-side. The fallback LLM (D42) gets the same prompts when it answers, so it needs the same BAA and retention terms |
+| STT / LLM / TTS providers | Transcribed speech, prompts | Only use providers under a BAA with zero data retention; TLS; nothing stored provider-side. The fallback LLM (D42) gets the same prompts when it answers, so it needs the same BAA and retention terms. Groq (the default LLM, D53) included: confirm its terms before any real PHI; the demo data is synthetic |
 | voice-runtime memory | Conversation context | Per-call only, never cached across calls; logs carry `call_id`/`turn_id`, **not transcript text** |
 | `patients`, `appointments.reason` | Identity, visit reason | Postgres encryption at rest + TLS in prod; access only through the tool gateway's scoped service token |
 | Tool gateway audit log | Who did what to which record | Record IDs, not values: names, DOBs and free text become placeholders before insert; append-only trigger (D23) |
@@ -287,11 +315,11 @@ verified fields, and every write still needs the gateway's verified session.
 
 ```mermaid
 sequenceDiagram
-    participant LLM as Claude (in voice-runtime)
+    participant LLM as LLM (Groq or Claude, in voice-runtime)
     participant RT as voice-runtime tools.py
     participant GW as tool-gateway
     participant PG as Postgres
-    LLM->>RT: tool_use book_appointment {slot_id}
+    LLM->>RT: tool call book_appointment {slot_id}
     RT->>GW: POST /tools/book_appointment<br/>Bearer token, X-Call-Id, idempotency_key = call:tool_call_id
     GW->>GW: token, tool enabled, body valid (shared schema)
     GW->>PG: begin; verified patient for this call?

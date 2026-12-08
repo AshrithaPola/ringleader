@@ -1,6 +1,6 @@
 """The crew's Temporal worker (D34, D37): runs the workflow's run_crew step, nothing else.
 
-    make crew-worker   # the deployment's model; needs ANTHROPIC_API_KEY and costs money
+    make crew-worker   # the deployment's model; needs GROQ_API_KEY (or ANTHROPIC_API_KEY for Claude)
     POSTCALL_CREW_LLM=fake make crew-worker   # the fake LLM: free, keyless, for local runs
 
 Its own process and environment because CrewAI pins pydantic and openai below the platform's.
