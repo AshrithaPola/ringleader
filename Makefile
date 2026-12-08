@@ -85,9 +85,9 @@ CREW := cd apps/postcall-crew && uv run --locked
 crew-sync: ## Install the post-call crew's own environment
 	cd apps/postcall-crew && uv sync --locked
 
-crew-test: ## Crew lint, types and tests (fake LLM and a mocked Anthropic API; calls nothing)
+crew-test: ## Crew lint, types and tests (fake LLM, mocked Groq and Anthropic APIs; calls nothing)
 	$(CREW) mypy
-	$(CREW) env -u ANTHROPIC_API_KEY pytest -q
+	$(CREW) env -u ANTHROPIC_API_KEY -u GROQ_API_KEY -u OPENAI_API_KEY -u GROQ_PLAN pytest -q
 
 crew-plan: ## Crew dry run: estimated tokens and cost per call; calls nothing (CALLS=per day)
 	$(CREW) python -m postcall_crew plan $(if $(CALLS),--calls-per-day $(CALLS))

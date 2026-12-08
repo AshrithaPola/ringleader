@@ -295,7 +295,7 @@ def build_llm(
             settings=GroqLLMService.Settings(
                 model=cfg.model,
                 system_instruction=prompt,
-                # Includes the reasoning tokens of a reasoning model (gpt-oss): leave room.
+                # May include a reasoning model's reasoning tokens (gpt-oss; Groq doesn't say): leave room.
                 max_completion_tokens=cfg.max_output_tokens,
                 # gpt-oss: "low" keeps the reasoning (and so the first spoken token) short.
                 reasoning_effort=cfg.effort,

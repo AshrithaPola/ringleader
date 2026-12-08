@@ -77,7 +77,7 @@ customers:
           model: flux-general-en
           keywords: ["Maple Grove", "Dr. Okafor", "Dr. Lindqvist", "Dr. Ramirez", "telehealth"]
         # Groq is the default (D53): gpt-oss-120b, fast, with tool calling; "low" keeps its reasoning
-        # (and so the first spoken word) short. max_output_tokens includes that reasoning. Claude is
+        # (and so the first spoken word) short. max_output_tokens may count that reasoning. Claude is
         # supported by config: provider: anthropic, model: claude-haiku-5-5, max_output_tokens: 200
         # (needs ANTHROPIC_API_KEY).
         llm:

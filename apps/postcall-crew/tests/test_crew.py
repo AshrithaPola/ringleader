@@ -1,5 +1,5 @@
-"""The crew with fakes only: the fake LLM, and the real Anthropic provider against a local mock
-of the Messages API. Nothing here reaches a provider."""
+"""The crew with fakes only: the fake LLM, and the real Groq (the default, D53) and Anthropic
+providers against local mocks of their APIs. Nothing here reaches a provider."""
 
 import json
 import os
@@ -47,8 +47,15 @@ TURNS = [
 EVENTS = [ToolEvent(tool="verify_caller", outcome="ok", at=AT)]
 
 
-def crew_input(customer: str = "clinic-demo") -> CrewInput:
-    return CrewInput.from_deployment(DEPLOYMENTS[customer], "call-1", TURNS, EVENTS)
+def crew_input(customer: str = "clinic-demo", llm: dict[str, Any] | None = None) -> CrewInput:
+    """`llm`: replaces the deployment's post_call.llm (e.g. Claude, supported by config)."""
+    d = json.loads(json.dumps(DEPLOYMENTS[customer]))
+    if llm:
+        d["post_call"]["llm"] = {**d["post_call"]["llm"], **llm}
+    return CrewInput.from_deployment(d, "call-1", TURNS, EVENTS)
+
+
+CLAUDE = {"provider": "anthropic", "model": "claude-haiku-5-5", "max_output_tokens": 1024}
 
 
 def test_there_are_two_customers() -> None:
@@ -64,7 +71,8 @@ def test_every_deployment_runs_through_the_crew_from_config(customer: str) -> No
     assert [c.id for c in result.qa.checks] == [c.id for c in inp.checklist]
     assert result.qa.score == 1.0
     assert result.followup.channel == DEPLOYMENTS[customer]["post_call"]["followup"]["channel"]
-    assert inp.llm_model == "anthropic/" + DEPLOYMENTS[customer]["post_call"]["llm"]["model"]
+    assert inp.llm_model == "groq/" + DEPLOYMENTS[customer]["post_call"]["llm"]["model"]
+    assert inp.llm_model == "groq/openai/gpt-oss-120b"  # the default (D53)
 
 
 def test_the_qa_auditor_never_sees_the_summary() -> None:
@@ -144,20 +152,38 @@ def test_the_configured_channel_wins_over_the_model() -> None:
     assert run(crew_input("clinic-demo"), FakeLLM(answer)).followup.channel == "sms"
 
 
-def test_usage_and_cost_are_recorded_per_call() -> None:
+def test_usage_and_cost_are_recorded_per_call(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("GROQ_PLAN", raising=False)
     result = run(crew_input(), FakeLLM())
     u = result.usage
     assert u.requests == 3 and u.input_tokens > 1000 and u.output_tokens > 0
     assert u.source == "estimate"
+    assert u.usd == 0.0  # Groq's free plan
+    u = run(crew_input(llm=CLAUDE), FakeLLM()).usage
     assert u.usd == usd("anthropic/claude-haiku-5-5", u.input_tokens, u.output_tokens) > 0
 
 
-def test_cost_uses_list_prices_and_flags_unknown_models() -> None:
+def test_cost_uses_list_prices_and_flags_unknown_models(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("GROQ_PLAN", raising=False)
+    assert usd("groq/openai/gpt-oss-120b", 1_000_000, 1_000_000) == 0.0  # free plan (D53)
+    monkeypatch.setenv("GROQ_PLAN", "developer")
+    assert usd("groq/openai/gpt-oss-120b", 1_000_000, 1_000_000) == pytest.approx(1.04)
+    assert usd("groq/openai/gpt-oss-20b", 1_000_000, 1_000_000) == pytest.approx(0.53)
     assert usd("anthropic/claude-haiku-5-5", 1_000_000, 1_000_000) == pytest.approx(0.60)
     assert usd("anthropic/some-future-model", 1000, 1000) == 0.0
+    assert usd("groq/some-future-model", 1000, 1000) == 0.0
     d = json.loads(json.dumps(DEPLOYMENTS["clinic-demo"]))
     d["post_call"]["llm"]["model"] = "some-future-model"
-    assert "No price on file for: anthropic/some-future-model" in plan([d])
+    assert "No price on file for: groq/some-future-model" in plan([d])
+
+
+def test_the_dry_run_shows_what_the_free_plan_allows(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("GROQ_PLAN", raising=False)
+    table = plan([DEPLOYMENTS["clinic-demo"]])
+    assert "Groq on the free plan ($0, rate-limited)" in table
+    assert "clinic-demo: ~" in table and "a day on the free plan" in table
+    monkeypatch.setenv("GROQ_PLAN", "developer")
+    assert "free-plan limits" not in plan([DEPLOYMENTS["clinic-demo"]])
 
 
 def test_the_dry_run_covers_every_deployment_and_calls_nothing() -> None:
@@ -230,10 +256,13 @@ def test_the_production_model_is_the_deployments_and_building_it_calls_nothing()
     llm = production_llm("anthropic/claude-haiku-5-5", 1024)
     assert type(llm).__name__ == "AnthropicCompletion"
     assert llm.model == "claude-haiku-5-5"
+    llm = production_llm("groq/openai/gpt-oss-120b", 2048)
+    assert type(llm).__name__ == "GroqCompletion"
+    assert llm.model == "openai/gpt-oss-120b"  # Groq's id, prefix and all
 
 
 def test_the_real_anthropic_provider_runs_the_crew_against_a_mocked_api(mock_api: str) -> None:
-    inp = crew_input("it-helpdesk-demo")
+    inp = crew_input("it-helpdesk-demo", llm=CLAUDE)
     result = run(inp, production_llm(inp.llm_model, inp.max_output_tokens, base_url=mock_api))
     sent = _MockAnthropic.requests
     assert _MockAnthropic.counts == 3  # one count_tokens preflight per request
@@ -244,3 +273,91 @@ def test_the_real_anthropic_provider_runs_the_crew_against_a_mocked_api(mock_api
     assert result.usage.usd == pytest.approx((3600 * 0.10 + 450 * 0.50) / 1e6)
     assert [c.id for c in result.qa.checks] == [c.id for c in inp.checklist]
     assert result.followup.channel == "email"
+
+
+# --- The default model, Groq, against a local mock of its OpenAI-compatible API (D53) ---------
+
+SCHEMAS = {m.__name__: m for m in (CallSummary, QAScore, FollowUpDraft)}
+
+
+class _MockGroq(BaseHTTPRequestHandler):
+    requests: ClassVar[list[dict[str, Any]]] = []
+    auth: ClassVar[list[str]] = []
+    throttle: ClassVar[int] = 0  # answer this many requests with a 429 first
+
+    def _send(self, status: int, reply: dict[str, Any], headers: dict[str, str]) -> None:
+        data = json.dumps(reply).encode()
+        self.send_response(status)
+        for k, v in {"content-type": "application/json", **headers}.items():
+            self.send_header(k, v)
+        self.send_header("content-length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_POST(self) -> None:
+        body = json.loads(self.rfile.read(int(self.headers["content-length"])))
+        type(self).auth.append(self.headers.get("authorization", ""))
+        if type(self).throttle:
+            type(self).throttle -= 1
+            err = {"error": {"message": "Rate limit reached", "code": "rate_limit_exceeded"}}
+            return self._send(429, err, {"retry-after": "0"})
+        assert self.path.endswith("/chat/completions"), self.path
+        type(self).requests.append(body)
+        fmt = body["response_format"]
+        model = SCHEMAS[fmt["json_schema"]["name"]]
+        prompt = "\n".join(str(m["content"]) for m in body["messages"])
+        answer = canned("", prompt, model).model_dump(exclude={"score", "failed"})
+        reply = {
+            "id": "chatcmpl-mock", "object": "chat.completion", "created": 0,
+            "model": body["model"],
+            "choices": [{"index": 0, "finish_reason": "stop", "message": {
+                "role": "assistant", "content": json.dumps(answer),
+                "reasoning": "Reading the transcript."}}],
+            "usage": {"prompt_tokens": 1200, "completion_tokens": 150, "total_tokens": 1350},
+        }  # fmt: skip
+        self._send(200, reply, {})
+
+    def log_message(self, *args: Any) -> None:
+        pass
+
+
+@pytest.fixture
+def mock_groq(monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
+    monkeypatch.setenv("GROQ_API_KEY", "gsk-test-not-real")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-openai-must-not-reach-groq")
+    monkeypatch.delenv("GROQ_PLAN", raising=False)
+    _MockGroq.requests, _MockGroq.auth, _MockGroq.throttle = [], [], 0
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _MockGroq)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_address[1]}/openai/v1"
+    server.shutdown()
+
+
+def test_the_real_groq_provider_runs_the_crew_against_a_mocked_api(mock_groq: str) -> None:
+    inp = crew_input("clinic-demo")
+    _MockGroq.throttle = 1  # the first request is rate-limited: the SDK waits and retries
+    result = run(inp, production_llm(inp.llm_model, inp.max_output_tokens, base_url=mock_groq))
+    sent = _MockGroq.requests
+    assert len(sent) == 3 and {r["model"] for r in sent} == {"openai/gpt-oss-120b"}
+    assert all(r["max_completion_tokens"] == 2048 for r in sent)
+    assert all(r["reasoning_effort"] == "medium" and r["temperature"] == 0 for r in sent)
+    # Structured output: strict json_schema, one per task, which gpt-oss supports on Groq.
+    assert sorted(r["response_format"]["json_schema"]["name"] for r in sent) == sorted(SCHEMAS)
+    assert all(r["response_format"]["json_schema"]["strict"] is True for r in sent)
+    assert set(_MockGroq.auth) == {"Bearer gsk-test-not-real"}  # Groq's key, never OpenAI's
+    assert len(_MockGroq.auth) == 4  # the 429 and its retry
+    assert result.usage.source == "provider"
+    assert (result.usage.input_tokens, result.usage.output_tokens) == (3600, 450)
+    assert result.usage.usd == 0.0  # the free plan
+    assert [c.id for c in result.qa.checks] == [c.id for c in inp.checklist]
+    assert result.followup.channel == "sms"
+
+
+def test_without_a_groq_key_the_crew_fails_before_calling_anything(
+    mock_groq: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("GROQ_API_KEY")
+    inp = crew_input("clinic-demo")
+    with pytest.raises(Exception, match="GROQ_API_KEY"):
+        run(inp, production_llm(inp.llm_model, inp.max_output_tokens, base_url=mock_groq))
+    assert _MockGroq.auth == []

@@ -39,7 +39,7 @@ def test_production_uses_the_deployments_model() -> None:
     inp = crew_input()
     assert isinstance(llm_for(inp, {"POSTCALL_CREW_LLM": "fake"}), FakeLLM)
     real = llm_for(inp, {})
-    assert type(real).__name__ == "AnthropicCompletion" and real.model == "claude-haiku-5-5"
+    assert type(real).__name__ == "GroqCompletion" and real.model == "openai/gpt-oss-120b"
 
 
 def test_the_crew_worker_refuses_to_start_without_the_payload_key() -> None:
