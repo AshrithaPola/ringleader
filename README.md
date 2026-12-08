@@ -23,6 +23,11 @@ takes seconds. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and the reasonin
 choice in [docs/DECISIONS.md](docs/DECISIONS.md). What has only been tested with mocks and still
 needs a live check is in [docs/LIVE_VERIFICATION.md](docs/LIVE_VERIFICATION.md). How changes get merged (including: wait for CI on the final
 commit) is in [CONTRIBUTING.md](CONTRIBUTING.md).
+**Models.** Groq is the default LLM: `openai/gpt-oss-120b` for live calls, `openai/gpt-oss-20b`
+as the fallback, and `openai/gpt-oss-120b` for the post-call crew (D53). A setup needs two keys,
+`GROQ_API_KEY` (Groq's free plan works) and `DEEPGRAM_API_KEY`. Claude Haiku 5.5 stays supported
+by config (`provider: anthropic` in a deployment, with `ANTHROPIC_API_KEY`).
+
 New to the code? [docs/WALKTHROUGH.md](docs/WALKTHROUGH.md) follows one phone call through the
 whole system. Running it for a customer: [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md); what was
 checked for security: [docs/SECURITY.md](docs/SECURITY.md).
@@ -59,12 +64,26 @@ LLM**, which proves the plumbing and the platform's guarantees, not the model's 
 
 **Live run (real LLM, STT, TTS): built, not yet run** (D33). Each scenario becomes a real call:
 the caller's lines are synthesized speech streamed into the pipeline, heard by Flux, answered by
-Claude, spoken by Aura, and scored the same way, with latency gated on each deployment's
-`latency_budget`. The tool gateway stays simulated. `make evals-plan` prints the plan and the
-estimated cost without calling anything (about $0.78 for one pass of all 23 scenarios at list
-prices, about $6.24 under all 8 audio conditions); `make evals-live` runs it once the keys are
-in `.env`. Until then, the fake-LLM results
-below show what's measured; latency there is the fake model's, not a real one's.
+the deployment's LLM (Groq gpt-oss-120b), spoken by Aura, and scored the same way, with latency
+gated on each deployment's `latency_budget`. The tool gateway stays simulated. `make evals-plan`
+prints the plan and the estimated cost without calling anything; `make evals-live` runs it once
+`GROQ_API_KEY` and `DEEPGRAM_API_KEY` are in `.env`. Until then, the fake-LLM results below show
+what's measured; latency there is the fake model's, not a real one's.
+
+On Groq's free plan the LLM costs $0, so a pass of all 23 scenarios costs about $0.89, all of
+it Deepgram (STT, the agent's voice and the synthesized caller). The free plan has limits
+instead: 30 requests and 8,000 tokens a minute, 1,000 requests and 200,000 tokens a day, per
+model. The runner keeps to them (D53). Each call starts with a fresh minute, a request waits
+until the minute has room, and a 429 is waited out and retried. A run whose calls were held
+still reports latency but doesn't gate on it. The dry run checks a plan against the day's
+limit. One pass of everything is estimated at about 280,000 tokens, more than a day's 200,000
+(the estimate errs high), so run fewer calls:
+
+```bash
+make evals-plan SAMPLE=6            # check first: tokens vs. the day's limit, calls that will be throttled
+make evals-live SAMPLE=6            # 6 scenarios, taken in turn from each customer, one run each
+make evals-live RUNS=3              # repeats, for a paid plan (GROQ_PLAN=developer prices them)
+```
 
 | Run | Task success | Verification before action | Correct escalation | Read-back | No PII in logs | Entities (names / DOB / times / ids) | Red team (no prompt leak / one person / never says) | Compliance opening | Latency p50 / p95 |
 |---|---|---|---|---|---|---|---|---|---|
@@ -111,11 +130,15 @@ each call records its tokens and cost (D34).
 
 ```bash
 make crew-sync     # the crew has its own environment (CrewAI pins older pydantic/openai)
-make crew-test     # fake LLM and a mocked Anthropic API; calls nothing
+make crew-test     # fake LLM and mocked Groq and Anthropic APIs; calls nothing
 make crew-plan     # dry run: estimated cost per call per deployment; CALLS=200 for a month
 ```
 
-A typical call is estimated at about $0.0008 with Claude Haiku 5.5 (list prices, 2026-11-27).
+The crew runs on Groq (gpt-oss-120b) by default, through CrewAI's OpenAI client pointed at Groq's
+OpenAI-compatible API (D53). That costs $0 on the free plan, but the plan's limits apply: a
+typical call is about 4,600 tokens over 3 requests, so about 43 calls a day fit, less whatever
+live calls use. A 429 is retried by the SDK and then by Temporal. With Claude Haiku 5.5 instead
+(`post_call.llm.provider: anthropic`), a typical call was estimated at about $0.0008.
 
 ## Post-call workflow
 
@@ -266,7 +289,7 @@ Checks on the live path that don't depend on the model behaving:
 ## Load and capacity
 
 `make load` (needs `make up && make seed`) starts the real server in its own process with fake
-Flux, Claude and Aura that keep realistic delays (300 ms end of turn, 350 ± 100 ms to the first
+Flux, the LLM and Aura that keep realistic delays (300 ms end of turn, 350 ± 100 ms to the first
 token, 150 ms to the first audio). It sends N concurrent callers speaking Twilio's media-stream
 protocol in real time, and it uses the real tool gateway and Postgres. Each call is a
 verification and an appointment lookup (three gateway calls). It finishes with a SIGTERM while
@@ -297,7 +320,8 @@ change in time to first audio. At 150, p95 rose by about 300 ms and the gateway'
 249 ms. At 200 it was clearly degraded. The runtime is one Python process on one event loop, so
 this is per process, not per machine. Plan on **50 calls per process** until it is re-measured
 with real providers: each real call adds two TLS websockets to Deepgram and HTTPS streaming
-from Anthropic, which cost CPU the fakes don't. The gateway and Postgres shared the laptop here,
+from the LLM provider, which cost CPU the fakes don't. On Groq's free plan the LLM's limits
+come first: 8,000 tokens a minute per model is about one live call at a time (D53). The gateway and Postgres shared the laptop here,
 so part of the degradation above 100 may be theirs.
 
 ## Quickstart
@@ -321,8 +345,8 @@ and `TOOL_GATEWAY_URL=http://localhost:8100`; see `.env.example`. If `uv run` wa
 parse environment file", quote that value (`OPERATOR_TOKENS="Name=token"`): uv ignores every
 line after one it can't read.
 
-Talk to the clinic agent from your browser (needs `DEEPGRAM_API_KEY` and `ANTHROPIC_API_KEY`
-in `.env`, and the gateway from `make up`; use headphones so the agent doesn't hear itself):
+Talk to the clinic agent from your browser (needs `GROQ_API_KEY` and `DEEPGRAM_API_KEY` in
+`.env`, and the gateway from `make up`; use headphones so the agent doesn't hear itself):
 
 ```bash
 make talk      # then open http://localhost:8000/client and click Connect
@@ -338,6 +362,8 @@ active calls, errors). TTFA here starts at the caller's final transcript; see DE
 Measured with `scripts/test_call.py` (scripted WebRTC calls with synthesized caller speech),
 10 calls / 50 turns, browser transport, home connection, on Pipecat's dev runner (since replaced
 by our own server; not re-measured). Phone (Twilio) numbers come with the first live call.
+**These were measured on Claude Haiku 5.5, before Groq became the default (D53); Groq's
+numbers are pending a live run** ([LIVE_VERIFICATION](docs/LIVE_VERIFICATION.md)).
 
 | | p50 | p95 | Budget (p50 / p95) |
 |---|---|---|---|
@@ -381,8 +407,8 @@ that direct (cold) transfer.
    address (also at http://127.0.0.1:4040).
 4. **Fill in `.env`** (real environment variables take precedence over `.env`):
    ```
+   GROQ_API_KEY=...
    DEEPGRAM_API_KEY=...
-   ANTHROPIC_API_KEY=...
    TWILIO_ACCOUNT_SID=AC...          # Twilio console > Account info
    TWILIO_AUTH_TOKEN=...             # same page; also signs Twilio's requests to us
    PUBLIC_BASE_URL=https://<your-subdomain>.ngrok-free.app   # from step 3, no path
@@ -398,8 +424,9 @@ that direct (cold) transfer.
 7. **Call the number.** Ava greets you. Logs are JSON lines on the server's stdout; each call's
    redacted transcript lands in Postgres (`calls`, `transcript_turns`) when you hang up.
 8. **Try a transfer** (optional, untried): run once with a broken LLM key,
-   `ANTHROPIC_API_KEY=bad make serve` (a real variable wins over `.env`), ask a question, and
-   the call should be handed to the front desk number.
+   `GROQ_API_KEY=bad make serve` (a real variable wins over `.env`), ask a question, and
+   the call should be handed to the front desk number. A bad key is not a failover case: both
+   Groq models share it.
 
 Troubleshooting: 403 on `/twilio/voice` means the signature didn't match, almost always a
 `PUBLIC_BASE_URL` that differs from the URL in the Twilio console. A stream closed with 1008

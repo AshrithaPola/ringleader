@@ -8,6 +8,7 @@ regexes = [
   # The dev Temporal payload key in .env.example: public by design, refused at startup
   # outside RINGLEADER_ENV=development (D49).
   '''cmluZ2xlYWRlci1sb2NhbC1kZXYta2V5LW5vdC1zZWM=''',
-  # README's example of a deliberately broken key.
+  # README's examples of a deliberately broken key (Claude's in history, Groq's now, D53).
   '''ANTHROPIC_API_KEY=bad''',
+  '''GROQ_API_KEY=bad''',
 ]
