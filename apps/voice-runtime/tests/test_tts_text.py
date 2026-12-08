@@ -71,7 +71,5 @@ def test_pipeline_installs_it(monkeypatch: pytest.MonkeyPatch) -> None:
     # Pins a private Pipecat attribute; fails loudly if an upgrade moves it.
     monkeypatch.setattr(pipeline, "TTS_START_AT_CLAUSE", True)
     d = load_deployment(Path(__file__).parents[3] / "deployments/clinic-demo/deployment.yaml")
-    _, _, tts = build_services(
-        without_fallback(d), {"DEEPGRAM_API_KEY": "x", "ANTHROPIC_API_KEY": "y"}
-    )
+    _, _, tts = build_services(without_fallback(d), {"DEEPGRAM_API_KEY": "x", "GROQ_API_KEY": "y"})
     assert isinstance(tts._text_aggregator, ClauseFirstTextAggregator)

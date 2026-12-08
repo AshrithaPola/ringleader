@@ -11,6 +11,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo
 
+import httpx2
 from anthropic import AsyncAnthropic
 from loguru import logger
 from openai import AsyncOpenAI
@@ -28,6 +29,7 @@ from pipecat.processors.frame_processor import FrameProcessor
 from pipecat.services.anthropic.llm import AnthropicLLMService, AnthropicThinkingConfig
 from pipecat.services.deepgram.flux.stt import DeepgramFluxSTTService
 from pipecat.services.deepgram.tts import DeepgramTTSService
+from pipecat.services.groq.llm import GroqLLMService
 from pipecat.services.openai.llm import OpenAILLMService
 from pipecat.transports.base_transport import BaseTransport
 from pipecat.turns.user_mute import (
@@ -44,6 +46,7 @@ from voice_runtime.compliance import (
     opening,
 )
 from voice_runtime.config import Deployment
+from voice_runtime.config.models import LlmProvider
 from voice_runtime.failures import ProviderFailureHandler, Transfer
 from voice_runtime.guardrail import Evidence, OutputGuardrail
 from voice_runtime.hours import describe_hours, describe_now
@@ -228,12 +231,20 @@ class WatchedDeepgramTTS(DeepgramTTSService):
             yield frame
 
 
-class FallbackOpenAILLM(OpenAILLMService):
-    """OpenAI as the fallback LLM (D42), with the same per-attempt budget and no SDK retries as
-    the primary: a fallback that quietly retries for minutes is no fallback."""
+# The LLM providers wired so far (the schema names more) and the key each needs (D53).
+LLM_KEYS = {"groq": "GROQ_API_KEY", "anthropic": "ANTHROPIC_API_KEY", "openai": "OPENAI_API_KEY"}
 
-    def __init__(self, *, timeout_s: float, **kwargs: Any) -> None:
-        self._timeout_s = timeout_s
+
+class _BudgetedOpenAIClient:
+    """An OpenAI-compatible client with the call's per-attempt budget and no SDK retries: each
+    attempt gets the whole budget, and a fast failure is retried (or failed over) by
+    ProviderFailureHandler with a filler line (D16, D42). An SDK that quietly retries for
+    minutes leaves the caller in silence."""
+
+    def __init__(
+        self, *, timeout_s: float, http_client: httpx2.AsyncClient | None = None, **kwargs: Any
+    ) -> None:
+        self._timeout_s, self._http_client = timeout_s, http_client
         super().__init__(**kwargs)
 
     def create_client(
@@ -248,22 +259,86 @@ class FallbackOpenAILLM(OpenAILLMService):
         return AsyncOpenAI(
             api_key=api_key, base_url=base_url, organization=organization, project=project,
             default_headers=default_headers, timeout=self._timeout_s, max_retries=0,
+            http_client=self._http_client,
         )  # fmt: skip
 
 
-def build_fallback_llm(d: Deployment, env: Mapping[str, str], prompt: str) -> FrameProcessor:
-    f = d.providers.llm_fallback
-    assert f is not None
-    if f.provider != "openai":
-        raise UnsupportedProviderError(f"llm_fallback {f.provider!r} not supported yet")
-    settings = OpenAILLMService.Settings(
-        model=f.model, system_instruction=prompt, max_completion_tokens=f.max_output_tokens
+class BudgetedOpenAILLM(_BudgetedOpenAIClient, OpenAILLMService):
+    """OpenAI (supported by config, D42)."""
+
+
+class BudgetedGroqLLM(_BudgetedOpenAIClient, GroqLLMService):
+    """Groq, the default (D53): Pipecat's Groq service over Groq's OpenAI-compatible API."""
+
+
+FallbackOpenAILLM = BudgetedOpenAILLM  # the D42 name
+
+
+def build_llm(
+    cfg: LlmProvider,
+    d: Deployment,
+    env: Mapping[str, str],
+    prompt: str,
+    http_client: httpx2.AsyncClient | None = None,
+) -> FrameProcessor:
+    """One LLM from its config, primary or fallback alike. `http_client`: for tests and the
+    live evals' rate limiter (D53); production uses each SDK's own."""
+    if cfg.provider not in LLM_KEYS:
+        raise UnsupportedProviderError(f"llm provider {cfg.provider!r} not supported yet")
+    key = _require(env, LLM_KEYS[cfg.provider])
+    timeout_s = d.latency_budget.provider_timeout_ms / 1000
+    if cfg.provider == "groq":
+        return BudgetedGroqLLM(
+            api_key=key,
+            timeout_s=timeout_s,
+            http_client=http_client,
+            settings=GroqLLMService.Settings(
+                model=cfg.model,
+                system_instruction=prompt,
+                # May include a reasoning model's reasoning tokens (gpt-oss; Groq doesn't say): leave room.
+                max_completion_tokens=cfg.max_output_tokens,
+                # gpt-oss: "low" keeps the reasoning (and so the first spoken token) short.
+                reasoning_effort=cfg.effort,
+            ),
+        )
+    if cfg.provider == "openai":
+        return BudgetedOpenAILLM(
+            api_key=key,
+            timeout_s=timeout_s,
+            http_client=http_client,
+            settings=OpenAILLMService.Settings(
+                model=cfg.model,
+                system_instruction=prompt,
+                max_completion_tokens=cfg.max_output_tokens,
+            ),
+        )
+    return AnthropicLLMService(
+        api_key=key,
+        # SDK default: 10-minute timeout, 2 retries. Each attempt gets the whole budget; a fast
+        # failure is retried by ProviderFailureHandler, with a filler line (D16).
+        client=AsyncAnthropic(
+            api_key=key, timeout=timeout_s, max_retries=0, http_client=http_client
+        ),
+        settings=AnthropicLLMService.Settings(
+            model=cfg.model,
+            system_instruction=prompt,
+            max_tokens=cfg.max_output_tokens,
+            # Explicit, because Pipecat only disables thinking when effort is unset. Left on,
+            # thinking can use up max_tokens and end the reply with no text: silent dead air.
+            thinking=AnthropicThinkingConfig(type="disabled"),
+            effort=cfg.effort,
+        ),
     )
-    return FallbackOpenAILLM(
-        api_key=_require(env, "OPENAI_API_KEY"),
-        timeout_s=d.latency_budget.provider_timeout_ms / 1000,
-        settings=settings,
-    )
+
+
+def build_fallback_llm(
+    d: Deployment,
+    env: Mapping[str, str],
+    prompt: str,
+    http_client: httpx2.AsyncClient | None = None,
+) -> FrameProcessor:
+    assert d.providers.llm_fallback is not None
+    return build_llm(d.providers.llm_fallback, d, env, prompt, http_client)
 
 
 def without_fallback(d: Deployment) -> Deployment:
@@ -279,15 +354,23 @@ def with_fallback(d: Deployment, primary: FrameProcessor, fallback: FrameProcess
 
 
 def build_services(
-    d: Deployment, env: Mapping[str, str], now: datetime | None = None
+    d: Deployment,
+    env: Mapping[str, str],
+    now: datetime | None = None,
+    *,
+    llm_http: httpx2.AsyncClient | None = None,
 ) -> tuple[WatchedFluxSTT, FrameProcessor, WatchedDeepgramTTS]:
+    """llm_http: the LLMs' HTTP client (tests' mock transports, the live evals' rate limiter)."""
     p = d.providers
-    # The schema allows other vendors; Phase 1 only wires the ones the demo uses.
-    chosen = (p.stt.provider, p.llm.provider, p.tts.provider)
-    if chosen != ("deepgram", "anthropic", "deepgram"):
-        raise UnsupportedProviderError(f"stt/llm/tts {chosen} not supported yet")
+    # The schema allows other vendors; only the ones the demos use are wired.
+    if (p.stt.provider, p.tts.provider) != ("deepgram", "deepgram"):
+        raise UnsupportedProviderError(
+            f"stt/tts {(p.stt.provider, p.tts.provider)} not supported yet"
+        )
     # Built per call, so "now" is the call's start time; calls are minutes long.
     now = now or datetime.now(ZoneInfo(d.business_hours.timezone))
+    prompt = system_prompt(d, now)
+    llm = build_llm(p.llm, d, env, prompt, llm_http)  # before STT: an unwired LLM fails first
 
     stt = WatchedFluxSTT(
         api_key=_require(env, "DEEPGRAM_API_KEY"),
@@ -299,26 +382,6 @@ def build_services(
             eot_timeout_ms=EOT_TIMEOUT_MS,
         ),
     )
-    anthropic_key = _require(env, "ANTHROPIC_API_KEY")
-    llm = AnthropicLLMService(
-        api_key=anthropic_key,
-        # SDK default: 10-minute timeout, 2 retries. Each attempt gets the whole budget; a fast
-        # failure is retried by ProviderFailureHandler, with a filler line (D16).
-        client=AsyncAnthropic(
-            api_key=anthropic_key,
-            timeout=d.latency_budget.provider_timeout_ms / 1000,
-            max_retries=0,
-        ),
-        settings=AnthropicLLMService.Settings(
-            model=p.llm.model,
-            system_instruction=system_prompt(d, now),
-            max_tokens=p.llm.max_output_tokens,
-            # Explicit, because Pipecat only disables thinking when effort is unset. Left on,
-            # thinking can use up max_tokens and end the reply with no text: silent dead air.
-            thinking=AnthropicThinkingConfig(type="disabled"),
-            effort=p.llm.effort,
-        ),
-    )
     tts = WatchedDeepgramTTS(
         api_key=_require(env, "DEEPGRAM_API_KEY"),
         settings=DeepgramTTSService.Settings(voice=p.tts.voice_id, speed=p.tts.speed),
@@ -327,7 +390,7 @@ def build_services(
         # private attribute, no public hook in pipecat 1.15; test_pipeline pins it.
         tts._text_aggregator = ClauseFirstTextAggregator()
     if p.llm_fallback:
-        fallback = build_fallback_llm(d, env, system_prompt(d, now))
+        fallback = build_fallback_llm(d, env, prompt, llm_http)
         return stt, with_fallback(d, llm, fallback), tts
     return stt, llm, tts
 

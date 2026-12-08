@@ -77,7 +77,7 @@ def test_eager_end_of_turn_is_wired_on_both_ends() -> None:
     from voice_runtime.pipeline import build_services, without_fallback
 
     stt, _, _ = build_services(
-        without_fallback(CLINIC), {"DEEPGRAM_API_KEY": "x", "ANTHROPIC_API_KEY": "y"}
+        without_fallback(CLINIC), {"DEEPGRAM_API_KEY": "x", "GROQ_API_KEY": "y"}
     )
     assert stt.eager_end_of_turn_enabled
     strategies = user_turn_params(CLINIC).user_turn_strategies

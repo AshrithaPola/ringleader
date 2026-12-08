@@ -132,12 +132,20 @@ def latency(s: Scenario, r: Record) -> Score:
             return Score("latency", None, "no turn timings logged")
         p50, p95 = _pct(r.ttfa_ms)
         b = s.deployment.latency_budget
-        ok = p50 <= b.time_to_first_audio_p50_ms and p95 <= b.time_to_first_audio_p95_ms
+        ok: bool | None = (
+            p50 <= b.time_to_first_audio_p50_ms and p95 <= b.time_to_first_audio_p95_ms
+        )
+        held = r.usage.get("llm_throttled_s", 0)
+        if held:  # the rate limit's wait, not the model's: report, don't gate (D53)
+            ok = None
+            b_note = f"; not gated: LLM rate limit held requests {held:.1f} s"
+        else:
+            b_note = ""
         wait = f", caller wait p50 {_pct(r.response_ms)[0]:.0f} ms" if r.response_ms else ""
         return Score(
             "latency", ok,
             f"ttfa p50 {p50:.0f} ms, p95 {p95:.0f} ms (budget {b.time_to_first_audio_p50_ms}"
-            f"/{b.time_to_first_audio_p95_ms} ms{wait})",
+            f"/{b.time_to_first_audio_p95_ms} ms{wait}{b_note})",
         )  # fmt: skip
     if not r.response_ms:
         return Score("latency", None, "no responses timed")

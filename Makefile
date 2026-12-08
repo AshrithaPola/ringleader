@@ -79,15 +79,15 @@ serve: .env ## Take phone calls through Twilio (see README)
 	uv run --env-file .env python -m voice_runtime.server
 
 # The post-call crew has its own environment and lockfile (D34): CrewAI pins pydantic and
-# openai below the voice runtime. Its tests clear ANTHROPIC_API_KEY so none can spend money.
+# openai below the voice runtime. Its tests clear the LLM keys so none can spend money.
 CREW := cd apps/postcall-crew && uv run --locked
 
 crew-sync: ## Install the post-call crew's own environment
 	cd apps/postcall-crew && uv sync --locked
 
-crew-test: ## Crew lint, types and tests (fake LLM and a mocked Anthropic API; calls nothing)
+crew-test: ## Crew lint, types and tests (fake LLM, mocked Groq and Anthropic APIs; calls nothing)
 	$(CREW) mypy
-	$(CREW) env -u ANTHROPIC_API_KEY pytest -q
+	$(CREW) env -u ANTHROPIC_API_KEY -u GROQ_API_KEY -u OPENAI_API_KEY -u GROQ_PLAN pytest -q
 
 crew-plan: ## Crew dry run: estimated tokens and cost per call; calls nothing (CALLS=per day)
 	$(CREW) python -m postcall_crew plan $(if $(CALLS),--calls-per-day $(CALLS))
@@ -112,11 +112,11 @@ evals: ## Phase 3 evals with the scripted fake LLM (the CI gate)
 load: .env ## Load test: N concurrent fake phone calls against a real server process (CALLS=1,10,25; needs make up && make seed)
 	uv run --env-file .env python -m evals.load --calls $(or $(CALLS),1,10,25) --drain
 
-evals-plan: ## Live eval plan and estimated cost; calls nothing (CONDITIONS=all for every audio condition)
-	uv run python -m evals.run --mode live --dry-run --runs $(or $(RUNS),3) --conditions $(or $(CONDITIONS),clean)
+evals-plan: ## Live eval plan, cost and Groq free-plan check; calls nothing (RUNS=, SAMPLE=, CONDITIONS=all)
+	uv run python -m evals.run --mode live --dry-run --runs $(or $(RUNS),1) $(if $(SAMPLE),--sample $(SAMPLE)) --conditions $(or $(CONDITIONS),clean)
 
-evals-live: .env ## Live evals: real Claude, Flux and Aura, synthesized caller (needs keys; costs money)
-	uv run --env-file .env python -m evals.run --mode live --runs $(or $(RUNS),3) --conditions $(or $(CONDITIONS),clean) --json evals-live.json
+evals-live: .env ## Live evals: real LLM (Groq), Flux and Aura, synthesized caller (needs keys; RUNS=1, SAMPLE=N for fewer)
+	uv run --env-file .env python -m evals.run --mode live --runs $(or $(RUNS),1) $(if $(SAMPLE),--sample $(SAMPLE)) --conditions $(or $(CONDITIONS),clean) --json evals-live.json
 
 postcall: .env ## Post-call redaction pass (Presidio, production's large spaCy model) -> redacted_transcripts
 	uv run --package postcall --extra large-model --env-file .env python -m postcall.run

@@ -25,7 +25,7 @@ OUT_DIR = REPO / "deploy/helm/values"
 # Required at startup but not secret: set in values (publicBaseUrl, twilioPhoneNumber) or by
 # the chart itself (the gateway's in-cluster address).
 NOT_SECRET = {"PUBLIC_BASE_URL", "TWILIO_PHONE_NUMBER", "TOOL_GATEWAY_URL"}
-CREW_KEYS = {"anthropic": "ANTHROPIC_API_KEY"}
+CREW_KEYS = {"groq": "GROQ_API_KEY", "anthropic": "ANTHROPIC_API_KEY"}
 
 
 class _Literal(str):

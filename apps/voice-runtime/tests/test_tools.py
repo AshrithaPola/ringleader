@@ -9,7 +9,9 @@ from types import SimpleNamespace
 from typing import Any
 
 import httpx
+import httpx2
 import pytest
+from fakes import groq_text, groq_tool_call, groq_transport, on_anthropic
 from loguru import logger
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.worker import PipelineWorker
@@ -247,7 +249,7 @@ def test_real_anthropic_service_drives_the_flow_through_the_gateway() -> None:
     from voice_runtime.flows import ConfigFlow
 
     _, llm, _ = build_services(
-        without_fallback(CLINIC), {"DEEPGRAM_API_KEY": "x", "ANTHROPIC_API_KEY": "y"}
+        on_anthropic(CLINIC), {"DEEPGRAM_API_KEY": "x", "ANTHROPIC_API_KEY": "y"}
     )
     gw = Gateway(ok({"verified": True, "attempts_remaining": 2}))
     args = {"full_name": "Jordan Testwell", "date_of_birth": "1980-01-02"}
@@ -310,3 +312,70 @@ def test_real_anthropic_service_drives_the_flow_through_the_gateway() -> None:
         if block.get("type") == "tool_result"
     ]
     assert [r["tool_use_id"] for r in results] == ["toolu_wired"]
+
+
+def test_real_groq_service_drives_the_flow_through_the_gateway() -> None:
+    """The same, on Groq (the default, D53), with only Groq's HTTP API mocked: gpt-oss calls
+    verify_caller as an OpenAI-style tool call, Flows moves on, and the next request offers the
+    next node's tools and carries our tool result. The tool restrictions are Flows', not the
+    model's: each request lists only the current node's tools."""
+    from pipecat.flows import FlowManager
+    from pipecat.processors.aggregators.llm_response_universal import (
+        LLMContextAggregatorPair as Pair,
+    )
+
+    from voice_runtime.flows import ConfigFlow
+
+    args = {"full_name": "Jordan Testwell", "date_of_birth": "1980-01-02"}
+    sent: list[dict[str, Any]] = []
+    replies: list[Any] = [
+        groq_tool_call("verify_caller", args),
+        groq_text("Thanks, you're verified."),
+    ]
+    http = httpx2.AsyncClient(transport=groq_transport(replies, sent))
+    _, llm, _ = build_services(
+        without_fallback(CLINIC), {"DEEPGRAM_API_KEY": "x", "GROQ_API_KEY": "y"}, llm_http=http
+    )
+    gw = Gateway(ok({"verified": True, "attempts_remaining": 2}))
+    context = LLMContext(
+        messages=[{"role": "user", "content": "It's Jordan Testwell, 1980-01-02."}]
+    )
+    pair = Pair(context)
+
+    async def go() -> None:
+        worker = PipelineWorker(
+            Pipeline([pair.user(), llm, pair.assistant()]), idle_timeout_secs=None
+        )
+        runner = WorkerRunner(handle_sigint=False)
+        await runner.add_workers(worker)
+        task = asyncio.create_task(runner.run())
+        await asyncio.sleep(0.05)
+        flow = ConfigFlow(CLINIC, gw.client())
+        fm = FlowManager(
+            worker=worker,
+            llm=llm,
+            context_aggregator=pair,
+            global_functions=list(flow.global_functions()),
+        )
+        flow.initial_state(fm)
+        await fm.initialize(flow.node("verify", None))
+        for _ in range(500):
+            if len(sent) >= 2:
+                break
+            await asyncio.sleep(0.01)
+        await asyncio.sleep(0.1)
+        await worker.cancel()
+        await task
+
+    asyncio.run(asyncio.wait_for(go(), 15))
+
+    def names(body: dict[str, Any]) -> list[str]:
+        return sorted(t["function"]["name"] for t in body["tools"])
+
+    assert names(sent[0]) == ["escalate_to_human", "search_knowledge", "verify_caller"]
+    assert gw.bodies() == [args]
+    assert "find_patient_appointments" in names(sent[1])
+    assert "book_appointment" not in names(sent[1])  # not offered until its node
+    results = [m for m in sent[1]["messages"] if m.get("role") == "tool"]
+    assert [r["tool_call_id"] for r in results] == ["call_wired"]
+    assert json.loads(results[0]["content"])["verified"] is True

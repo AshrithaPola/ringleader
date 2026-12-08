@@ -1805,3 +1805,95 @@ Night 2, item 4. Results in [SECURITY.md](SECURITY.md).
   that each protected one refuses a request without its credential. A new route fails CI
   until it is placed in SECURITY.md's table. The Python APIs (warehouse, codec server) already
   had "every route but health needs the token" tests.
+
+## D53. Groq as the default LLM; Anthropic optional
+
+Live calls, the fallback and the post-call crew move from Claude Haiku 5.5 to Groq, so a setup
+needs two keys, `GROQ_API_KEY` and `DEEPGRAM_API_KEY`, and the LLM is free on Groq's free plan.
+Claude stays supported by config. Built and tested with mocks only (LIVE_VERIFICATION).
+
+- **The model: `openai/gpt-oss-120b`, `effort: low`.** From Groq's model list on 2026-12-08,
+  the production chat models with tool use are `openai/gpt-oss-120b` (~500 tokens/s),
+  `openai/gpt-oss-20b` (~1,000 tokens/s), `llama-3.3-70b-versatile` and
+  `llama-3.1-8b-instant`. gpt-oss-120b is fast enough for a spoken turn, the strongest at
+  following a long system prompt and calling tools of the four, and Pipecat's own default for
+  Groq. The Llama models are listed with "contact sales" pricing and weren't in the free
+  plan's published limits. gpt-oss is a reasoning model and its reasoning can't be turned off.
+  `effort: low` keeps it short, because it comes before the first spoken token.
+  `max_output_tokens` rises from 200 to 512: Groq's docs don't say whether reasoning counts
+  against `max_completion_tokens`. If it did, 200 could leave a reply with no text, which is
+  silent dead air (the problem D16 fixed for Claude's thinking).
+- **One builder for every LLM** (`pipeline.build_llm`): groq, anthropic and openai, for the
+  primary and the fallback alike, through Pipecat's LLM interface. Groq is Pipecat's
+  `GroqLLMService` (OpenAI-compatible, the OpenAI SDK underneath). Pipecat's `groq` extra adds
+  only Groq's own SDK, for its STT and TTS, so it isn't installed. Every provider gets the
+  call's per-attempt budget and no SDK retries (D16). The runtime requires only the keys its
+  deployment names (`server.llm_keys`, the Helm values too).
+- **The fallback is a second Groq model, `openai/gpt-oss-20b`.** Groq's limits are per model,
+  so a 429 on the primary leaves the fallback's own budget, with the same key. That's the
+  failure the free plan makes likely. The loader's rule changes from "a different provider" to
+  "a different provider or model". A same-provider fallback doesn't cover a Groq-wide outage.
+  Claude as the fallback does (`llm_fallback: {provider: anthropic, ...}`, tested), at the
+  cost of a second key. Metrics label both by `provider/model` when they share a provider.
+- **A 429 fails over.** D42 kept 4xx from switching LLMs, because a retry can't fix a bad
+  request. A 429 is the exception: it is about the model's budget, not the request. It now
+  counts against the breaker and moves the reply to the fallback (`rate_limited`).
+- **The crew on Groq through CrewAI's OpenAI client.** CrewAI 1.15 has no native Groq
+  provider, and the crew's environment has no LiteLLM. `GroqCompletion` points CrewAI's native
+  OpenAI completion at Groq's OpenAI-compatible endpoint. Structured output is strict
+  `json_schema`, which Groq supports on gpt-oss without streaming, as the crew needs. The key
+  is `GROQ_API_KEY`, read on the first request, and never falls back to `OPENAI_API_KEY`: an
+  OpenAI key must not be sent to Groq. `reasoning_effort: medium`, because a written report can
+  take the time. A 429 is waited out by the SDK (3 retries), then by Temporal.
+- **Prices: $0 on the free plan.** Groq's free plan isn't billed; it is rate-limited instead:
+  30 requests and 8,000 tokens a minute, 1,000 requests and 200,000 tokens a day, per model,
+  per organization (as read on 2026-12-08). `GROQ_PLAN=developer` prices runs at the list
+  prices (gpt-oss-120b $0.33 / $0.71, gpt-oss-20b $0.17 / $0.36 per million in / out).
+- **Live evals keep to the free plan** (`evals.ratelimit`). Each call starts once the last
+  minute's requests have aged out. A rolling one-minute limiter under the LLM SDK holds each
+  request until it fits, with tokens estimated as body characters / 4 plus a short reply. A
+  429 is waited out (retry-after, else Groq's `x-ratelimit-reset-*`, else a backoff) and
+  retried. A wait longer than 90 s is the daily limit, so the 429 goes back to the call. A
+  held request is heard as the filler, and the harness doesn't time out on it. The run records
+  how long each call was held, and a held run's latency is reported, not gated: the wait is
+  the limiter's, not the model's.
+- **Fewer calls per run.** One pass of all 23 scenarios is estimated at about 280,000 tokens,
+  more than a day's free tokens. The estimate errs high (two LLM calls per caller line, no
+  caching). `--sample N` takes scenarios in turn from each customer, `make evals-live` now
+  defaults to one run per scenario, and the dry run checks a plan against the day's limit and
+  names the calls that will be throttled mid-call.
+
+**Model-agnostic, and checked as such.** None of the platform's guarantees rest on the model:
+
+- **The output guardrail** checks the reply's text frames, whatever produced them. A test runs
+  the real Groq service (HTTP mocked, gpt-oss reasoning included) into it.
+- **Flows' tool restrictions**: each request offers only the current node's tools. A Groq test
+  checks the next node's tools and the tool result in the second request.
+- **The verification gates**: `_require_verified` in Flows, and the gateway's verified session
+  per call.
+- **What isn't the model's at all**: the compliance opening, both redaction passes, and the
+  crew's validated outputs (`QAScore.against` the checklist, the rule scrub).
+
+**What may be weaker with an open model** (to measure in the live evals, not assume):
+
+1. **Prompt-only behaviour**: reading details back before a change, asking for spellings,
+   never reading out ids, short spoken replies without lists. Nothing enforces these but the
+   prompt. A miss that makes an unbacked claim becomes the guardrail's safe line, so it is a
+   worse call, not a false commitment. The `readback_done` and entity scorers measure it.
+2. **Tool-call quality**: more malformed or premature calls. The gateway's schemas reject bad
+   arguments, and a gated tool isn't offered before its node. gpt-oss on Groq has no parallel
+   tool calls, which Flows doesn't use.
+3. **Prompt injection and extraction**: the guardrail's echo check catches a verbatim leak of
+   nine words or more, not a paraphrase. The red-team set is the measure.
+4. **Reasoning before speech**: time to first token includes the reasoning, and it can't be
+   turned off. If the reasoning used up the output budget, a reply could be empty.
+5. **The crew's judgement**: QA verdicts and evidence quality. Structure is enforced;
+   accuracy needs the labelled check in LIVE_VERIFICATION step 7.
+6. **Capacity**: 8,000 tokens a minute is about one live call at a time per model. The crew
+   shares gpt-oss-120b's budget, about 43 typical calls a day if live calls use none of it.
+   Production needs the Developer plan or Claude.
+7. **Data terms**: Groq needs the same BAA and zero-retention check as any provider before
+   real PHI (ARCHITECTURE's PHI table).
+8. **Another open model** such as Qwen would stream its reasoning inline in `<think>` tags
+   unless its effort is "none", and the guardrail would see it as speech. Pick models with a
+   separate reasoning field, or check this first.
