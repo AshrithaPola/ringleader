@@ -69,7 +69,7 @@ class LlmProvider(BaseModel):
     """
     max_output_tokens: Annotated[int | None, Field(ge=16, le=4096)] = 300
     """
-    Kept small: spoken replies should be short, and long generations delay end of turn. On a reasoning model (Groq's gpt-oss) the reasoning counts against it too, so leave room (D53).
+    Kept small: spoken replies should be short, and long generations delay end of turn. On a reasoning model (Groq's gpt-oss) the reasoning may count against it too, so leave room (D53).
     """
 
 

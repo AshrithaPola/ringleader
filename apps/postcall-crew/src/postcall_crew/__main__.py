@@ -4,7 +4,8 @@ python -m postcall_crew plan [deployments/*/deployment.yaml] [--calls-per-day N]
     Dry run: estimated tokens and cost per call, per deployment. Calls nothing.
 python -m postcall_crew run call.json [--fake]
     One CrewInput (JSON) through the crew; prints the CrewResult. Without --fake this
-    calls the deployment's model and needs its key (ANTHROPIC_API_KEY): it costs money.
+    calls the deployment's model and needs its key (GROQ_API_KEY by default, D53): free on
+    Groq's free plan (rate-limited), billed on its Developer plan or on Claude.
 """
 
 import argparse

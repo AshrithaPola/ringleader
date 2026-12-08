@@ -4,13 +4,15 @@ Both are CrewAI `BaseLLM`s, so the crew can't tell them apart; that's the seam (
 """
 
 import json
+import os
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
 from crewai import LLM
-from crewai.llms.base_llm import BaseLLM
+from crewai.llms.base_llm import BaseLLM, MissingAPIKeyError
+from crewai.llms.providers.openai.completion import OpenAICompletion
 from pydantic import BaseModel, PrivateAttr
 
 from postcall_models import CallSummary, CheckResult, FollowUpDraft, QAScore
@@ -18,12 +20,46 @@ from postcall_models import CallSummary, CheckResult, FollowUpDraft, QAScore
 CHARS_PER_TOKEN = 4
 
 
-def production_llm(model: str, max_output_tokens: int, base_url: str | None = None) -> BaseLLM:
-    """`model` is provider/model from the deployment (e.g. anthropic/claude-haiku-5-5).
+GROQ_BASE_URL = "https://api.groq.com/openai/v1"
 
-    Building it calls nothing; the API key is read on the first request (ANTHROPIC_API_KEY).
-    `base_url` is for tests, which point it at a local mock of the API.
+
+class GroqCompletion(OpenAICompletion):
+    """Groq through CrewAI's native OpenAI client (D53). CrewAI has no native Groq provider and
+    the crew's environment has no LiteLLM; Groq's API is OpenAI-compatible, structured output
+    included (strict json_schema on gpt-oss). The key is Groq's own, read on the first request,
+    and never falls back to OPENAI_API_KEY: an OpenAI key must not be sent to Groq."""
+
+    def _get_client_params(self) -> dict[str, Any]:
+        if not self.api_key:
+            key = os.environ.get("GROQ_API_KEY", "").strip()
+            if not key:
+                raise MissingAPIKeyError("GROQ_API_KEY", self.model)
+            self.api_key = key
+        return super()._get_client_params()
+
+
+def production_llm(model: str, max_output_tokens: int, base_url: str | None = None) -> BaseLLM:
+    """`model` is provider/model from the deployment: groq/openai/gpt-oss-120b (the default,
+    D53) or anthropic/claude-haiku-5-5.
+
+    Building it calls nothing; the API key is read on the first request (GROQ_API_KEY or
+    ANTHROPIC_API_KEY). `base_url` is for tests, which point it at a local mock of the API.
     """
+    provider, _, name = model.partition("/")
+    if provider == "groq":
+        return GroqCompletion(
+            model=name,  # Groq's own id, e.g. openai/gpt-oss-120b
+            provider="groq",
+            base_url=base_url or GROQ_BASE_URL,
+            max_completion_tokens=max_output_tokens,
+            temperature=0,
+            # Written reports, not speech: a little more thought than a live reply gets.
+            reasoning_effort="medium",
+            # The SDK waits out a 429 (retry-after); Temporal retries the activity after that.
+            max_retries=3,
+        )
+    if provider != "anthropic":
+        raise ValueError(f"post_call.llm provider {provider!r} is not supported")
     if base_url:
         return LLM(model=model, max_tokens=max_output_tokens, temperature=0, base_url=base_url)
     return LLM(model=model, max_tokens=max_output_tokens, temperature=0)
