@@ -69,7 +69,7 @@ class LlmProvider(BaseModel):
     """
     max_output_tokens: Annotated[int | None, Field(ge=16, le=4096)] = 300
     """
-    Kept small: spoken replies should be short, and long generations delay end of turn.
+    Kept small: spoken replies should be short, and long generations delay end of turn. On a reasoning model (Groq's gpt-oss) the reasoning counts against it too, so leave room (D53).
     """
 
 
@@ -430,7 +430,7 @@ class Llm(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
     )
-    provider: Literal["anthropic"]
+    provider: Literal["groq", "anthropic"]
     model: Annotated[str, Field(min_length=1)]
     max_output_tokens: Annotated[int | None, Field(ge=256, le=8192)] = 1024
     """
@@ -512,7 +512,7 @@ class Providers(BaseModel):
     tts: TtsProvider
     llm_fallback: LlmProvider | None = None
     """
-    A second hosted LLM, used when the primary times out or returns a 5xx, and while the primary's circuit breaker is open (D42). Must be a different provider.
+    A second hosted LLM, used when the primary times out, returns a 5xx or is rate-limited (429), and while the primary's circuit breaker is open (D42, D53). Must differ from providers.llm in provider or model: a different model at the same provider covers per-model rate limits and incidents, a different provider also covers a provider-wide outage.
     """
     llm_circuit_breaker: CircuitBreaker | None = None
 

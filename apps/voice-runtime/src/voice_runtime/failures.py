@@ -224,7 +224,7 @@ class ProviderFailureHandler(BaseObserver):
         await self.escalate(failed, error)
 
     async def _fail_over(self, failed: FrameProcessor, kind: FailureKind) -> bool:
-        """A timeout or 5xx: retry this reply on the other LLM, once per reply (D42)."""
+        """A timeout, 5xx or 429: retry this reply on the other LLM, once per reply (D42, D53)."""
         if not self._failover or not self._failover.owns(failed):
             return False
         if self._llm_failed_over:

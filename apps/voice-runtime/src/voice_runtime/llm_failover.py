@@ -5,15 +5,17 @@ pipeline treat as a single LLM. Which one answers is decided here:
 
 - **Per turn:** the primary, unless its circuit breaker is open; then the fallback (if its own
   breaker allows). When the primary's breaker lets a trial through again, the next turn tries it.
-- **On failure:** a timeout, a dropped connection or a 5xx from the active LLM counts against its
-  breaker, and ProviderFailureHandler switches to the other LLM and retries the reply there once
-  (with the usual filler line). Other errors (a 4xx, a bad key) don't switch: they are bugs or
-  configuration to fix, and the existing escalation handles them.
+- **On failure:** a timeout, a dropped connection, a 5xx or a rate limit (429) from the active LLM
+  counts against its breaker, and ProviderFailureHandler switches to the other LLM and retries the
+  reply there once (with the usual filler line). Groq's limits are per model, so a 429 on the
+  primary model leaves the fallback model's own budget (D53). Other errors (a 4xx, a bad key)
+  don't switch: they are bugs or configuration to fix, and the existing escalation handles them.
 - **Breakers are per provider and model, for the whole process**, so one call's outage spares the
-  next call the wait: after `failures` timeouts or 5xx within `window_s`, the provider is skipped
+  next call the wait: after `failures` timeouts, 5xx or 429s within `window_s`, the provider is skipped
   for `open_s`, then one trial request decides (half-open).
 
-Metrics per provider: requests by outcome, first-token latency, failovers and breaker state.
+Metrics per provider: requests by outcome, first-token latency, failovers and breaker state. When
+both LLMs are at one provider (Groq's two models, D53) they are labelled provider/model instead.
 """
 
 import time
@@ -30,14 +32,14 @@ from pipecat.processors.frame_processor import FrameProcessor
 from voice_runtime.config import Deployment
 from voice_runtime.observability import LLM_BREAKER, LLM_FAILOVERS, LLM_FIRST_TOKEN, LLM_REQUESTS
 
-FailureKind = Literal["timeout", "server_error", "other"]
+FailureKind = Literal["timeout", "server_error", "rate_limited", "other"]
 State = Literal["closed", "open", "half_open"]
 STATE_VALUE = {"closed": 0, "half_open": 1, "open": 2}
 DEFAULTS = {"failures": 3, "window_s": 60, "open_s": 30}
 
 
 def classify(exception: BaseException | None, error: str = "") -> FailureKind:
-    """Timeouts, dropped connections and 5xx switch LLMs; anything else doesn't (D42)."""
+    """Timeouts, dropped connections, 5xx and 429 switch LLMs; anything else doesn't (D42, D53)."""
     if exception is None:
         return "timeout" if "timeout" in error.lower() else "other"
     name = type(exception).__name__
@@ -46,6 +48,8 @@ def classify(exception: BaseException | None, error: str = "") -> FailureKind:
     if name in {"APIConnectionError", "ConnectError", "RemoteProtocolError", "InternalServerError"}:
         return "server_error"
     status = getattr(exception, "status_code", None)
+    if name == "RateLimitError" or status == 429:  # Groq's free tier, any provider's burst
+        return "rate_limited"
     if isinstance(status, int) and status >= 500:  # Anthropic's 529 "overloaded" too
         return "server_error"
     return "other"
@@ -159,7 +163,11 @@ class LLMFailover:
         self.d, self.switcher = d, switcher
         self.primary, self.fallback = primary, fallback
         p, f = d.providers.llm, d.providers.llm_fallback
-        self._names = {id(primary): p.provider, id(fallback): f.provider}
+        same = p.provider == f.provider
+        self._names = {
+            id(primary): f"{p.provider}/{p.model}" if same else p.provider,
+            id(fallback): f"{f.provider}/{f.model}" if same else f.provider,
+        }
         self._breakers = {
             id(primary): breakers[0] if breakers else breaker_for(p.provider, p.model, d),
             id(fallback): breakers[1] if breakers else breaker_for(f.provider, f.model, d),
@@ -219,7 +227,7 @@ class LLMFailover:
 
     def record(self, service: FrameProcessor, outcome: str) -> None:
         LLM_REQUESTS.labels(self.d.customer.id, self.name(service), outcome).inc()
-        if outcome in ("timeout", "server_error"):
+        if outcome in ("timeout", "server_error", "rate_limited"):
             self.breaker(service).record_failure()
         self._started_at.pop(id(service), None)
 

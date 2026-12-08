@@ -140,7 +140,7 @@ export interface LlmProvider {
    */
   effort?: "low" | "medium" | "high";
   /**
-   * Kept small: spoken replies should be short, and long generations delay end of turn.
+   * Kept small: spoken replies should be short, and long generations delay end of turn. On a reasoning model (Groq's gpt-oss) the reasoning counts against it too, so leave room (D53).
    */
   max_output_tokens?: number;
 }
@@ -155,7 +155,7 @@ export interface TtsProvider {
   speed?: number;
 }
 /**
- * A second hosted LLM, used when the primary times out or returns a 5xx, and while the primary's circuit breaker is open (D42). Must be a different provider.
+ * A second hosted LLM, used when the primary times out, returns a 5xx or is rate-limited (429), and while the primary's circuit breaker is open (D42, D53). Must differ from providers.llm in provider or model: a different model at the same provider covers per-model rate limits and incidents, a different provider also covers a provider-wide outage.
  */
 export interface LlmProvider1 {
   provider: "anthropic" | "openai" | "groq" | "google";
@@ -165,7 +165,7 @@ export interface LlmProvider1 {
    */
   effort?: "low" | "medium" | "high";
   /**
-   * Kept small: spoken replies should be short, and long generations delay end of turn.
+   * Kept small: spoken replies should be short, and long generations delay end of turn. On a reasoning model (Groq's gpt-oss) the reasoning counts against it too, so leave room (D53).
    */
   max_output_tokens?: number;
 }
@@ -556,7 +556,7 @@ export interface FlowOfferSource {
  */
 export interface PostCall {
   llm: {
-    provider: "anthropic";
+    provider: "groq" | "anthropic";
     model: string;
     /**
      * Per crew step. Larger than the phone agent's: these are written reports, not spoken replies.

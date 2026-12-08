@@ -21,11 +21,7 @@ from voice_runtime.session import FallbackClip
 
 ROOT = Path(__file__).parents[3]
 CLINIC = load_deployment(ROOT / "deployments/clinic-demo/deployment.yaml")
-KEYS = {
-    "DEEPGRAM_API_KEY": "dg-test",
-    "ANTHROPIC_API_KEY": "sk-test",
-    "OPENAI_API_KEY": "sk-oa-test",
-}
+KEYS = {"DEEPGRAM_API_KEY": "dg-test", "GROQ_API_KEY": "gsk-test"}  # all a Groq setup needs (D53)
 GATEWAY = {"TOOL_GATEWAY_URL": "http://gateway.test", "TOOL_GATEWAY_TOKEN": "t" * 32}
 
 
@@ -45,10 +41,8 @@ def _run_server(cwd: Path, env: dict[str, str], *args: str) -> subprocess.Comple
 def test_startup_names_missing_provider_keys(tmp_path: Path) -> None:
     result = _run_server(tmp_path, {}, "--browser")
     assert result.returncode == 1
-    # The clinic has a fallback LLM, so its key is required too (D42).
-    missing = (
-        "DEEPGRAM_API_KEY, ANTHROPIC_API_KEY, OPENAI_API_KEY, TOOL_GATEWAY_URL, TOOL_GATEWAY_TOKEN"
-    )
+    # Groq for both the primary and the fallback LLM: one key (D53). No Anthropic key.
+    missing = "DEEPGRAM_API_KEY, GROQ_API_KEY, TOOL_GATEWAY_URL, TOOL_GATEWAY_TOKEN"
     assert f"missing settings: {missing}" in result.stderr
     assert "Traceback" not in result.stderr
 
@@ -154,3 +148,19 @@ def test_browser_call_over_loopback_webrtc(monkeypatch: pytest.MonkeyPatch) -> N
         server.should_exit = True
         thread.join(timeout=10)
     assert providers.calls[0][1].said == [opening(CLINIC)]
+
+
+def test_llm_keys_follow_the_configured_providers() -> None:
+    from fakes import on_anthropic
+
+    from voice_runtime.server import llm_keys
+
+    assert llm_keys(CLINIC) == ["GROQ_API_KEY"]  # primary and fallback share it
+    assert llm_keys(on_anthropic(CLINIC)) == ["ANTHROPIC_API_KEY"]
+    fb = CLINIC.providers.llm.model_copy(
+        update={"provider": "anthropic", "model": "claude-haiku-5-5"}
+    )
+    mixed = CLINIC.model_copy(
+        update={"providers": CLINIC.providers.model_copy(update={"llm_fallback": fb})}
+    )
+    assert llm_keys(mixed) == ["GROQ_API_KEY", "ANTHROPIC_API_KEY"]
