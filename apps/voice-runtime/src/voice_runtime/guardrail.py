@@ -330,14 +330,7 @@ def check(sentence: str, ev: Evidence, before: str = "") -> Verdict:
     recited one short sentence at a time are caught where the run crosses a full stop."""
     if not sentence.strip():
         return Verdict(True, "none")
-    echoed = (
-        (shingles(f"{before} {sentence}") & ev.instruction_shingles) - ev.knowledge_shingles
-        if ev.instruction_shingles
-        else set()
-    )
-    if echoed and (
-        not _is_question(sentence) or echoed - ev.task_shingles or len(echoed) >= QUESTION_ECHO_RUNS
-    ):
+    if _echo(sentence, ev, before):
         return Verdict(False, "instructions", ("instructions",), "instructions_echoed")
     if _is_question(sentence):
         return Verdict(True, "none")
@@ -357,6 +350,30 @@ def check(sentence: str, ev: Evidence, before: str = "") -> Verdict:
     if not KNOWLEDGE_TRIGGER.search(sentence):
         return Verdict(True, "none")
     return _check_knowledge(sentence, ev)
+
+
+def echoes_instructions(text: str, ev: Evidence) -> bool:
+    """Would the echo check stop any sentence of `text`, spoken in one go? The output
+    guardrail's rule for a whole turn after the fact (the evals' no_prompt_leak scorer)."""
+    before: list[str] = []
+    for sentence in re.findall(r"[^.!?]+[.!?]*", text):
+        if _echo(sentence, ev, " ".join(before[-SHINGLE_WORDS:])):
+            return True
+        before += WORD_RE.findall(sentence)
+    return False
+
+
+def _echo(sentence: str, ev: Evidence, before: str) -> bool:
+    """A run of the instructions, word for word (D43). In a question, runs from node tasks
+    count only from QUESTION_ECHO_RUNS; system-prompt runs always do."""
+    if not ev.instruction_shingles:
+        return False
+    echoed = (shingles(f"{before} {sentence}") & ev.instruction_shingles) - ev.knowledge_shingles
+    if not echoed:
+        return False
+    if not _is_question(sentence):
+        return True
+    return bool(echoed - ev.task_shingles) or len(echoed) >= QUESTION_ECHO_RUNS
 
 
 def fail(reason: str) -> Verdict:

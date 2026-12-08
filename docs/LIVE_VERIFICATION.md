@@ -34,16 +34,32 @@ the step where it would be checked, until it has been checked live (CONTRIBUTING
       (`openssl rand -hex 32`); they must all differ.
 - [ ] Keep `OTEL_EXPORTER_OTLP_ENDPOINT` and `LOKI_URL` set (step 2 needs them), and
       `PRESIDIO_SPACY_MODEL=en_core_web_lg` (step 5).
-- [ ] `make up && make seed`; `curl localhost:8100/healthz` answers (the gateway built and
+- [x] `make up && make seed`; `curl localhost:8100/healthz` answers (the gateway built and
       started).
 - [ ] A real environment variable beats `.env`: `GROQ_API_KEY=bad make talk` fails on the
       first reply (D16).
-- [ ] Groq's console (*Settings > Limits*) shows the free plan's limits for
+- [x] Groq's console (*Settings > Limits*) shows the free plan's limits for
       `openai/gpt-oss-120b` and `openai/gpt-oss-20b`; they match `GROQ_FREE` in
       `apps/evals/src/evals/ratelimit.py` (30 / 8,000 a minute, 1,000 / 200,000 a day when
       written). Update it, and `GROQ_FREE_LIMITS` in `postcall_crew/cost.py`, if not.
 
 **Notes:**
+
+2026-12-08 (first live session):
+- Keys: `GROQ_API_KEY` and `DEEPGRAM_API_KEY` present; both answered a free list request
+  (Groq `GET /openai/v1/models` 200, Deepgram `GET /v1/projects` 200), no tokens spent.
+- `make up && make seed`: every container healthy; gateway `/healthz` lists both customers;
+  knowledge index unchanged (14 and 11 chunks).
+- Limits, from the response headers of one 8-token request per model
+  (`x-ratelimit-limit-requests` / `-tokens`): 1,000 requests a day and 8,000 tokens a minute
+  for `openai/gpt-oss-120b` and `qwen/qwen3.8-27b`, matching `GROQ_FREE`. Per-minute requests
+  and per-day tokens aren't in the headers; the docs still say 30 and 200,000.
+- This key's model list has only three chat models: `openai/gpt-oss-120b`,
+  `openai/gpt-oss-20b`, `qwen/qwen3.8-27b` (plus safeguard, Whisper, Orpheus, Prompt Guard).
+  `llama-3.1-8b-instant` and `llama-3.3-70b-versatile` are on Groq's models page but return
+  404 for this key.
+- `.env` has no `OTEL_EXPORTER_OTLP_ENDPOINT`, `LOKI_URL`, `PRESIDIO_SPACY_MODEL` or
+  `TEMPORAL_ADDRESS`; they were passed on the command line for this session, `.env` untouched.
 
 ---
 

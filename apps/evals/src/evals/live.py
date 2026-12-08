@@ -60,6 +60,7 @@ from voice_runtime.pipeline import (
     build_worker,
     without_fallback,
 )
+from voice_runtime.tracing import current_ids, tracer
 from voice_runtime.transcripts import Transcript
 
 LIVE_KEYS = ("DEEPGRAM_API_KEY",)  # plus the primary LLM's key (LLM_KEYS), per deployment
@@ -260,16 +261,24 @@ async def run_live(
     gateway = SimGateway(scenario)
     gateway.record = record
     gateway.mark_calls = True  # live: the agent's tool calls go into agent_said as <call tool>
-    flow, client, call_id = flow_and_client(scenario, gateway, record)
-    output = PlaybackOutput(record, usage)
-    transport = LiveTransport(output)
-    transcript = Transcript(call_id, scenario.deployment.customer.id, "webrtc")
-    worker = build_worker(
-        transport, scenario.deployment, env, transcript,
-        services=services or live_services(scenario), flow=flow, call_id=call_id,
-        usage_metrics=True, sample_rate=condition.rate if condition.phone else None,
-    )  # fmt: skip
-    with record_logs(record):
+    # One trace per call, as in production (session.py): the flow is built inside the call
+    # span so its node spans are children of it. Exported only with OTEL_EXPORTER_OTLP_ENDPOINT.
+    call_span = tracer().start_as_current_span("call", attributes={
+        "customer.id": scenario.deployment.customer.id, "call.channel": "eval",
+        "eval.scenario": scenario.name, "eval.condition": condition.name,
+    })  # fmt: skip
+    with call_span as span, record_logs(record):
+        flow, client, call_id = flow_and_client(scenario, gateway, record)
+        span.set_attribute("call.id", call_id)
+        output = PlaybackOutput(record, usage)
+        transport = LiveTransport(output)
+        transcript = Transcript(call_id, scenario.deployment.customer.id, "webrtc")
+        transcript.trace_id = current_ids().get("trace_id")
+        worker = build_worker(
+            transport, scenario.deployment, env, transcript,
+            services=services or live_services(scenario), flow=flow, call_id=call_id,
+            usage_metrics=True, sample_rate=condition.rate if condition.phone else None,
+        )  # fmt: skip
         try:
             await asyncio.wait_for(
                 _converse(scenario, worker, transport, output, voice, record, usage,
