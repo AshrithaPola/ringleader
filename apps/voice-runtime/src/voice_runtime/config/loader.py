@@ -116,6 +116,11 @@ def _provider_problems(d: Deployment) -> list[str]:
         problems.append(
             "providers.llm_fallback: must differ from providers.llm in provider or model (D42)"
         )
+    for where, llm in (("llm", primary), ("llm_fallback", fallback)):
+        if llm and llm.effort == "none" and llm.provider != "groq":
+            problems.append(
+                f"providers.{where}.effort: 'none' is a Groq setting; omit effort for {llm.provider}"
+            )
     stt, tts = d.providers.stt, d.providers.tts
     if stt.provider == "deepgram" and not stt.model.startswith("flux-"):
         problems.append(f"providers.stt.model: {stt.model!r} is not a Deepgram Flux model (flux-*)")

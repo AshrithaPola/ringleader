@@ -26,6 +26,7 @@ GROQ_DEVELOPER_PER_MTOK = {"openai/gpt-oss-120b": (0.33, 0.71), "openai/gpt-oss-
 GROQ_FREE_LIMITS = {
     "openai/gpt-oss-120b": {"rpm": 30, "rpd": 1_000, "tpm": 8_000, "tpd": 200_000},
     "openai/gpt-oss-20b": {"rpm": 30, "rpd": 1_000, "tpm": 8_000, "tpd": 200_000},
+    "qwen/qwen3.8-27b": {"rpm": 30, "rpd": 1_000, "tpm": 8_000, "tpd": 200_000},
 }
 
 # Per crew step, generous: a summary, one line of evidence per check, a short message.

@@ -136,9 +136,9 @@ export interface LlmProvider {
   provider: "anthropic" | "openai" | "groq" | "google";
   model: string;
   /**
-   * How much the model thinks before answering; lower is faster. Omit for the provider default.
+   * How much the model thinks before answering; lower is faster. Omit for the provider default. "none" (no reasoning at all) only on Groq models that allow it, such as qwen/qwen3.8-27b; gpt-oss always reasons.
    */
-  effort?: "low" | "medium" | "high";
+  effort?: "none" | "low" | "medium" | "high";
   /**
    * Kept small: spoken replies should be short, and long generations delay end of turn. On a reasoning model (Groq's gpt-oss) the reasoning may count against it too, so leave room (D53).
    */
@@ -161,9 +161,9 @@ export interface LlmProvider1 {
   provider: "anthropic" | "openai" | "groq" | "google";
   model: string;
   /**
-   * How much the model thinks before answering; lower is faster. Omit for the provider default.
+   * How much the model thinks before answering; lower is faster. Omit for the provider default. "none" (no reasoning at all) only on Groq models that allow it, such as qwen/qwen3.8-27b; gpt-oss always reasons.
    */
-  effort?: "low" | "medium" | "high";
+  effort?: "none" | "low" | "medium" | "high";
   /**
    * Kept small: spoken replies should be short, and long generations delay end of turn. On a reasoning model (Groq's gpt-oss) the reasoning may count against it too, so leave room (D53).
    */
