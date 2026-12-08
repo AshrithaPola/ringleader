@@ -4,6 +4,7 @@ import asyncio
 import copy
 import json
 import time
+from pathlib import Path
 
 import pytest
 
@@ -104,6 +105,20 @@ def test_cli_gates_on_the_fake_run(capsys: pytest.CaptureFixture[str]) -> None:
     assert main(["--scenario", "clinic/after_hours"]) == 0
     out = capsys.readouterr().out
     assert "| clinic/after_hours | pass |" in out
+
+
+def test_json_output_says_what_the_agent_did_without_caller_details(tmp_path: Path) -> None:
+    # Reading a live failure needs the graph path and the tool calls, not only the scores.
+    out = tmp_path / "results.json"
+    assert main(["--scenario", "clinic/happy_booking", "--json", str(out)]) == 0
+    (row,) = json.loads(out.read_text())
+    assert row["nodes"] == ["greet", "verify", "request", "offer_slots", "confirm_booking",
+                            "wrap_up", "end"]  # fmt: skip
+    assert row["tool_calls"] == [{"tool": "verify_caller", "status": 200},
+                                 {"tool": "search_open_slots", "status": 200},
+                                 {"tool": "book_appointment", "status": 200}]  # fmt: skip
+    assert row["refused"] == [] and row["guardrail"] == [] and row["error"] is None
+    assert "Testwell" not in out.read_text()  # tool arguments and answers stay out
 
 
 def test_a_whole_scenario_is_fast_enough_for_ci() -> None:
