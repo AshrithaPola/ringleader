@@ -1065,6 +1065,7 @@ version = "0.1.0"
 source = { editable = "apps/evals" }
 dependencies = [
     { name = "httpx" },
+    { name = "httpx2" },
     { name = "pyyaml" },
     { name = "voice-runtime" },
 ]
@@ -1072,6 +1073,7 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "httpx", specifier = "==0.28.1" },
+    { name = "httpx2", specifier = "==2.16.0" },
     { name = "pyyaml", specifier = "==6.0.3" },
     { name = "voice-runtime", editable = "apps/voice-runtime" },
 ]

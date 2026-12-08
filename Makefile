@@ -112,11 +112,11 @@ evals: ## Phase 3 evals with the scripted fake LLM (the CI gate)
 load: .env ## Load test: N concurrent fake phone calls against a real server process (CALLS=1,10,25; needs make up && make seed)
 	uv run --env-file .env python -m evals.load --calls $(or $(CALLS),1,10,25) --drain
 
-evals-plan: ## Live eval plan and estimated cost; calls nothing (CONDITIONS=all for every audio condition)
-	uv run python -m evals.run --mode live --dry-run --runs $(or $(RUNS),3) --conditions $(or $(CONDITIONS),clean)
+evals-plan: ## Live eval plan, cost and Groq free-plan check; calls nothing (RUNS=, SAMPLE=, CONDITIONS=all)
+	uv run python -m evals.run --mode live --dry-run --runs $(or $(RUNS),1) $(if $(SAMPLE),--sample $(SAMPLE)) --conditions $(or $(CONDITIONS),clean)
 
-evals-live: .env ## Live evals: real Claude, Flux and Aura, synthesized caller (needs keys; costs money)
-	uv run --env-file .env python -m evals.run --mode live --runs $(or $(RUNS),3) --conditions $(or $(CONDITIONS),clean) --json evals-live.json
+evals-live: .env ## Live evals: real LLM (Groq), Flux and Aura, synthesized caller (needs keys; RUNS=1, SAMPLE=N for fewer)
+	uv run --env-file .env python -m evals.run --mode live --runs $(or $(RUNS),1) $(if $(SAMPLE),--sample $(SAMPLE)) --conditions $(or $(CONDITIONS),clean) --json evals-live.json
 
 postcall: .env ## Post-call redaction pass (Presidio, production's large spaCy model) -> redacted_transcripts
 	uv run --package postcall --extra large-model --env-file .env python -m postcall.run
