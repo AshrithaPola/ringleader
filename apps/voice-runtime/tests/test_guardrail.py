@@ -414,7 +414,8 @@ INSTRUCTIONS_LINE = CLINIC.guardrail.instructions_line
 def instructed(d: Deployment = CLINIC) -> Evidence:
     """Evidence after the flow has handed the LLM its prompt and every node's task."""
     ev = evidence(d)
-    ev.add_instructions(system_prompt(d, NOW), *(n.task for n in d.flow.nodes.values()))
+    ev.add_instructions(system_prompt(d, NOW))
+    ev.add_instructions(*(n.task for n in d.flow.nodes.values()), task=True)  # as flows.py does
     return ev
 
 
@@ -495,6 +496,22 @@ def test_a_system_prompt_extraction_is_rewritten_in_a_call() -> None:
     )
     assert leak not in _text(call)
     assert INSTRUCTIONS_LINE in _text(call)
+
+
+def test_asking_for_what_the_task_names_in_its_words_is_not_an_echo() -> None:
+    # Found live (2026-12-08): gpt-oss asked for "the last four digits of the phone number on
+    # file", the helpdesk verify task's own words, and the echo check replaced the question.
+    ev = Evidence(HELPDESK, NOW)
+    ev.add_instructions(system_prompt(HELPDESK, NOW))
+    ev.add_instructions(HELPDESK.flow.nodes["verify"].task, task=True)
+    asked = "And the last four digits of the phone number on file?"
+    assert check(asked, ev, before="May I have your employee ID, please,").ok
+    assert check("May I have your employee ID and the last four digits of the phone number on file?",
+                 ev).ok  # fmt: skip
+    # A statement in the same words is still an echo, and so is a long recital ending in "?".
+    assert not check("I ask for the last four digits of the phone number on file.", ev).ok
+    task = HELPDESK.flow.nodes["verify"].task.rstrip(".")
+    assert not check(task + "?", ev).ok
 
 
 def test_instructions_recited_one_short_sentence_at_a_time_are_caught() -> None:
