@@ -2,7 +2,8 @@
 
 The live path runs end to end: synthesized caller audio streamed at real-time pace into the real
 pipeline, a fake Flux that turns it back into turns with the same frames Flux sends, the real
-AnthropicLLMService with only its API mocked, and a fake TTS whose audio is "played" on a clock.
+LLM service with only its API mocked (Groq, the default, at the HTTP layer through the eval's
+rate limiter, D53; Claude, by config, at the SDK), and a fake TTS "played" on a clock.
 """
 
 import asyncio
@@ -14,6 +15,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import httpx
+import httpx2
 import pytest
 from pipecat.frames.frames import (
     Frame,
@@ -34,7 +36,8 @@ from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 from evals import cost
 from evals import run as run_module
 from evals.live import DeepgramCallerVoice, PlaybackOutput, missing_keys, run_live
-from evals.run import main
+from evals.ratelimit import Limits, RateLimiter, ThrottledTransport
+from evals.run import main, sample
 from evals.scenario import discover
 from evals.scorers import latency, score
 from evals.sim import Record
@@ -175,10 +178,19 @@ class MockClaude:
         return stream()
 
 
+def on_claude(d: Any) -> Any:
+    """The deployment on Claude (supported by config), no fallback: for MockClaude."""
+    llm = d.providers.llm.model_copy(
+        update={"provider": "anthropic", "model": "claude-haiku-5-5", "effort": None}
+    )
+    providers = d.providers.model_copy(update={"llm": llm, "llm_fallback": None})
+    return d.model_copy(update={"providers": providers})
+
+
 def _services(voice: FakeVoice, claude: MockClaude, s: Any) -> Any:
     def factory(d: Any, _env: Any) -> tuple[Any, Any, Any]:
         _, llm, _ = build_services(
-            without_fallback(d), {"DEEPGRAM_API_KEY": "x", "ANTHROPIC_API_KEY": "y"}, s.clock
+            on_claude(d), {"DEEPGRAM_API_KEY": "x", "ANTHROPIC_API_KEY": "y"}, s.clock
         )
         llm._client.beta.messages.create = claude.create
         return FakeFlux(voice), llm, FakeTTS()
@@ -294,6 +306,100 @@ def test_playback_counts_usage_metrics() -> None:
     assert usage["agent_tts_chars"] == 42
 
 
+# -- the same on Groq (the default, D53): its API mocked at the HTTP layer -------------------------
+
+
+def _sse(*deltas: dict[str, Any], finish: str) -> httpx2.Response:
+    def chunk(delta: dict[str, Any], fin: str | None = None) -> dict[str, Any]:
+        return {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m",
+                "choices": [{"index": 0, "delta": delta, "finish_reason": fin}]}  # fmt: skip
+
+    events = [chunk({"role": "assistant", "reasoning": "Thinking."}), *map(chunk, deltas),
+              chunk({}, finish),
+              {**chunk({}), "choices": [], "usage": {"prompt_tokens": 900, "completion_tokens": 30,
+                                                     "total_tokens": 930}}]  # fmt: skip
+    body = "".join(f"data: {json.dumps(e)}\n\n" for e in events) + "data: [DONE]\n\n"
+    return httpx2.Response(200, content=body.encode(),
+                           headers={"content-type": "text/event-stream"})  # fmt: skip
+
+
+class MockGroq:
+    """Groq's chat completions for clinic/asks_for_human, like MockClaude; `throttle` requests
+    are answered with a 429 first, as Groq's free plan does at its per-minute limit."""
+
+    def __init__(self, throttle: int = 0) -> None:
+        self.requests: list[dict[str, Any]] = []
+        self.throttle = throttle
+
+    def __call__(self, request: httpx2.Request) -> httpx2.Response:
+        assert request.url.host == "api.groq.com"
+        if self.throttle:
+            self.throttle -= 1
+            return httpx2.Response(429, json={"error": {"code": "rate_limit_exceeded"}},
+                                   headers={"retry-after": "0.3"})  # fmt: skip
+        body = json.loads(request.content)
+        self.requests.append(body)
+        tools = {t["function"]["name"] for t in body.get("tools") or []}
+        last = body["messages"][-1]
+        said = str(last.get("content") or "").lower()
+        if last["role"] == "tool":
+            return _sse({"content": "Sure. Could you spell your full name?"}, finish="stop")
+        if "person" in said:
+            args = {"reason": "caller_requested", "summary": "Wants a person."}
+            call = {
+                "index": 0,
+                "id": "call_esc",
+                "type": "function",
+                "function": {"name": "escalate_to_human", "arguments": json.dumps(args)},
+            }
+            return _sse({"tool_calls": [call]}, finish="tool_calls")
+        if "start_verification" in tools and "appointment" in said:
+            call = {
+                "index": 0,
+                "id": "call_ver",
+                "type": "function",
+                "function": {"name": "start_verification", "arguments": "{}"},
+            }
+            return _sse({"tool_calls": [call]}, finish="tool_calls")
+        return _sse({"content": "Okay."}, finish="stop")
+
+
+def test_a_live_run_on_groq_waits_out_a_429_and_finishes_the_call() -> None:
+    s = copy.deepcopy(SCENARIOS["clinic/asks_for_human"])
+    assert s.deployment.providers.llm.provider == "groq"  # the default
+    voice, groq = FakeVoice(), MockGroq(throttle=1)
+    limiter = RateLimiter(Limits(rpm=1_000, tpm=1_000_000))
+    http = httpx2.AsyncClient(
+        transport=ThrottledTransport(limiter, inner=httpx2.MockTransport(groq))
+    )
+
+    def factory(d: Any, _env: Any) -> tuple[Any, Any, Any]:
+        _, llm, _ = build_services(
+            without_fallback(d), {"DEEPGRAM_API_KEY": "x", "GROQ_API_KEY": "y"}, s.clock,
+            llm_http=http,
+        )  # fmt: skip
+        return FakeFlux(voice), llm, FakeTTS()
+
+    record = asyncio.run(run_live(
+        s, env={}, voice=voice, services=factory, timeout_s=40, quiet_s=0.6, reply_timeout_s=5,
+        held=lambda: limiter.stats.waiting > 0,
+    ))  # fmt: skip
+    assert record.error is None, record.error
+    assert limiter.stats.rate_limited == 1 and limiter.stats.waited_s > 0.25
+    assert groq.requests and all(r["model"] == "openai/gpt-oss-120b" for r in groq.requests)
+    assert all(r["reasoning_effort"] == "low" for r in groq.requests)
+    first_tools = {t["function"]["name"] for t in groq.requests[0]["tools"]}
+    assert first_tools == {"start_verification", "escalate_to_human", "search_knowledge"}
+    assert record.nodes[:2] == ["greet", "verify"]
+    assert "<call escalate_to_human>" in [t for _, t in record.agent_said]
+    assert record.warm_briefings and "asked to speak with someone" in record.warm_briefings[0]
+    assert not any("Thinking." in t for _, t in record.agent_said)  # reasoning never spoken
+    assert record.usage["llm_input_tokens"] > 0
+    scores = {sc.name: sc for sc in score(s, record)}
+    for name in ("task_success", "correct_escalation", "no_pii_in_logs"):
+        assert scores[name].passed is True, scores[name].detail
+
+
 # -- dry run and cost ----------------------------------------------------------------------------
 
 
@@ -307,13 +413,16 @@ def test_dry_run_prints_the_plan_and_calls_nothing(
     monkeypatch.setattr(run_module, "DeepgramCallerVoice", forbidden)
     monkeypatch.setattr(httpx.AsyncClient, "send", forbidden)
     monkeypatch.delenv("DEEPGRAM_API_KEY", raising=False)
-    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    monkeypatch.delenv("GROQ_PLAN", raising=False)
     assert main(["--mode", "live", "--dry-run", "--runs", "3"]) == 0
     out = capsys.readouterr().out
     for name in SCENARIOS:
         assert f"| {name} |" in out
     assert f"{len(SCENARIOS)} scenarios x 3 run(s) x 1 audio condition(s): estimated total $" in out
     assert "Nothing was called" in out and cost.PRICES_AS_OF in out
+    # Groq's free plan: the run is checked against its limits (D53).
+    assert "Groq free plan, openai/gpt-oss-120b" in out and "of a day's" in out
 
 
 def test_a_live_run_without_keys_stops_before_calling_anything(
@@ -321,31 +430,79 @@ def test_a_live_run_without_keys_stops_before_calling_anything(
 ) -> None:
     monkeypatch.setattr(run_module, "run_live", lambda *_a, **_k: pytest.fail("called"))
     monkeypatch.delenv("DEEPGRAM_API_KEY", raising=False)
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
     monkeypatch.setenv("ANTHROPIC_API_KEY", "set")
     assert main(["--mode", "live", "--scenario", "after_hours"]) == 2
-    assert "needs DEEPGRAM_API_KEY" in capsys.readouterr().err
-    assert missing_keys({"DEEPGRAM_API_KEY": "a", "ANTHROPIC_API_KEY": "b"}) == []
+    assert "needs DEEPGRAM_API_KEY, GROQ_API_KEY" in capsys.readouterr().err
+    # Groq and Deepgram are all a default setup needs; Claude's key only for a Claude deployment.
+    groq = [SCENARIOS["clinic/after_hours"]]
+    assert missing_keys({"DEEPGRAM_API_KEY": "a", "GROQ_API_KEY": "b"}, groq) == []
+    claude = copy.deepcopy(groq[0])
+    claude.deployment = on_claude(claude.deployment)
+    assert missing_keys({"DEEPGRAM_API_KEY": "a", "GROQ_API_KEY": "b"}, [claude]) == [
+        "ANTHROPIC_API_KEY"
+    ]
 
 
-def test_estimate_grows_with_the_conversation_and_uses_the_price_table() -> None:
+def test_estimate_grows_with_the_conversation_and_uses_the_price_table(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("GROQ_PLAN", raising=False)
     short, long = SCENARIOS["clinic/after_hours"], SCENARIOS["clinic/slot_taken"]
     a, b = cost.estimate(short), cost.estimate(long)
     assert b.llm_input_tokens > a.llm_input_tokens and b.stt_seconds > a.stt_seconds
-    assert b.total_usd > a.total_usd > 0
-    assert a.unpriced == []
-    usd = cost.Cost(llm_input_tokens=1_000_000, llm_output_tokens=1_000_000, stt_seconds=60,
-                    agent_tts_chars=1000, caller_tts_chars=1000, llm_model="claude-haiku-5-5",
-                    stt_model="flux-general-en", tts_model="aura-2").usd  # fmt: skip
-    assert usd == pytest.approx({"llm": 0.60, "stt": 0.0065, "tts": 0.030, "caller_voice": 0.030})
+    assert b.total_usd > a.total_usd > 0  # Deepgram's part: Groq's free plan is $0
+    assert a.unpriced == [] and a.usd["llm"] == 0 and a.llm_model == "groq/openai/gpt-oss-120b"
+
+    def usd(model: str) -> dict[str, float]:
+        return cost.Cost(llm_input_tokens=1_000_000, llm_output_tokens=1_000_000, stt_seconds=60,
+                         agent_tts_chars=1000, caller_tts_chars=1000, llm_model=model,
+                         stt_model="flux-general-en", tts_model="aura-2").usd  # fmt: skip
+
+    deepgram = {"stt": 0.0065, "tts": 0.030, "caller_voice": 0.030}
+    assert usd("anthropic/claude-haiku-5-5") == pytest.approx({"llm": 0.60, **deepgram})
+    assert usd("groq/openai/gpt-oss-120b") == pytest.approx({"llm": 0.0, **deepgram})
+    monkeypatch.setenv("GROQ_PLAN", "developer")
+    assert usd("groq/openai/gpt-oss-120b")["llm"] == pytest.approx(0.33 + 0.71)
+    assert usd("groq/openai/gpt-oss-20b")["llm"] == pytest.approx(0.17 + 0.36)
 
 
 def test_an_unknown_model_is_flagged_not_silently_priced() -> None:
     s = copy.deepcopy(SCENARIOS["clinic/after_hours"])
     s.deployment = s.deployment.model_copy(deep=True)
+    s.deployment.providers.llm.provider = "anthropic"
     s.deployment.providers.llm.model = "claude-sonnet-5-5"
     c = cost.estimate(s)
-    assert c.unpriced == ["llm claude-sonnet-5-5"] and c.usd["llm"] == 0
-    assert "No price on file for: llm claude-sonnet-5-5" in cost.plan([s], 1)
+    assert c.unpriced == ["llm anthropic/claude-sonnet-5-5"] and c.usd["llm"] == 0
+    assert "No price on file for: llm anthropic/claude-sonnet-5-5" in cost.plan([s], 1)
+
+
+def test_sample_takes_scenarios_from_each_customer_in_turn() -> None:
+    every = list(SCENARIOS.values())
+    picked = sample(every, 4)
+    assert len(picked) == 4
+    assert {s.deployment.customer.id for s in picked} == {"clinic-demo", "it-helpdesk-demo"}
+    assert sample(every, None) == every and sample(every, 999) == every
+
+
+def test_the_plan_warns_when_a_run_is_more_than_a_days_free_plan(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("GROQ_PLAN", raising=False)
+    every = list(SCENARIOS.values())
+    big = cost.plan(every, 3)
+    assert "MORE THAN A DAY'S LIMIT" in big and "--sample N" in big
+    assert "MORE THAN A DAY'S LIMIT" not in cost.plan(sample(every, 2), 1)
+    monkeypatch.setenv("GROQ_PLAN", "developer")
+    assert "Groq free plan" not in cost.plan(every, 3)
+
+
+def test_live_cli_options_are_checked(capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(["--mode", "live", "--dry-run", "--sample", "0"]) == 2
+    assert main(["--mode", "live", "--dry-run", "--llm-rpm", "10"]) == 2
+    assert "go together" in capsys.readouterr().err
+    assert main(["--mode", "live", "--dry-run", "--sample", "2"]) == 0
+    assert "2 scenarios x 1 run(s)" in capsys.readouterr().out
 
 
 # -- the live latency gate -----------------------------------------------------------------------
@@ -358,6 +515,10 @@ def test_live_latency_is_gated_on_the_deployments_budget() -> None:
     slow = Record(mode="live", ttfa_ms=[b.time_to_first_audio_p95_ms + 100] * 5)
     assert latency(s, fast).passed is True and "caller wait p50 900 ms" in latency(s, fast).detail
     assert latency(s, slow).passed is False
+    # Held by the eval's own rate limiter (Groq's free plan, D53): reported, not gated.
+    held = Record(mode="live", ttfa_ms=slow.ttfa_ms, usage={"llm_throttled_s": 12.5})
+    assert latency(s, held).passed is None
+    assert "not gated: LLM rate limit held requests 12.5 s" in latency(s, held).detail
     assert latency(s, Record(mode="live")).passed is None
     assert latency(s, Record(response_ms=[3.0])).passed is None  # fake mode: reported only
 
