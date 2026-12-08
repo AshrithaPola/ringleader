@@ -15,7 +15,7 @@ All paths are under `apps/voice-runtime/src/voice_runtime/` unless they say othe
 ```
 Twilio ──POST /twilio/voice──▶ voice runtime (FastAPI) ──TwiML: open a media stream──▶ Twilio
 Twilio ══WS /twilio/stream═══▶ one Pipecat pipeline per call:
-          audio in → Deepgram Flux STT → user aggregator → Claude (with the Flows graph)
+          audio in → Deepgram Flux STT → user aggregator → LLM (with the Flows graph)
                → output guardrail → Deepgram Aura TTS → audio out
                                    │ tool calls
                                    ▼
@@ -84,8 +84,10 @@ transport.input() → stt → aggregators.user() → llm → guardrail → tts �
   their turn. *Why Flux:* end-of-turn detection built into the recognizer is faster than a
   separate VAD plus a timer, and the time from the caller stopping to Ava starting is the
   number callers feel (D13; D14 defines how that time is measured).
-- **The LLM** is Claude Haiku 5.5, optionally behind a failover switch to a second provider
-  (`with_fallback`, `llm_failover.py`, D42) that trips a circuit breaker on errors or timeouts.
+- **The LLM** is Groq's `openai/gpt-oss-120b` (D53), built from config by `build_llm`, behind a
+  failover switch to a second LLM (`with_fallback`, `llm_failover.py`, D42): Groq's
+  `openai/gpt-oss-20b` by default, switched to on timeouts, 5xx and 429s, with a circuit
+  breaker. Claude Haiku 5.5 is one config change away (`provider: anthropic`).
 - **The guardrail** sits between the LLM and TTS (step 6).
 - **TTS** is Deepgram Aura (`WatchedDeepgramTTS`).
 - `user_turn_params` and `turn_taking.InterruptWordsUserTurnStartStrategy` decide when the

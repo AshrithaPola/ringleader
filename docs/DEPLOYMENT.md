@@ -5,17 +5,17 @@ Secrets to create, how a customer's `deployment.yaml` becomes Helm values, the i
 what to watch. The design choices behind it are in [DECISIONS.md](DECISIONS.md) D51.
 
 **Status:** the images and the chart are tested in CI on a kind cluster with fake voice
-providers (`make kind-smoke`). Nothing here has run against real Twilio, Deepgram or Anthropic
+providers (`make kind-smoke`). Nothing here has run against real Twilio, Deepgram or Groq
 traffic yet; [LIVE_VERIFICATION.md](LIVE_VERIFICATION.md) lists those checks.
 
 ## What runs
 
 | Component | Image | Replicas | Talks to |
 |---|---|---|---|
-| Voice runtime, one per customer | `ringleader/voice-runtime` | 2+ (autoscaled on calls) | Twilio, Deepgram, Anthropic, the gateway, Postgres, Temporal |
+| Voice runtime, one per customer | `ringleader/voice-runtime` | 2+ (autoscaled on calls) | Twilio, Deepgram, Groq (or the LLM its deployment names), the gateway, Postgres, Temporal |
 | Tool gateway | `ringleader/tool-gateway` | 2 | Postgres |
 | Post-call worker (+ warehouse API) | `ringleader/postcall-worker`, `ringleader/postcall-api` | 1 | Temporal, Postgres, the warehouse |
-| Crew worker | `ringleader/crew-worker` | 1+ | Temporal, Anthropic |
+| Crew worker | `ringleader/crew-worker` | 1+ | Temporal, Groq (or `post_call.llm`'s provider) |
 | Codec server (Temporal UI) | `ringleader/postcall-api` | 1 | operators' browsers |
 | Dashboard | `ringleader/dashboard` | 1 | the gateway's admin API, the warehouse API |
 | Jobs (hooks) | gateway image (migrate), runtime image (knowledge index) | | Postgres |
@@ -61,8 +61,9 @@ make helm-values CHECK=1    # CI: fails if a committed file is out of date
 ```
 
 The generator validates the file with the runtime's own loader and embeds it unchanged. It
-also lists the secret keys that customer's runtime needs, which depend on the file (the
-clinic's OpenAI fallback adds `OPENAI_API_KEY`). Never edit the generated file; edit the
+also lists the secret keys that customer's runtime needs, which depend on the file: `GROQ_API_KEY` for
+the default Groq LLM and fallback, `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` only for a deployment
+that names those providers (D53). Never edit the generated file; edit the
 deployment and rerun.
 
 ## 2. Create the Secrets
@@ -75,8 +76,8 @@ namespace (from your secret store, External Secrets, Sealed Secrets, or by hand)
 | `ringleader-database` | `DATABASE_URL` | gateway, runtimes, post-call worker, jobs |
 | `ringleader-temporal-codec` | `TEMPORAL_PAYLOAD_KEY` (`openssl rand -base64 32`), `CODEC_SERVER_TOKEN`, optional `TEMPORAL_PAYLOAD_OLD_KEYS` | runtimes, both workers, codec server |
 | `ringleader-gateway` | `ADMIN_TOKEN`, `OPERATOR_TOKENS` (`Name=token,Name=token`) | gateway, dashboard, warehouse API |
-| `ringleader-customer-<id>` | the `secretKeys` in that customer's values file: `DEEPGRAM_API_KEY`, `ANTHROPIC_API_KEY`, `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TOOL_GATEWAY_TOKEN`, and `OPENAI_API_KEY` if it has a fallback | that customer's runtime; the gateway reads only `TOOL_GATEWAY_TOKEN` |
-| `ringleader-crew` | `ANTHROPIC_API_KEY` | crew worker |
+| `ringleader-customer-<id>` | the `secretKeys` in that customer's values file: `DEEPGRAM_API_KEY`, `GROQ_API_KEY`, `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TOOL_GATEWAY_TOKEN`; plus `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` if its deployment names those providers | that customer's runtime; the gateway reads only `TOOL_GATEWAY_TOKEN` |
+| `ringleader-crew` | `GROQ_API_KEY` (the `crewSecretKeys` in the values files; `ANTHROPIC_API_KEY` for a Claude crew) | crew worker |
 | `ringleader-snowflake` | `SNOWFLAKE_ACCOUNT`, `SNOWFLAKE_USER`, `rsa_key.p8`, optional `SNOWFLAKE_PRIVATE_KEY_PASSPHRASE` | post-call worker, only if a customer's sink is `snowflake` |
 
 Every token is at least 32 characters (`openssl rand -hex 32`), and each customer's
@@ -87,8 +88,8 @@ keys from `.env.example`.
 
 ```sh
 kubectl create secret generic ringleader-customer-clinic-demo \
-  --from-literal=DEEPGRAM_API_KEY=... --from-literal=ANTHROPIC_API_KEY=... \
-  --from-literal=OPENAI_API_KEY=... --from-literal=TWILIO_ACCOUNT_SID=... \
+  --from-literal=DEEPGRAM_API_KEY=... --from-literal=GROQ_API_KEY=... \
+  --from-literal=TWILIO_ACCOUNT_SID=... \
   --from-literal=TWILIO_AUTH_TOKEN=... --from-literal=TOOL_GATEWAY_TOKEN="$(openssl rand -hex 32)"
 ```
 
@@ -185,8 +186,10 @@ holds at `minReplicas`. To turn autoscaling off: `runtime.autoscaling.enabled: f
   makes a PersistentVolumeClaim (kept on uninstall) shared by the worker and the dashboard's
   warehouse API in one pod, and keeps the worker at one replica (one DuckDB writer). This is
   for pilots; use **Snowflake** in production (README "Snowflake setup", not yet verified).
-- The **crew worker** calls Anthropic for each finished call (about $0.0008 per call by
-  `make crew-plan`).
+- The **crew worker** calls Groq for each finished call: $0 on the free plan, which allows
+  about 43 typical calls a day (shared with live calls on the same key and model; `make
+  crew-plan`). Production volume needs Groq's Developer plan (`GROQ_PLAN=developer` prices it)
+  or `post_call.llm` on Claude (about $0.0008 per call).
 - The **codec server** lets the Temporal UI show decrypted payloads. It needs
   `CODEC_SERVER_TOKEN` and answers CORS only for `postcall.codecServer.corsOrigins`. Point the
   UI's codec endpoint at it, reachable only from your operators' network.

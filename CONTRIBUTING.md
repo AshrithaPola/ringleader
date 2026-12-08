@@ -19,7 +19,7 @@ make evals               # the 23 eval scenarios with the scripted fake LLM (the
 - **No customer-specific code.** Conversation graphs, tools and wording belong in a
   `deployments/*/deployment.yaml`. `test_no_customer_code.py` fails if a customer's tools, nodes
   or name appear in the runtime (D31).
-- **Fakes only in tests.** Tests never call a real provider (Deepgram, Anthropic, Twilio) or a
+- **Fakes only in tests.** Tests never call a real provider (Deepgram, Groq, Anthropic, Twilio) or a
   paid service. Anything verified only with mocks goes on `docs/LIVE_VERIFICATION.md`.
 - **Secrets stay out of git.** Never commit `.env`. Add new non-secret settings to
   `.env.example` with a comment.

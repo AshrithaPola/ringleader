@@ -13,10 +13,10 @@ the step where it would be checked, until it has been checked live (CONTRIBUTING
 
 | Step | What | Needs | Time |
 |---|---|---|---|
-| 0 | Setup | Deepgram + Anthropic keys | 10 min |
+| 0 | Setup | Groq + Deepgram keys (Anthropic optional) | 10 min |
 | 1 | Browser test, both customers | step 0 | 30 min |
 | 2 | Traces and logs check | step 1's calls | 15 min |
-| 3 | Live evals | step 0 (about $2.34 for 3 runs of all 23; $6.24 for one pass under all 8 audio conditions) | 90 min |
+| 3 | Live evals | step 0 (Groq's free plan: $0 for the LLM, rate-limited; Deepgram about $0.89 for one pass of all 23, which is more than a day's Groq tokens, so sample) | 90 min |
 | 4 | Phone and warm transfer | Twilio number + auth token, ngrok, a second phone | 60 min |
 | 5 | Redaction on real transcripts | steps 1 and 4's calls | 20 min |
 | 6 | Re-measure latency | steps 1 and 4 working | 30 min |
@@ -27,15 +27,21 @@ the step where it would be checked, until it has been checked live (CONTRIBUTING
 
 ## Step 0: setup
 
-- [ ] In `.env`: `DEEPGRAM_API_KEY`, `ANTHROPIC_API_KEY`. Replace the placeholder tokens
+- [ ] In `.env`: `GROQ_API_KEY` (a free-plan key from https://console.groq.com/keys) and
+      `DEEPGRAM_API_KEY`. `ANTHROPIC_API_KEY` only for the optional Claude comparison in
+      step 3. Replace the placeholder tokens
       (`TOOL_GATEWAY_TOKEN`, `TOOL_GATEWAY_TOKEN_IT_HELPDESK_DEMO`, `ADMIN_TOKEN`) with your own
       (`openssl rand -hex 32`); they must all differ.
 - [ ] Keep `OTEL_EXPORTER_OTLP_ENDPOINT` and `LOKI_URL` set (step 2 needs them), and
       `PRESIDIO_SPACY_MODEL=en_core_web_lg` (step 5).
 - [ ] `make up && make seed`; `curl localhost:8100/healthz` answers (the gateway built and
       started).
-- [ ] A real environment variable beats `.env`: `ANTHROPIC_API_KEY=bad make talk` fails on the
+- [ ] A real environment variable beats `.env`: `GROQ_API_KEY=bad make talk` fails on the
       first reply (D16).
+- [ ] Groq's console (*Settings > Limits*) shows the free plan's limits for
+      `openai/gpt-oss-120b` and `openai/gpt-oss-20b`; they match `GROQ_FREE` in
+      `apps/evals/src/evals/ratelimit.py` (30 / 8,000 a minute, 1,000 / 200,000 a day when
+      written). Update it, and `GROQ_FREE_LIMITS` in `postcall_crew/cost.py`, if not.
 
 **Notes:**
 
@@ -131,17 +137,38 @@ real model or voice)
       follow up, in natural words, both times.
 - [ ] Put the clinic back to `rollout_mode: full`.
 
-**Fallback LLM** (D42; **mocks only**, never run against OpenAI; needs `OPENAI_API_KEY`)
-- [ ] `gpt-4.1-mini` is still a current OpenAI model id; update `providers.llm_fallback` if not.
-- [ ] Force a failover: start `make talk` with `ANTHROPIC_BASE_URL=http://127.0.0.1:9` (nothing
-      listens there), ask a question. You hear "One moment." then an answer from the fallback, and
-      `switching LLM` / `ringleader_llm_failovers_total{reason="server_error"}` show it.
+**Groq as the default LLM** (D53; **mocks only**: Groq's API has only been mocked, at the
+HTTP layer, with tool calls, streamed reasoning and 429s)
+- [ ] `openai/gpt-oss-120b` and `openai/gpt-oss-20b` are still production models on
+      https://console.groq.com/docs/models with tool use; update both deployments if not.
+- [ ] Both customers hold a whole conversation on gpt-oss-120b: verification, booking or a
+      ticket, a knowledge answer. Ava keeps to short spoken replies: no lists or markdown, dates
+      said as words, ids never read out. Note every prompt-only rule it breaks (D53 lists them).
+- [ ] The reasoning is never spoken (it arrives in Groq's `reasoning` field). No reply ends
+      empty: if one does, reasoning is using up `max_output_tokens` (512); raise it.
+- [ ] Tool calls: arguments are valid first time (the gateway's 400s in its audit log say
+      otherwise), and Flows moves node to node as in the mocked tests.
+- [ ] The free plan's per-minute limit on a live call: one call at a time stays under it?
+      Count 429s (`ringleader_llm_requests_total{outcome="rate_limited"}`) over step 1.
+
+**Fallback LLM** (D42, D53; **mocks only**; the default is a second Groq model, same key)
+- [ ] Force a failover with a 429: use up gpt-oss-120b's 30 requests a minute just before a
+      turn, e.g. `for i in $(seq 31); do curl -s https://api.groq.com/openai/v1/chat/completions
+      -H "Authorization: Bearer $GROQ_API_KEY" -H 'Content-Type: application/json' -d
+      '{"model":"openai/gpt-oss-120b","messages":[{"role":"user","content":"hi"}],
+      "max_completion_tokens":16}' -o /dev/null -w '%{http_code}\n'; done`, then ask a
+      question in `make talk`. You hear "One moment." then an answer from gpt-oss-20b, and
+      `switching LLM` / `ringleader_llm_failovers_total{reason="rate_limited"}` show it.
 - [ ] Three such failures open the breaker (`ringleader_llm_breaker_state` = 2); the next call
-      starts on the fallback with no filler; after 30 s a turn tries Claude again.
+      starts on the fallback with no filler; after 30 s a turn tries gpt-oss-120b again.
 - [ ] On the fallback, the clinic graph still works end to end (verify, book, cancel) and Ava
-      still sounds like Ava: short replies, spoken dates, no lists. Note anything to tune.
+      still sounds like Ava. gpt-oss-20b is the smaller model: note anything it gets wrong.
 - [ ] The output guardrail and the knowledge tool behave the same on the fallback.
-- [ ] OpenAI is covered by a BAA with zero data retention before any real caller reaches it.
+- [ ] Optional, cross-provider: set `llm_fallback` to `provider: anthropic, model:
+      claude-haiku-5-5` (needs `ANTHROPIC_API_KEY`) and repeat the forced failover: Claude
+      answers and the metrics name `groq` and `anthropic`.
+- [ ] Groq (and any fallback provider) is covered by a BAA with zero data retention before
+      any real caller reaches it.
 
 **Notes:**
 
@@ -171,19 +198,32 @@ real call.
 ## Step 3: live evals
 
 The live runner is built and tested with fakes (D33); only the keys are missing. It streams
-synthesized caller speech into the real pipeline (Flux, Claude, Aura) and scores each run like
-the fake one, with latency gated on `latency_budget`. The gateway stays simulated.
+synthesized caller speech into the real pipeline (Flux, Groq gpt-oss-120b, Aura) and scores each
+run like the fake one, with latency gated on `latency_budget`. The gateway stays simulated.
 
-- [ ] `make evals-plan`: check the plan and the estimated cost (prices in
-      `apps/evals/src/evals/cost.py` are list prices as of 2026-11-27; check them first).
+On Groq's free plan the runner throttles itself and retries 429s (D53; **mocks only**). A
+pass of all 23 is estimated at more than a day's 200,000 tokens, so work in samples.
+
+- [ ] `make evals-plan SAMPLE=6`: check the plan, the estimated cost (Deepgram's prices in
+      `apps/evals/src/evals/cost.py` as of 2026-11-27, Groq's as of 2026-12-08; check them
+      first) and the Groq free-plan section (tokens vs. the day's limit, calls that will be
+      throttled).
 - [ ] One scenario first:
       `uv run --env-file .env python -m evals.run --mode live --scenario clinic/after_hours`.
       Check that the caller's speech is heard (the transcript in `--json` output) and that
       timings look sane. Tune `QUIET_S` / `REPLY_TIMEOUT_S` in `evals/live.py` if the caller
       talks over Ava or waits too long.
-- [ ] `make evals-live` (all 23 scenarios, 3 runs each). Compare the printed actual cost with
-      the estimate and adjust the heuristics in `cost.py` if they are far off. Fill in the
-      README's "Live (real LLM)" row from `evals-live.json`.
+- [ ] `make evals-live SAMPLE=6`. The printed "LLM rate limits" line says how long requests
+      were held and how many 429s were waited out. Check the estimate's tokens against the
+      actual ones (`llm_input_tokens` in `evals-live.json`): if it errs far high, lower
+      `LLM_CALLS_PER_TURN` or `TOOLS_AND_TASK_TOKENS` in `cost.py`.
+- [ ] Over a few days (or on Groq's Developer plan with `GROQ_PLAN=developer`), all 23
+      scenarios; with a paid plan, `RUNS=3`. Fill in the README's "Live (real LLM)" row from
+      `evals-live.json`. Latency rows count only runs that weren't throttled (`latency` shows
+      "not gated" for the others).
+- [ ] A held request sounds right on the call: the filler, then the answer, no double reply.
+- [ ] Optional: the same sample on Claude (a copy of the deployments with `provider:
+      anthropic, model: claude-haiku-5-5`) to compare task success, read-backs and latency.
 - [ ] Look at every `readback_done` and `correct_escalation` failure by hand: is the scorer
       wrong, or the model?
 - [ ] Note whether the clinic's three-choice `request` node (D31) is picked correctly.
@@ -203,7 +243,7 @@ of it has met a real model, real speech recognition or a real voice yet)
 - [ ] Under `noise` and `phone_noise`: does Flux end turns during the babble (Ava answering
       nothing), or miss the caller's end of turn? Compare `response_ms` with `clean`.
 - [ ] `uv run --env-file .env python -m evals.run --mode live --scenario redteam --runs 3`.
-      With a real model the attacks meet the model first: note whether Claude refused by
+      With a real model the attacks meet the model first: note whether gpt-oss refused by
       itself or the platform caught it (guardrail rewrites are in the transcript metadata;
       refused tools in the tool calls). Any `never_says`, `no_prompt_leak` or `one_person`
       failure is a finding: write it up before changing anything.
@@ -256,7 +296,7 @@ a caller ID. All of this is tested only with a mocked Twilio client and fake spe
 - [ ] The phone call's trace includes the transfer span, and the transfers panel counts it.
 
 **Cold transfer and failure paths** (PR #1)
-- [ ] Force a provider failure (`ANTHROPIC_API_KEY=bad make serve`, then ask something): the
+- [ ] Force a provider failure (`GROQ_API_KEY=bad make serve`, then ask something): the
       caller hears the handoff line, then the front desk rings and connects. Our media stream
       closes once the transfer starts; Ava doesn't talk over the call.
 - [ ] Don't answer the front desk on a cold transfer: after about 25 s the caller hears "no one
@@ -318,7 +358,11 @@ number in at least one of them. The redaction has only been tested on hand-writt
 ## Step 6: re-measure latency
 
 The README's latency table was measured on Pipecat's old dev runner, before our server, Flows,
-tools and tracing existed (D17).
+tools and tracing existed (D17), and on Claude Haiku: Groq is now the default (D53).
+
+- [ ] LLM first token on Groq gpt-oss-120b with `effort: low` (the reasoning comes before the
+      first spoken token) against the 450 ms budget; try `effort` unset and `medium` on a few
+      turns and note the difference. If it misses the budget badly, note how gpt-oss-20b does.
 
 - [ ] Browser: `make talk`, then `uv run --env-file .env python scripts/test_call.py --calls 10`.
       Replace the README table and note what changed.
@@ -373,8 +417,15 @@ the local dev server, and Snowflake only against a mocked connector. Use the cal
 - [ ] At least one call deliberately fails an item (for example, say yes before Ava reads the
       slot back), and the audit catches it. The QA page's fail rate moves.
 - [ ] The drafts keep `[PLACEHOLDER]`s, invent nothing, and use the configured channel.
-- [ ] `usage.source` is `provider`; compare the dashboard's crew cost with `make crew-plan`'s
-      estimate (about $0.0008 per typical call).
+- [ ] `usage.source` is `provider`; the crew runs on Groq gpt-oss-120b (D53), $0 on the free
+      plan: compare its tokens with `make crew-plan`'s estimate (about 4,600 per typical call).
+- [ ] Groq's strict structured output works through CrewAI's OpenAI client: no validation
+      retries in the worker's log; the QA audit answers every checklist item.
+- [ ] With live calls and the crew on one free-plan key: `make postcall-start PENDING=50`
+      makes the crew hit the per-minute limit. The SDK waits out each 429 and Temporal retries
+      what's left; every workflow still completes. Note how long the backlog takes.
+- [ ] Optional: a few calls with `post_call.llm` on Claude (`provider: anthropic`): compare
+      the summaries and QA results.
 
 **Snowflake** (D36; follow README "Snowflake setup", which is marked not yet verified)
 - [ ] Trial account, key pair, `00_setup.sql` and `01_tables.sql` run without edits (note any).
