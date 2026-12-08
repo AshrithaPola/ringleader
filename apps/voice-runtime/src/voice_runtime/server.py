@@ -40,24 +40,29 @@ from voice_runtime.phone import (
     transfer_for,
     twilio_router,
 )
-from voice_runtime.pipeline import ServicesFactory, build_services
+from voice_runtime.pipeline import LLM_KEYS, ServicesFactory, build_services
 from voice_runtime.session import FallbackClip, run_call
 from voice_runtime.tracing import setup_tracing
 from voice_runtime.warm import PostgresWarmStore, WarmTransfers
 
 DEFAULT_DEPLOYMENT = "deployments/clinic-demo/deployment.yaml"
 DEFAULT_PORT = 8000  # infra/prometheus/prometheus.yml scrapes this port
-PROVIDER_KEYS = ("DEEPGRAM_API_KEY", "ANTHROPIC_API_KEY")
+PROVIDER_KEYS = ("DEEPGRAM_API_KEY",)  # plus each configured LLM's key (LLM_KEYS, D53)
 TWILIO_KEYS = ("TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN", "PUBLIC_BASE_URL", "TWILIO_PHONE_NUMBER")
 GATEWAY_KEYS = ("TOOL_GATEWAY_URL", "TOOL_GATEWAY_TOKEN")
-FALLBACK_KEYS = {"openai": ("OPENAI_API_KEY",)}  # the fallback LLM's key, when one is set (D42)
+
+
+def llm_keys(deployment: Deployment) -> list[str]:
+    """The keys of the primary and fallback LLMs, once each (both on Groq: one key)."""
+    p = deployment.providers
+    keys = [LLM_KEYS.get(c.provider) for c in (p.llm, p.llm_fallback) if c]
+    return list(dict.fromkeys(k for k in keys if k))
 
 
 def required_settings(deployment: Deployment, *, browser: bool) -> list[str]:
-    fallback = deployment.providers.llm_fallback
     return [
         *PROVIDER_KEYS,
-        *(FALLBACK_KEYS.get(fallback.provider, ()) if fallback else ()),
+        *llm_keys(deployment),
         *(() if browser else TWILIO_KEYS),
         *(GATEWAY_KEYS if deployment.tools.enabled else ()),
     ]

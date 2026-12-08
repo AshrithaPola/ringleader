@@ -27,15 +27,18 @@ def test_the_deployment_file_is_embedded_unchanged() -> None:
 
 def test_secret_keys_are_what_the_runtime_needs_and_nothing_that_isnt_secret() -> None:
     clinic, helpdesk = _values("clinic-demo"), _values("it-helpdesk-demo")
-    # The clinic has an OpenAI fallback LLM (D42); the helpdesk doesn't.
-    assert "OPENAI_API_KEY" in clinic["secretKeys"]  # type: ignore[operator]
-    assert "OPENAI_API_KEY" not in helpdesk["secretKeys"]  # type: ignore[operator]
     for v in (clinic, helpdesk):
-        assert {"DEEPGRAM_API_KEY", "TWILIO_AUTH_TOKEN", "TOOL_GATEWAY_TOKEN"} <= set(
-            v["secretKeys"]  # type: ignore[arg-type]
-        )
-        assert not helm_values.NOT_SECRET & set(v["secretKeys"])  # type: ignore[arg-type]
-        assert v["warehouseSink"] == "local" and v["crewSecretKeys"] == ["ANTHROPIC_API_KEY"]
+        keys = set(v["secretKeys"])  # type: ignore[arg-type]
+        assert {
+            "DEEPGRAM_API_KEY",
+            "GROQ_API_KEY",
+            "TWILIO_AUTH_TOKEN",
+            "TOOL_GATEWAY_TOKEN",
+        } <= keys
+        # Groq for the primary, the fallback and the crew (D53): no Anthropic or OpenAI key.
+        assert not {"ANTHROPIC_API_KEY", "OPENAI_API_KEY"} & keys
+        assert not helm_values.NOT_SECRET & keys
+        assert v["warehouseSink"] == "local" and v["crewSecretKeys"] == ["GROQ_API_KEY"]
 
 
 def test_a_stale_values_file_fails_the_check(

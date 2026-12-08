@@ -111,9 +111,10 @@ def _explain(err: ErrorDetails, raw: Any) -> str:
 def _provider_problems(d: Deployment) -> list[str]:
     problems = []
     fallback = d.providers.llm_fallback
-    if fallback and fallback.provider == d.providers.llm.provider:
+    primary = d.providers.llm
+    if fallback and (fallback.provider, fallback.model) == (primary.provider, primary.model):
         problems.append(
-            "providers.llm_fallback: must be a different provider from providers.llm (D42)"
+            "providers.llm_fallback: must differ from providers.llm in provider or model (D42)"
         )
     stt, tts = d.providers.stt, d.providers.tts
     if stt.provider == "deepgram" and not stt.model.startswith("flux-"):

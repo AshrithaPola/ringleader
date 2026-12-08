@@ -1,4 +1,4 @@
-"""The fallback LLM (D42): switch on a timeout or 5xx, circuit breakers per provider, per-provider
+"""The fallback LLM (D42): switch on a timeout, 5xx or 429 (D53), circuit breakers per provider, per-provider
 metrics. Mocks only: the "LLMs" are stand-in stages and the scripted fake LLM; no provider is
 called (LIVE_VERIFICATION lists what a real check needs)."""
 
@@ -36,9 +36,17 @@ from voice_runtime.llm_failover import (
     classify,
     reset_breakers,
 )
-from voice_runtime.pipeline import FallbackOpenAILLM, build_services, with_fallback
+from voice_runtime.pipeline import (
+    BudgetedGroqLLM,
+    BudgetedOpenAILLM,
+    build_services,
+    with_fallback,
+)
 
-KEYS = {"DEEPGRAM_API_KEY": "dg", "ANTHROPIC_API_KEY": "sk", "OPENAI_API_KEY": "sk-oa"}
+KEYS = {"DEEPGRAM_API_KEY": "dg", "GROQ_API_KEY": "gsk", "ANTHROPIC_API_KEY": "sk",
+        "OPENAI_API_KEY": "sk-oa"}  # fmt: skip
+# The clinic's two LLMs are both Groq models (D53), so metrics name them provider/model.
+P, F = "groq/openai/gpt-oss-120b", "groq/openai/gpt-oss-20b"
 
 
 @pytest.fixture(autouse=True)
@@ -55,6 +63,10 @@ class StatusError(Exception):
 
 
 class APIConnectionError(Exception):  # named like the SDKs' class; classify goes by name
+    pass
+
+
+class RateLimitError(Exception):  # likewise: the OpenAI (Groq) and Anthropic SDKs' 429
     pass
 
 
@@ -76,12 +88,15 @@ def count(metric: Any, *labels: str) -> float:
         (StatusError(529), "", "server_error"),  # Anthropic "overloaded"
         (StatusError(400), "", "other"),  # our bug: switching wouldn't fix it
         (StatusError(401), "", "other"),  # a bad key: fix the config
-        (StatusError(429), "", "other"),
+        (StatusError(429), "", "rate_limited"),  # per model at Groq: the fallback has its own
+        (RateLimitError(), "", "rate_limited"),
         (ValueError("nope"), "", "other"),
         (None, "something odd", "other"),
     ],
 )
-def test_only_timeouts_and_5xx_switch(exception: Exception | None, error: str, kind: str) -> None:
+def test_only_timeouts_5xx_and_429_switch(
+    exception: Exception | None, error: str, kind: str
+) -> None:
     assert classify(exception, error) == kind
 
 
@@ -195,24 +210,30 @@ def _call(
 def _breakers(**primary: Any) -> tuple[CircuitBreaker, CircuitBreaker]:
     tag = uuid.uuid4().hex[:6]
     return (
-        CircuitBreaker("anthropic", f"primary-{tag}", **primary),
-        CircuitBreaker("openai", f"fallback-{tag}"),
+        CircuitBreaker("groq", f"primary-{tag}", **primary),
+        CircuitBreaker("groq", f"fallback-{tag}"),
     )
 
 
-@pytest.mark.parametrize("exc", [StatusError(503), StatusError(529), TimeoutError()])
-def test_a_5xx_or_timeout_moves_the_reply_to_the_fallback(exc: Exception) -> None:
+@pytest.mark.parametrize(
+    ("exc", "reason"),
+    [
+        (StatusError(503), "server_error"),
+        (StatusError(529), "server_error"),
+        (TimeoutError(), "timeout"),
+        (StatusError(429), "rate_limited"),  # Groq's free tier, mid-call (D53)
+    ],
+)
+def test_a_5xx_timeout_or_429_moves_the_reply_to_the_fallback(exc: Exception, reason: str) -> None:
     primary = FlakyLLM("primary", fails=1, exc=exc)
     fallback = FlakyLLM("fallback")
-    switched = count(LLM_FAILOVERS, "clinic-demo", "anthropic", "openai",
-                     "timeout" if isinstance(exc, TimeoutError) else "server_error")  # fmt: skip
+    switched = count(LLM_FAILOVERS, "clinic-demo", P, F, reason)
     breakers = _breakers()
     audio, escalated, failover = _call(primary, fallback, breakers=breakers)
     assert (audio, escalated) == (f"{FILLER}{ANSWER}", False)  # the filler, then the fallback
     assert failover.active is fallback
     assert fallback.frames >= 1
-    reason = "timeout" if isinstance(exc, TimeoutError) else "server_error"
-    assert count(LLM_FAILOVERS, "clinic-demo", "anthropic", "openai", reason) == switched + 1
+    assert count(LLM_FAILOVERS, "clinic-demo", P, F, reason) == switched + 1
     assert breakers[0]._recent  # the failure counts against the primary's breaker
 
 
@@ -243,13 +264,13 @@ def test_an_open_primary_breaker_starts_the_call_on_the_fallback() -> None:
 
 
 def test_per_provider_metrics_count_replies_and_first_tokens() -> None:
-    ok_before = count(LLM_REQUESTS, "clinic-demo", "openai", "ok")
-    err_before = count(LLM_REQUESTS, "clinic-demo", "anthropic", "server_error")
-    hist = LLM_FIRST_TOKEN.labels("clinic-demo", "openai")
+    ok_before = count(LLM_REQUESTS, "clinic-demo", F, "ok")
+    err_before = count(LLM_REQUESTS, "clinic-demo", P, "server_error")
+    hist = LLM_FIRST_TOKEN.labels("clinic-demo", F)
     seen_before = sum(b.get() for b in hist._buckets)  # type: ignore[attr-defined]
     _call(FlakyLLM("primary", fails=1), FlakyLLM("fallback"), breakers=_breakers())
-    assert count(LLM_REQUESTS, "clinic-demo", "openai", "ok") == ok_before + 1
-    assert count(LLM_REQUESTS, "clinic-demo", "anthropic", "server_error") == err_before + 1
+    assert count(LLM_REQUESTS, "clinic-demo", F, "ok") == ok_before + 1
+    assert count(LLM_REQUESTS, "clinic-demo", P, "server_error") == err_before + 1
     assert sum(b.get() for b in hist._buckets) == seen_before + 1  # type: ignore[attr-defined]
 
 
@@ -267,8 +288,8 @@ class Recorder:
 
 def test_each_turn_returns_to_the_primary_once_its_breaker_allows() -> None:
     clock = Clock()
-    primary_b = CircuitBreaker("anthropic", f"p-{uuid.uuid4()}", failures=1, open_s=30, clock=clock)
-    fallback_b = CircuitBreaker("openai", f"f-{uuid.uuid4()}", clock=clock)
+    primary_b = CircuitBreaker("groq", f"p-{uuid.uuid4()}", failures=1, open_s=30, clock=clock)
+    fallback_b = CircuitBreaker("groq", f"f-{uuid.uuid4()}", clock=clock)
     primary, fallback, switcher = Stage("p"), Stage("f"), Recorder()
     failover = LLMFailover(CLINIC, switcher, primary, fallback, breakers=(primary_b, fallback_b))  # type: ignore[arg-type]
 
@@ -320,39 +341,65 @@ def test_the_graph_carries_on_on_the_fallback_with_the_same_tools() -> None:
 # -- configuration ----------------------------------------------------------------------------
 
 
-def test_the_clinic_builds_both_llms_behind_one_switcher() -> None:
-    _, llm, _ = build_services(CLINIC, KEYS)
+def _with_llms(d: Any, llm: dict[str, Any], fallback: dict[str, Any] | None) -> Any:
+    p = d.providers
+    fb = p.llm.model_copy(update=fallback) if fallback else None
+    providers = p.model_copy(update={"llm": p.llm.model_copy(update=llm), "llm_fallback": fb})
+    return d.model_copy(update={"providers": providers})
+
+
+@pytest.mark.parametrize("name", ["clinic-demo", "it-helpdesk-demo"])
+def test_both_customers_build_two_groq_models_behind_one_switcher(name: str) -> None:
+    from pathlib import Path
+
+    d = load_deployment(Path(__file__).parents[3] / f"deployments/{name}/deployment.yaml")
+    _, llm, _ = build_services(d, {"DEEPGRAM_API_KEY": "dg", "GROQ_API_KEY": "gsk"})  # one key
+    assert isinstance(llm, FailoverLLM)
+    primary, fallback = llm.failover.services
+    assert isinstance(primary, BudgetedGroqLLM) and isinstance(fallback, BudgetedGroqLLM)
+    assert (primary._settings.model, fallback._settings.model) == (
+        "openai/gpt-oss-120b", "openai/gpt-oss-20b"
+    )  # fmt: skip
+    for service in (primary, fallback):  # the attempt budget, and no SDK retries (D16, D42)
+        assert service._client.max_retries == 0
+        assert service._client.timeout == d.latency_budget.provider_timeout_ms / 1000
+    assert (llm.failover.name(primary), llm.failover.name(fallback)) == (P, F)
+
+
+def test_a_cross_provider_fallback_still_builds_and_is_named_by_provider() -> None:
+    """Claude primary with Groq behind it, or Groq with OpenAI: supported by config (D42, D53)."""
+    d = _with_llms(CLINIC, {"provider": "anthropic", "model": "claude-haiku-5-5", "effort": None},
+                   {"provider": "groq", "model": "openai/gpt-oss-120b"})  # fmt: skip
+    _, llm, _ = build_services(d, KEYS)
     assert isinstance(llm, FailoverLLM)
     primary, fallback = llm.failover.services
     assert type(primary).__name__ == "AnthropicLLMService"
-    assert isinstance(fallback, FallbackOpenAILLM)
-    client = fallback._client  # the attempt budget, and no SDK retries (D16, D42)
-    assert client.max_retries == 0
-    assert client.timeout == CLINIC.latency_budget.provider_timeout_ms / 1000
-    assert fallback._settings.model == "gpt-4.1-mini"
+    assert isinstance(fallback, BudgetedGroqLLM)
+    assert (llm.failover.name(primary), llm.failover.name(fallback)) == ("anthropic", "groq")
 
-
-def test_the_helpdesk_has_no_fallback() -> None:
-    from pathlib import Path
-
-    d = load_deployment(Path(__file__).parents[3] / "deployments/it-helpdesk-demo/deployment.yaml")
+    d = _with_llms(CLINIC, {}, {"provider": "openai", "model": "gpt-4.1-mini", "effort": None})
     _, llm, _ = build_services(d, KEYS)
-    assert not isinstance(llm, FailoverLLM)
+    assert isinstance(llm.failover.services[1], BudgetedOpenAILLM)
 
 
-def test_a_fallback_from_the_same_provider_is_refused(tmp_path: Any) -> None:
+def test_no_fallback_means_one_llm() -> None:
+    d = _with_llms(CLINIC, {}, None)
+    _, llm, _ = build_services(d, KEYS)
+    assert isinstance(llm, BudgetedGroqLLM)
+
+
+def test_a_fallback_identical_to_the_primary_is_refused(tmp_path: Any) -> None:
     from pathlib import Path
 
     src = Path(__file__).parents[3] / "deployments/clinic-demo"
     (tmp_path / "knowledge").symlink_to(src / "knowledge")
-    text = (
-        (src / "deployment.yaml")
-        .read_text()
-        .replace(
-            "    provider: openai\n    model: gpt-4.1-mini",
-            "    provider: anthropic\n    model: claude-x",
-        )
+    text = (src / "deployment.yaml").read_text()
+    fallback = "  llm_fallback:\n    provider: groq\n    model: openai/gpt-oss-20b"
+    assert fallback in text
+    (tmp_path / "deployment.yaml").write_text(
+        text.replace(fallback, fallback.replace("gpt-oss-20b", "gpt-oss-120b"))
     )
-    (tmp_path / "deployment.yaml").write_text(text)
-    with pytest.raises(DeploymentConfigError, match="different provider"):
+    with pytest.raises(
+        DeploymentConfigError, match=r"differ from providers\.llm in provider or model"
+    ):
         load_deployment(tmp_path / "deployment.yaml")

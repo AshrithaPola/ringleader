@@ -1,9 +1,11 @@
 """Stand-ins for STT, LLM and TTS, so whole calls run without any provider."""
 
+import json
 import struct
 from collections.abc import Mapping
 from typing import Any
 
+import httpx2
 from pipecat.frames.frames import (
     Frame,
     InputAudioRawFrame,
@@ -86,3 +88,69 @@ class FakeProviders:
         stt, tts = FakeSTT(fails=self.stt_fails), FakeTTS()
         self.calls.append((stt, tts))
         return stt, Passthrough(), tts
+
+
+def on_anthropic(d: Deployment) -> Deployment:
+    """The deployment on Claude, with no fallback: the tests that mock Anthropic's API keep
+    covering it now that Groq is the default (D53)."""
+    llm = d.providers.llm.model_copy(
+        update={"provider": "anthropic", "model": "claude-haiku-5-5", "effort": None,
+                "max_output_tokens": 200}
+    )  # fmt: skip
+    providers = d.providers.model_copy(update={"llm": llm, "llm_fallback": None})
+    return d.model_copy(update={"providers": providers})
+
+
+# -- Groq's API, mocked at the HTTP layer (D53) ------------------------------------------------
+# Groq speaks OpenAI's chat completions, streamed as server-sent events. gpt-oss streams its
+# reasoning in a separate `reasoning` field before the content; it must never reach TTS.
+
+
+def _chunk(delta: dict[str, Any], finish: str | None = None) -> dict[str, Any]:
+    return {
+        "id": "chatcmpl-test", "object": "chat.completion.chunk", "created": 0,
+        "model": "openai/gpt-oss-120b",
+        "choices": [{"index": 0, "delta": delta, "finish_reason": finish}],
+    }  # fmt: skip
+
+
+def groq_text(text: str, reasoning: str = "The caller wants help.") -> list[dict[str, Any]]:
+    return [
+        _chunk({"role": "assistant", "reasoning": reasoning}),
+        _chunk({"content": text}),
+        _chunk({}, "stop"),
+    ]
+
+
+def groq_tool_call(name: str, args: dict[str, Any], call_id: str = "call_wired") -> list[Any]:
+    call = {"index": 0, "id": call_id, "type": "function",
+            "function": {"name": name, "arguments": json.dumps(args)}}  # fmt: skip
+    return [
+        _chunk({"role": "assistant", "reasoning": "I should check who this is."}),
+        _chunk({"tool_calls": [call]}),
+        _chunk({}, "tool_calls"),
+    ]
+
+
+def groq_transport(
+    replies: list[list[dict[str, Any]] | int], sent: list[dict[str, Any]]
+) -> httpx2.MockTransport:
+    """Answers each chat completion with the next reply: a list of chunks, or an HTTP status
+    (e.g. 429, with Groq's retry-after header). Records every request body in `sent`."""
+
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        assert request.url.host == "api.groq.com", request.url
+        sent.append(json.loads(request.content))
+        reply = replies.pop(0) if replies else groq_text("...")
+        if isinstance(reply, int):
+            body = {"error": {"message": "Rate limit reached", "type": "tokens",
+                              "code": "rate_limit_exceeded"}}  # fmt: skip
+            return httpx2.Response(reply, json=body, headers={"retry-after": "2"})
+        usage = {"prompt_tokens": 100, "completion_tokens": 10, "total_tokens": 110}
+        events = [*reply, {**_chunk({}), "choices": [], "usage": usage}]
+        body = "".join(f"data: {json.dumps(e)}\n\n" for e in events) + "data: [DONE]\n\n"
+        return httpx2.Response(
+            200, content=body.encode(), headers={"content-type": "text/event-stream"}
+        )
+
+    return httpx2.MockTransport(handle)

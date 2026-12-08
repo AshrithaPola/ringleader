@@ -56,7 +56,7 @@ GUARDRAIL = Counter(
 )
 LLM_REQUESTS = Counter(
     "ringleader_llm_requests_total",
-    "LLM replies by provider and outcome: ok, timeout, server_error, other.",
+    "LLM replies by provider and outcome: ok, timeout, server_error, rate_limited, other.",
     ["deployment", "provider", "outcome"],
 )
 LLM_FIRST_TOKEN = Histogram(
@@ -67,7 +67,7 @@ LLM_FIRST_TOKEN = Histogram(
 )
 LLM_FAILOVERS = Counter(
     "ringleader_llm_failovers_total",
-    "Switches between LLMs: reason timeout|server_error (a failure) or breaker|recovered (per turn).",
+    "Switches between LLMs: reason timeout|server_error|rate_limited (a failure) or breaker|recovered (per turn).",
     ["deployment", "from_provider", "to_provider", "reason"],
 )
 LLM_BREAKER = Gauge(

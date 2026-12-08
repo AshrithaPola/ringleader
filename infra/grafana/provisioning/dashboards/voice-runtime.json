@@ -311,7 +311,7 @@
         "type": "prometheus",
         "uid": "prometheus"
       },
-      "description": "Replies per LLM provider by outcome (D42): ok, timeout, server_error, other; and failovers between providers.",
+      "description": "Replies per LLM provider by outcome (D42): ok, timeout, server_error, rate_limited, other; and failovers between providers.",
       "targets": [
         {
           "datasource": {

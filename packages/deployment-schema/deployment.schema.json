@@ -183,7 +183,7 @@
         },
         "llm_fallback": {
           "$ref": "#/$defs/LlmProvider",
-          "description": "A second hosted LLM, used when the primary times out or returns a 5xx, and while the primary's circuit breaker is open (D42). Must be a different provider."
+          "description": "A second hosted LLM, used when the primary times out, returns a 5xx or is rate-limited (429), and while the primary's circuit breaker is open (D42, D53). Must differ from providers.llm in provider or model: a different model at the same provider covers per-model rate limits and incidents, a different provider also covers a provider-wide outage."
         },
         "llm_circuit_breaker": {
           "$ref": "#/$defs/CircuitBreaker"
@@ -252,7 +252,7 @@
           "minimum": 16,
           "maximum": 4096,
           "default": 300,
-          "description": "Kept small: spoken replies should be short, and long generations delay end of turn."
+          "description": "Kept small: spoken replies should be short, and long generations delay end of turn. On a reasoning model (Groq's gpt-oss) the reasoning counts against it too, so leave room (D53)."
         }
       }
     },
@@ -1020,6 +1020,7 @@
           "properties": {
             "provider": {
               "enum": [
+                "groq",
                 "anthropic"
               ]
             },

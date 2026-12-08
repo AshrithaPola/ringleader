@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 import test_flows
-from fakes import FakeTTS
+from fakes import FakeTTS, groq_text, groq_transport
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from pipecat.frames.frames import (
     Frame,
@@ -225,6 +225,33 @@ def test_an_unbacked_claim_never_reaches_speech() -> None:
     assert "booked" not in said
     assert said == "Great news, " + ACTION_LINE  # the clause before it was harmless
     assert events == [{"kind": "action", "claims": ["booked"], "reason": "no_tool_result"}]
+
+
+def test_the_guardrail_holds_whatever_model_wrote_the_reply() -> None:
+    """Model-agnostic (D53): the frames the real Groq service streams from a gpt-oss reply
+    (reasoning field and all; only Groq's HTTP API is mocked) are checked like Claude's."""
+    import httpx2
+    from pipecat.processors.aggregators.llm_context import LLMContext
+
+    from voice_runtime.pipeline import build_services, without_fallback
+
+    reply = groq_text("Great news, you're booked for Tuesday at 10 AM.", reasoning="Book it.")
+    http = httpx2.AsyncClient(transport=groq_transport([reply], []))
+    keys = {"DEEPGRAM_API_KEY": "x", "GROQ_API_KEY": "y"}
+    _, llm, _ = build_services(without_fallback(CLINIC), keys, llm_http=http)
+    streamed: list[Frame] = []
+
+    async def capture(frame: Frame, *args: object) -> None:
+        if isinstance(frame, LLMTextFrame):
+            streamed.append(frame)
+
+    llm.push_frame = capture  # type: ignore[method-assign]
+    asyncio.run(llm._process_context(LLMContext(messages=[{"role": "user", "content": "Hi"}])))
+    assert [f.text for f in streamed] == ["Great news, you're booked for Tuesday at 10 AM."]
+    # process_frame brackets these with the response start and end frames.
+    reply_frames = [LLMFullResponseStartFrame(), *streamed, LLMFullResponseEndFrame()]
+    said = spoken(OutputGuardrail(CLINIC, evidence()), reply_frames)
+    assert "booked" not in said and said.endswith(ACTION_LINE)
 
 
 def test_a_fabricated_policy_is_replaced_with_the_knowledge_line() -> None:

@@ -3,6 +3,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
+from fakes import on_anthropic
 from pipecat.frames.frames import (
     ErrorFrame,
     Frame,
@@ -393,8 +394,9 @@ def test_fallback_message_never_promises_a_transfer(clinic: Deployment) -> None:
 def test_llm_attempt_gets_the_whole_budget_and_no_sdk_retries() -> None:
     # Measured: halving the budget per attempt turned slow-but-fine replies into escalations.
     d = load_deployment(CLINIC)
-    _, llm, _ = build_services(
-        without_fallback(d), {"DEEPGRAM_API_KEY": "x", "ANTHROPIC_API_KEY": "y"}
-    )
-    assert llm._client.timeout == d.latency_budget.provider_timeout_ms / 1000
-    assert llm._client.max_retries == 0
+    for deployment in (without_fallback(d), on_anthropic(d)):  # Groq (default) and Claude
+        _, llm, _ = build_services(
+            deployment, {"DEEPGRAM_API_KEY": "x", "GROQ_API_KEY": "y", "ANTHROPIC_API_KEY": "z"}
+        )
+        assert llm._client.timeout == d.latency_budget.provider_timeout_ms / 1000
+        assert llm._client.max_retries == 0
