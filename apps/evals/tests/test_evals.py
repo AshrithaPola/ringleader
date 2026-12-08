@@ -119,6 +119,11 @@ def test_json_output_says_what_the_agent_did_without_caller_details(tmp_path: Pa
                                  {"tool": "book_appointment", "status": 200}]  # fmt: skip
     assert row["refused"] == [] and row["guardrail"] == [] and row["error"] is None
     assert "Testwell" not in out.read_text()  # tool arguments and answers stay out
+    assert main(["--scenario", "clinic/policy_question", "--json", str(out)]) == 0
+    (row,) = json.loads(out.read_text())
+    assert row["knowledge"][0] == {
+        "turn": 0, "chunk_id": "clinic-demo/policies@v1#late-cancellation-and-no-show-fee"
+    }  # fmt: skip
 
 
 def test_a_whole_scenario_is_fast_enough_for_ci() -> None:
