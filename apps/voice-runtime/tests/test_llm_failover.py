@@ -403,3 +403,19 @@ def test_a_fallback_identical_to_the_primary_is_refused(tmp_path: Any) -> None:
         DeploymentConfigError, match=r"differ from providers\.llm in provider or model"
     ):
         load_deployment(tmp_path / "deployment.yaml")
+
+
+def test_effort_none_is_refused_off_groq(tmp_path: Any) -> None:
+    from pathlib import Path
+
+    src = Path(__file__).parents[3] / "deployments/clinic-demo"
+    (tmp_path / "knowledge").symlink_to(src / "knowledge")
+    text = (src / "deployment.yaml").read_text()
+    fallback = "  llm_fallback:\n    provider: groq\n    model: openai/gpt-oss-20b\n    effort: low"
+    assert fallback in text
+    claude = (
+        "  llm_fallback:\n    provider: anthropic\n    model: claude-haiku-5-5\n    effort: none"
+    )
+    (tmp_path / "deployment.yaml").write_text(text.replace(fallback, claude))
+    with pytest.raises(DeploymentConfigError, match=r"llm_fallback\.effort: 'none' is a Groq"):
+        load_deployment(tmp_path / "deployment.yaml")

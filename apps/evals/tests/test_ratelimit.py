@@ -109,6 +109,8 @@ def test_tokens_are_estimated_from_the_body_and_a_short_reply() -> None:
 def test_the_free_plan_is_the_default_only_on_groqs_free_plan() -> None:
     assert limits_for("groq", "openai/gpt-oss-120b", "free") == GROQ_FREE["openai/gpt-oss-120b"]
     assert limits_for("groq", "openai/gpt-oss-120b", "developer") is None
+    # Every Groq model a deployment may name is throttled on the free plan, Qwen included.
+    assert limits_for("groq", "qwen/qwen3.8-27b", "free") == Limits(30, 8_000, 1_000, 200_000)
     assert limits_for("anthropic", "claude-haiku-5-5", "free") is None
 
 
