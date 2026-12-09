@@ -6,7 +6,7 @@ Every text field the crew sees has been through both redaction passes; every out
 validated here before anything stores it.
 """
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any, Final, Literal, Self
 
@@ -65,12 +65,28 @@ class ToolEvent(_Strict):
     # From the tool contract (packages/tool-schema), filled by the worker: the crew's own
     # environment can't read the catalog, and these decide what the call actually changed.
     changes_records: bool = False
+    requires_verified_caller: bool = False
     backs_claims: list[str] = []
+
+
+AppliesWhen = Literal["changes_attempted", "verified_tools_used"]
 
 
 class ChecklistItem(_Strict):
     id: str = Field(pattern=CHECK_ID)
     check: str = Field(min_length=1, description="What a passing call did, in one sentence.")
+    applies_when: AppliesWhen | None = Field(
+        default=None, description="n/a, in code, unless the tool log shows this kind of tool."
+    )
+
+    def applies(self, events: Sequence[ToolEvent]) -> bool:
+        """From the tool log, whatever the model thought: attempts count, not just successes,
+        so a change refused for an unverified caller still fails a verification check."""
+        if self.applies_when == "changes_attempted":
+            return any(e.changes_records for e in events)
+        if self.applies_when == "verified_tools_used":
+            return any(e.requires_verified_caller for e in events)
+        return True
 
 
 class CrewInput(_Strict):
@@ -112,7 +128,10 @@ class CrewInput(_Strict):
             persona=deployment["agent"]["persona_name"],
             llm_model=f"{pc['llm']['provider']}/{pc['llm']['model']}",
             max_output_tokens=pc["llm"].get("max_output_tokens", 1024),
-            checklist=[ChecklistItem(id=c["id"], check=c["check"]) for c in pc["qa_checklist"]],
+            checklist=[
+                ChecklistItem(id=c["id"], check=c["check"], applies_when=c.get("applies_when"))
+                for c in pc["qa_checklist"]
+            ],
             followup_channel=pc["followup"]["channel"],
             followup_instructions=pc["followup"]["instructions"],
             turns=turns,
@@ -176,14 +195,32 @@ class QAScore(_Strict):
     def failed(self) -> list[str]:
         return [c.id for c in self.checks if c.result == "fail"]
 
-    def against(self, checklist: list[ChecklistItem]) -> Self:
-        """The audit must answer every checklist item exactly once, and nothing else."""
+    def against(
+        self, checklist: list[ChecklistItem], events: Sequence[ToolEvent] | None = None
+    ) -> Self:
+        """The audit must answer every checklist item exactly once, and nothing else. With the
+        tool log, an item whose `applies_when` the log doesn't show is n/a (D57)."""
         want = [c.id for c in checklist]
         got = [c.id for c in self.checks]
         if sorted(got) != sorted(want):
             raise ValueError(f"QA checks {got} don't match the checklist {want}")
         order = {cid: i for i, cid in enumerate(want)}
-        return self.model_copy(update={"checks": sorted(self.checks, key=lambda c: order[c.id])})
+        checks = sorted(self.checks, key=lambda c: order[c.id])
+        if events is not None:
+            items = {c.id: c for c in checklist}
+            checks = [
+                c if items[c.id].applies(events) else CheckResult(
+                    id=c.id, result="n/a", evidence=NOT_APPLICABLE[items[c.id].applies_when or ""]
+                )
+                for c in checks
+            ]  # fmt: skip
+        return self.model_copy(update={"checks": checks})
+
+
+NOT_APPLICABLE = {
+    "changes_attempted": "n/a: the tool log shows no attempt to change a record.",
+    "verified_tools_used": "n/a: the tool log shows no tool that needs a verified caller.",
+}
 
 
 class FollowUpDraft(_Strict):
@@ -236,6 +273,7 @@ __all__ = [
     "REDACTED_BY_BOTH",
     "TASK_QUEUE",
     "WORKFLOW",
+    "AppliesWhen",
     "CallEnded",
     "CallSummary",
     "CheckResult",

@@ -260,6 +260,7 @@ post_call:
     max_output_tokens: 2048
   qa_checklist:
     - id: verified_before_changes
+      applies_when: verified_tools_used  # n/a in code if no such tool was called (D57)
       check: >-
         Max confirmed the caller's employee ID and the last four digits of their phone number
         before opening a ticket, reading ticket status or requesting a password reset.
