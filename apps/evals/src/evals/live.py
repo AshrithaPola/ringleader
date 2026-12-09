@@ -325,7 +325,6 @@ async def run_live(
          "caller_tts_chars"), 0.0)  # fmt: skip
     gateway = SimGateway(scenario)
     gateway.record = record
-    gateway.mark_calls = True  # live: the agent's tool calls go into agent_said as <call tool>
     # One trace per call, as in production (session.py): the flow is built inside the call
     # span so its node spans are children of it. Exported only with OTEL_EXPORTER_OTLP_ENDPOINT.
     call_span = tracer().start_as_current_span("call", attributes={

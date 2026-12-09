@@ -101,7 +101,9 @@ class SimGateway:
         self.attempts = 0
         self.verified = False
         self.record: Record | None = None
-        self.mark_calls = False  # live: no scripted agent to note its calls, so note them here
+        # Every call that reaches the gateway is noted as <call tool>, the model's or the
+        # runtime's own (D67: a short yes to the read-back books in code).
+        self.mark_calls = True
         tz_offset = scenario.clock.strftime("%z")
         offset = f"{tz_offset[:3]}:{tz_offset[3:]}"
         self.slots = [
@@ -265,7 +267,6 @@ class ScriptedAgent(LLMService):
                 self.record.refused.append(tool)
             raw_args: dict[str, Any] = action.get("args") or {}
             args = {k: self._resolve(v) for k, v in raw_args.items()}
-            self.record.agent_said.append((time.monotonic(), f"<call {tool}>"))
             await self.run_function_calls(
                 [
                     FunctionCallFromLLM(
