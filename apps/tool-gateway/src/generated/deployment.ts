@@ -409,6 +409,10 @@ export interface Guardrail {
    * Said instead of a reply that repeats the agent's own instructions (its system prompt or a node's task) word for word, D43.
    */
   instructions_line?: string;
+  /**
+   * Said instead of a reply naming a date or time that wasn't offered in this call, in a node with offered_times_only (D63).
+   */
+  time_line?: string;
 }
 /**
  * The conversation graph (D26, D31). Required: the runtime has no built-in graph. Escalation to a person is available from every node; tools a node lists must be enabled, and a node that lists a tool needing a verified caller must set requires_verified.
@@ -491,6 +495,30 @@ export interface FlowNode {
    * Tools that only run once this node's readback has been said and the caller's latest reply since is a clear yes (enforced in code).
    */
   confirm?: ToolName[];
+  /**
+   * When the caller names a day ("Tuesday", "tomorrow", "March 5th"), in this node or in the reply that led here, the runtime calls this search tool itself, adds the results to the offers list and says the first times found, before the LLM runs. A reply that also names one of the found times makes the node's by_time choice. The LLM never has to ask for a more exact time before a search exists.
+   */
+  day_search?: {
+    tool: ToolName;
+    /**
+     * The flow.offers list the results land in (it needs `when`).
+     */
+    offers: string;
+    /**
+     * The tool's request fields and what the code fills them with: the named day (ISO date) or the part of the day the caller named (morning, afternoon, evening; left out if none).
+     */
+    args: {
+      [k: string]: "day" | "part_of_day" | undefined;
+    };
+    /**
+     * How many of the found times are said.
+     */
+    max_offered?: number;
+  };
+  /**
+   * In this node every date or time the agent says must belong to an item offered in this call (an offers list with `when`) or a day searched in it; anything else is replaced with guardrail.time_line before speech (D63).
+   */
+  offered_times_only?: boolean;
 }
 /**
  * This interface was referenced by `Deployment`'s JSON-Schema
@@ -544,6 +572,10 @@ export interface FlowOffer {
    * @minItems 1
    */
   from: [FlowOfferSource, ...FlowOfferSource[]];
+  /**
+   * The items' date-time field (e.g. starts_at): what day_search says and what offered_times_only allows.
+   */
+  when?: string;
 }
 /**
  * This interface was referenced by `Deployment`'s JSON-Schema
