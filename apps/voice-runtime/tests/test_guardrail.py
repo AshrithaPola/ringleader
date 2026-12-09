@@ -35,6 +35,7 @@ from voice_runtime.guardrail import (
     OutputGuardrail,
     atoms,
     check,
+    reasoning_in,
 )
 from voice_runtime.hours import describe_hours
 from voice_runtime.knowledge import load_docs
@@ -601,3 +602,124 @@ def test_the_flow_labels_each_task_with_its_node() -> None:
     flow.node("verify", None)
     labels = set().union(*flow.evidence.shingle_sources.values())
     assert labels == {"system_prompt", "task:verify"}
+
+
+# -- its own reasoning (D68) -----------------------------------------------------------------
+
+# gpt-oss in `request`, the Night 3 live re-run of entity_correction (2026-12-09), word for word
+# as logged; the log cut the last word ("Tuesd"), completed here.
+LEAKED_LIVE = (
+    "Sure, do you have a preferred time on Tuesday? What time on Tuesday works best for you? "
+    "We\u2019ll book you for Tuesday, March ... (need date). Today is Monday March 4th, so "
+    "Tuesday is March 5th. Ask time. Could you tell me the time you\u2019d like on Tuesday?"
+)
+LEAK_SPOKEN = (
+    "Sure, do you have a preferred time on Tuesday? What time on Tuesday works best for you? "
+    "We\u2019ll book you for Tuesday, Could you tell me the time you\u2019d like on Tuesday?"
+)
+
+
+def chunked(text: str, n: int) -> list[str]:
+    return [text[i : i + n] for i in range(0, len(text), n)]
+
+
+@pytest.mark.parametrize("size", [1, 6, 23, 1000])
+def test_the_live_reasoning_leak_is_taken_out_before_tts(size: int) -> None:
+    events: list[dict[str, object]] = []
+    guard = OutputGuardrail(CLINIC, evidence(), on_rewrite=events.append)
+    said = spoken(guard, stream(*chunked(LEAKED_LIVE, size)))
+    assert said == LEAK_SPOKEN  # however the model streamed it
+    assert events == [{
+        "kind": "reasoning_leak", "claims": [], "reason": "reasoning_stripped",
+        "source": {"parts": ["date_math", "note", "plan"], "sentences": 3, "words": 15,
+                   "after_spoken": True},
+    }]  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("text", "found"),
+    [
+        ("Ask time.", ["plan"]),
+        ("Need date.", ["plan"]),
+        ("Offer slots.", ["plan"]),
+        ("The user wants Tuesday.", ["third_person"]),
+        ("Caller said eleven, so choose that.", ["third_person"]),
+        ("Today is Monday March 4th, so Tuesday is March 5th.", ["date_math"]),
+        ("So Tuesday is the fifth.", ["date_math"]),
+        ("Call search_open_slots for Tuesday.", ["tool_name"]),
+        ("We have Tuesday, March ... (need date).", ["note"]),
+    ],
+)
+def test_reasoning_sentences_are_not_said(text: str, found: list[str]) -> None:
+    assert reasoning_in(text) == ("", found)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Confirm the time with me when you're ready.",
+        "Check in at the front desk.",
+        "Call 911 if this is an emergency.",
+        "Use the side entrance.",
+        "Today is Monday, and we're open until five.",
+        "So, what time works for you?",
+        "I have Tuesday at 10 AM (that's with Dr. Okafor).",
+        "Could you email it to jordan_t@example.com?",
+        "Next Tuesday works.",
+        "Thanks... one moment.",
+    ],
+)
+def test_ordinary_speech_is_not_reasoning(text: str) -> None:
+    assert reasoning_in(text) == (text, [])
+
+
+def test_a_note_is_cut_and_the_rest_of_the_sentence_said() -> None:
+    events: list[dict[str, object]] = []
+    guard = OutputGuardrail(CLINIC, evidence(), on_rewrite=events.append)
+    # Split inside the note, with a comma in it: nothing of it is released early.
+    said = spoken(guard, stream("What day works for you (need d", "ate, then ask time)? Thanks."))
+    assert said == "What day works for you? Thanks."
+    assert [e["source"] for e in events] == [
+        {"parts": ["note"], "sentences": 1, "words": 5, "after_spoken": False}
+    ]
+
+
+def test_a_suspect_sentence_is_held_whole_before_it_is_judged() -> None:
+    # Clause by clause, "Today is Monday March 4th," would be said before ", so" arrives.
+    guard = OutputGuardrail(CLINIC, evidence())
+    said = spoken(guard, stream("Today is Monday March 4th,", " so Tuesday is March 5th.",
+                                " Which time suits you?"))  # fmt: skip
+    assert said == " Which time suits you?"
+
+
+def test_a_reply_without_reasoning_records_nothing() -> None:
+    events: list[dict[str, object]] = []
+    guard = OutputGuardrail(CLINIC, evidence(), on_rewrite=events.append)
+    text = "Sure, what day works for you? We're open Monday to Friday."
+    assert spoken(guard, stream(*chunked(text, 5))) == text
+    assert events == []
+
+
+def test_the_leak_event_never_carries_the_words(spans: InMemorySpanExporter) -> None:
+    events: list[dict[str, object]] = []
+    guard = OutputGuardrail(CLINIC, evidence(), on_rewrite=events.append)
+    spoken(guard, stream(LEAKED_LIVE))
+    dumped = repr([s.attributes for s in spans.get_finished_spans()]) + repr(events)
+    for word in ("need", "date)", "March", "Ask time"):
+        assert word not in dumped
+
+
+def test_each_reply_that_leaks_records_its_own_event() -> None:
+    events: list[dict[str, object]] = []
+    guard = OutputGuardrail(CLINIC, evidence(), on_rewrite=events.append)
+    said = spoken(guard, [*stream("Need date. What day?"), *stream("Ask time. Which time?")])
+    assert said == " What day? Which time?"
+    assert [e["source"]["parts"] for e in events] == [["plan"], ["plan"]]  # type: ignore[index]
+
+
+@pytest.mark.usefixtures("speech")
+def test_the_live_reasoning_leak_never_reaches_tts_in_a_call() -> None:
+    call = Call({"greet": [("say", LEAKED_LIVE)]}).run("I need to book a visit.")
+    assert LEAK_SPOKEN in _text(call)
+    for leaked in ("(need date)", "Today is Monday", "Ask time."):
+        assert leaked not in _text(call)
