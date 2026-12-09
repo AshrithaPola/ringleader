@@ -138,7 +138,9 @@ class SimGateway:
             queued = self.queues[tool].pop(0)
             answer = dict(queued.get("body", {}))
             if answer.get("alternatives") == "offered":
-                answer["alternatives"] = self.slots[1:]
+                # The other slots: never the one just asked for, whichever the caller chose.
+                asked = {body.get("slot_id"), body.get("new_slot_id")}
+                answer["alternatives"] = [x for x in self.slots if x["slot_id"] not in asked]
             return int(queued.get("status", 200)), answer
         if entry.get("verifies"):
             return self.answer_verify(body)
