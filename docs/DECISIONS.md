@@ -2357,7 +2357,15 @@ tell me the time you'd like on Tuesday?" Nothing in the guardrail looked for thi
 would have read it out. Groq returns gpt-oss's reasoning in its own field, which Pipecat
 doesn't speak; this was reasoning written into the content itself.
 
-**Decision.** The output guardrail takes it out, clause by clause as it releases text, and
+**Decision.** First at the source: every gpt-oss request to Groq sends
+`include_reasoning: false`, so the response carries no reasoning at all. Per Groq's reasoning
+docs (read 2026-12-09), gpt-oss doesn't support `reasoning_format` ("hidden" is for other
+models), and the two parameters are mutually exclusive. This doesn't stop the model writing
+notes into the answer itself, which is what happened here: it is a known Groq / gpt-oss issue
+that reasoning can still show up in the content (the docs say nothing about it). So the
+guardrail filter below stays as the backstop.
+
+The output guardrail takes it out, clause by clause as it releases text, and
 says the rest of the reply. Unlike the other checks, there is no safe line: the rest of the
 reply is usually a good question.
 - A note in brackets that starts with a planning word (need, ask, then, maybe, user...) or
@@ -2375,15 +2383,28 @@ reply is usually a good question.
   out, and whether part of the reply had already been said. Never the words (D59). It is
   counted in the `guardrail` metric and shows in the evals' `--json`; `knowledge_grounded`
   doesn't count it as a rewrite of the answer.
+- The same reply asked for the time three ways. Only the first of several questions asking
+  the same thing in one reply is said. Two questions ask the same thing if they share at least
+  two content words (three letters and up, minus fillers like "could you tell me"), and half
+  of the shorter one's, and name the same times and numbers. "Would 10 AM work? Or would 11 AM
+  work better?" and "Which day works? Which time works?" are both kept. After a reply's first
+  question, its later sentences are released whole, so a repeat is never begun. Each reply
+  that dropped one records a `repeated_question` event (how many, how many words). A question
+  asked again in a later reply is said.
 
-**Trade-off.** It's a heuristic tuned on one live leak. A clause released before the note
+**Trade-off.** It's a heuristic tuned on one live leak. The question check is word overlap:
+a rephrasing with different words is still said twice, and two different questions sharing
+their key words could lose the second. A clause released before the note
 arrives stays said ("We'll book you for Tuesday,"), so the caller can hear a sentence that
 stops. The planning-verb list leaves out words common in real speech (call, use, check, next,
 then), so "Call 911", "Check in at the front desk" and "Next Tuesday works" are said. Leaks
 in other shapes still get through; the event makes them countable.
 
-**Tested.** `test_guardrail.py`: the live line, streamed in chunks of 1, 6, 23 and whole, is
-said as its questions alone, with one event; a whole call with it in `greet` never sends the
+**Tested.** `test_pipeline.py`: the gpt-oss request carries `include_reasoning: false` (and no
+`reasoning_format`), and a Qwen request doesn't. `test_guardrail.py`: the live line, streamed in
+chunks of 1, 6, 23 and whole, comes out as one question ("Sure, do you have a preferred time on
+Tuesday?") with a `reasoning_leak` and a `repeated_question` event; a table of same and
+different question pairs; a repeat is dropped mid-reply but asked again in the next reply; a whole call with it in `greet` never sends the
 notes to TTS. A table of reasoning sentences is dropped; a table of ordinary ones (including
 "Call 911...", an email address with an underscore and a bracketed aside that isn't a note)
 passes unchanged. Notes split across chunks with a comma inside are cut before any of it is
