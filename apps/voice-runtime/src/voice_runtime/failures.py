@@ -111,7 +111,7 @@ async def render_fallback_audio(d: Deployment, api_key: str, timeout_s: float) -
 WRONG_TOOL = re.compile(r"attempted to call tool '([^']+)' which was not in request\.tools")
 
 
-def correction(tool: str) -> dict[str, str]:
+def correction(tool: str) -> Any:  # an OpenAI-style message; Pipecat types it as a union
     """For the model, never spoken: the tool it tried isn't one it has at this step."""
     return {"role": "developer", "content": (
         f"There is no {tool} tool at this step. Use only the tools you have now; if the caller "
