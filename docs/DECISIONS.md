@@ -2527,3 +2527,23 @@ under the 200k day.
 an unknown one is an error, the cap's arithmetic, the default cap fits the three estimates
 and stays under 150k, the recipe's order and flags, and the events report (per kind, 0 for
 kinds never seen, a missing file). Not run live.
+
+## D73. Considered an API-verified fallback for unsigned trial webhooks: rejected and removed
+
+**Context.** Phone verification (LIVE_VERIFICATION step 4) on a Twilio trial account, on
+2026-12-09. The trial number lives only in the console's "Try out Voice" panel. Twilio sent
+its webhooks with **no `X-Twilio-Signature`**, for an inbound call and for a call created
+through the Calls API (`outbound-api`) alike. Each carried only 7 form fields, and each was a
+real call on the account. The signature check (D19) refused them.
+
+**Considered.** A development-only flag (`TWILIO_UNSIGNED_DEV_FALLBACK=1`, refused outside
+`RINGLEADER_ENV=development`) to accept an unsigned `/twilio/voice` once the REST API
+confirmed the `CallSid` as a fresh, live call on our account and number. It was built with
+tests, and on a live call it accepted the webhook.
+
+**Rejected and removed:** the trial also blocks media streams, so it bought nothing. With the
+call accepted, Twilio played its trial message and hung up after 3 s without ever opening the
+`<Connect><Stream>` WebSocket. Nothing else on the phone path can be tested on a trial number:
+the transfers also depend on signed callbacks, and the trial refuses `StatusCallback`. A
+signature-bypass flag isn't worth keeping in the repo for that. Webhook validation stays
+signature-only. The phone path needs an upgraded Twilio number (LIVE_VERIFICATION step 4).
