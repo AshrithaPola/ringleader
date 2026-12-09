@@ -454,6 +454,38 @@ caller ID)
 
 **Notes:**
 
+2026-12-09, Twilio **trial** account, number from the console's "Try out Voice" panel (the only
+place a trial number can be managed: "Active numbers" redirects to an upgrade, and the REST API
+lists no incoming numbers). ngrok free plan; `make serve` with `PUBLIC_BASE_URL` set to the
+tunnel. **Not verified: the phone path needs an upgraded Twilio number.**
+- Works: `make serve` starts; `/healthz` answers through the tunnel; an unsigned or wrongly
+  signed `POST /twilio/voice` gets 403; a WebSocket through the tunnel reaches
+  `/twilio/stream` and a bad token is closed with 1008.
+- **No webhook signatures on a trial number.** Twilio's requests carry no
+  `X-Twilio-Signature` at all (seen in ngrok's inspector), for an inbound call and for a
+  call created through the Calls API (`outbound-api`) alike, with only 7 form fields
+  (AccountSid, ApiVersion, CallSid, CallStatus, Direction, From, To). The `CallSid` is a real
+  call on the account. The signature check rightly refused them, and the caller heard "We
+  could not reach your TwiML server". D73 adds a development-only fallback
+  (`TWILIO_UNSIGNED_DEV_FALLBACK=1`, refused unless `RINGLEADER_ENV=development`) that
+  checks the call through the REST API instead.
+- **The trial refuses `StatusCallback` and `Method` on API-created calls** ("trial accounts
+  have limited parameter access"); only `To`, `From` and `Url` were accepted. Monitor alerts
+  (the account's error log) are also closed to trial accounts.
+- **The media stream never opened.** At 17:46 the fallback accepted the call (one REST
+  lookup, 380 ms) and we returned `<Connect><Stream url="wss://<tunnel>/twilio/stream">`
+  with the token parameter. Twilio played its trial message and ended the call after 3 s,
+  with no error notification on the call, and never opened the WebSocket: the inspector has
+  no `/twilio/stream` request from Twilio. Nothing in our log after "incoming call".
+  A third-party note says trial numbers can't use `<Stream>`; Twilio's own trial page
+  doesn't say so, so this is unconfirmed, but nothing on our side was reached.
+  (An earlier call, 17:37, got a 500 from a bug in the fallback, `call.from_` for the SDK's
+  `_from`; fixed with tests that use the SDK's real `CallInstance`.)
+- So on a trial number none of the boxes above past `/healthz` can be checked: greeting,
+  barge-in, hang-up, the warm transfer (it also needs status and conference callbacks, which
+  are signed webhooks), the cold transfer, the prefetch. **Warm transfer is unverified on a
+  trial and needs an upgraded number.**
+
 ---
 
 ## Step 5: redaction on real transcripts
