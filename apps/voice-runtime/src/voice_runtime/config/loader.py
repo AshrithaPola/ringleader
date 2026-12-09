@@ -17,6 +17,8 @@ from pydantic_core import ErrorDetails
 from voice_runtime import safe_ids
 from voice_runtime.config.models import Deployment
 from voice_runtime.knowledge import KnowledgeDocError, doc_paths, load_docs
+from voice_runtime.readback import FIELD
+from voice_runtime.readback import fields as readback_fields
 
 # Limits of the providers/models the runtime wires, which the provider-neutral schema can't know.
 AURA_SPEED_RANGE = (0.7, 1.5)
@@ -239,6 +241,24 @@ def _flow_problems(d: Deployment) -> list[str]:
                     problems.append(f"{where}.fill.{tool}: {tool} has no field {field!r}")
                 if pick not in picks:
                     problems.append(f"{where}.fill.{tool}.{field}: no choice picks {pick!r}")
+        for tool in node.confirm or []:
+            if tool not in tools:
+                problems.append(f"{where}.confirm: {tool!r} is not one of this node's tools")
+        if node.confirm and not node.readback:
+            problems.append(f"{where}.confirm: needs a readback for the caller to confirm")
+        if node.readback:
+            picked_lists = {o for n in nodes.values() for c in n.choices or []
+                            for o in (c.pick or {}).values()}  # fmt: skip
+            for listed, _field, _fmt in readback_fields(node.readback):
+                if listed not in picked_lists:
+                    problems.append(
+                        f"{where}.readback: {{{listed}...}} is not an offers list a choice picks from"
+                    )
+            if "{" in FIELD.sub("", node.readback):
+                problems.append(
+                    f"{where}.readback: placeholders are {{list.field}}, {{list.field:date}} "
+                    "or {list.field:time}"
+                )
         for code, route in (node.on_error or {}).items():
             if not tools:
                 problems.append(f"{where}.on_error: the node has no tools")
