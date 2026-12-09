@@ -55,10 +55,13 @@ services:
       - tempo-data:/var/tempo
     ports: ["127.0.0.1:4318:4318", "127.0.0.1:4317:4317", "127.0.0.1:3200:3200"]
 
-  # Logs (D27): the voice runtime and the gateway push JSON lines carrying trace_id.
+  # Logs (D27, D65): the voice runtime, the gateway and both post-call workers push JSON lines
+  # carrying trace_id (LOKI_URL; the gateway reaches it as http://loki:3100 here, the processes
+  # on the host as http://localhost:3100). Kept in a volume, so `make down` keeps them.
   loki:
     image: grafana/loki:3.7.11
     command: ["-config.file=/etc/loki/local-config.yaml"]
+    volumes: [loki-data:/loki]
     ports: ["127.0.0.1:3100:3100"]
 
   # Post-call workflows (D37): Temporal's dev server, with its web UI on :8233. State is a SQLite
@@ -95,4 +98,5 @@ services:
 volumes:
   pgdata:
   tempo-data:
+  loki-data:
   temporal-data:
