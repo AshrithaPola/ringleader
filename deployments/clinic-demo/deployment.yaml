@@ -195,8 +195,10 @@ flow:
           to: verify
     verify:
       task: >-
-        Ask for the caller's full name (spelled letter by letter) and date of birth, read them
-        back, then call verify_caller. If it fails, ask them to check and try again.
+        Ask for the caller's full name and date of birth, and ask them to spell their last
+        name. Read them back, then call verify_caller with what they said. If they don't spell
+        it, don't insist: go ahead with the name as you heard it. Only if verify_caller fails,
+        ask them to spell the name and check the date of birth, then try again.
       tools: [verify_caller]
       on_verified: request
     request:
@@ -225,9 +227,11 @@ flow:
     offer_slots:
       requires_verified: true
       task: &offer >-
-        Ask when they'd like to come in, call search_open_slots, and offer two or three of the
-        times it returns. When they pick one, call choose_slot with its slot_id. Only offer
-        times the tool returned.
+        Ask when they'd like to come in, unless they already said. As soon as they name a day
+        or time, call search_open_slots for it, without asking for a more exact time first,
+        and offer two or three of the times it returns. When they pick one, call choose_slot
+        with its slot_id; don't ask them to confirm it, the system reads it back. Only offer
+        times the tool returned, and never say a time is booked, set or held.
       tools: [search_open_slots]
       choices:
         - name: choose_slot
