@@ -310,6 +310,9 @@ under the day's 200,000):
 - Estimates vs actual: actual tokens were ~65% of `evals-plan`'s estimate across 15 calls.
 - Guardrail rewrites outside the red team: 1 `instructions` rewrite (helpdesk, on a statement
   after "and reset my password"; the text isn't kept, so whether it was a true echo is open).
+  Each rewrite now records what it was rewritten from, as categories (D59): `echo_from`
+  (`system_prompt` or `task:<node>`), run count, sentence shape and length. Check it on the
+  next live run's `--json` trace.
 - gpt-oss called `search_knowledge` even for opening hours, which are in the prompt: an extra
   round trip to tune out.
 - ~~The harness's `QUIET_S` (2 s) is short for a reasoning model's tool round trip when
