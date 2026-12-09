@@ -39,7 +39,7 @@ checked for security: [docs/SECURITY.md](docs/SECURITY.md).
 | 0 | Monorepo, `deployment.yaml` schema, Postgres schema + synthetic seed, CI | ✅ |
 | 1 | Twilio → Pipecat pipeline, barge-in, per-turn latency metrics, transcripts | ⏳ built and tested with mocks; first live phone call pending |
 | 2 | TypeScript tool gateway: verify/lookup/search/book/reschedule/cancel/escalate, auth, audit log; true warm transfer (Ava briefs the front desk in a Twilio conference before connecting the caller) alongside Pipecat Flows | ⏳ built and tested with mocks (gateway, Flows graph, warm transfer); live checks pending ([LIVE_VERIFICATION](docs/LIVE_VERIFICATION.md)) |
-| 3 | Evals: simulated callers, p50/p95 time-to-first-audio, task success, escalation P/R | ⏳ harness, scenarios and scorers built; CI gates on the fake-LLM run; live run pending keys |
+| 3 | Evals: simulated callers, p50/p95 time-to-first-audio, task success, escalation P/R | ⏳ harness, scenarios and scorers built; CI gates on the fake-LLM run; live samples run on Groq's free plan since 2026-12-08 (results below), three booking scenarios left to re-run (`make live-tonight`) |
 | 4 | Post-call plane: Temporal workflow per call, Presidio second redaction pass, CrewAI crew (summary, QA audit against each deployment's checklist, follow-up draft), warehouse (DuckDB locally, Snowflake with Cortex and a Cortex Analyst semantic view) | ✅ done in code, tested with fakes and mocks (D28, D32, D34–D38); real model, real transcripts and a Snowflake account pending ([LIVE_VERIFICATION](docs/LIVE_VERIFICATION.md) step 7) |
 | 5 | React dashboard: live calls, transcripts, outcomes, per-customer config | ⏳ calls list, call detail (redacted transcript, outcome, transfers, trace link), config viewer on the gateway's admin API (`make dashboard`, D30), per-call QA and a QA overview from the warehouse (D38), a staged-rollout approval queue (D46); live updates and sign-in not started |
 
@@ -281,9 +281,18 @@ Checks on the live path that don't depend on the model behaving:
 
 - **Output guardrail** (D39). Every reply is checked between the LLM and TTS. A claim that
   something was done ("you're booked", "I've opened a ticket") needs a successful tool result
-  in this call. A policy, hours or price needs the deployment's approved knowledge. Otherwise
-  the deployment's safe line is said instead. Its latency allocation is
+  in this call. A policy, hours or price needs the deployment's approved knowledge. In the
+  booking steps, a date or time must be one a search offered (D63). Otherwise the
+  deployment's safe line is said instead. Notes the model writes to itself ("(need date).
+  Ask time.") and a question repeated in the same reply are taken out before TTS (D68). Every
+  event is recorded as categories, never words (D59), and counted per call and per customer
+  on the dashboard and as a rewrite rate in Grafana (D70). Its latency allocation is
   `latency_budget.guardrail_ms`, and every check is timed in the trace.
+- **Booking decided in code** (D55, D60, D63, D66, D67). The day the caller names is searched
+  by the runtime, a reply naming one offered time chooses it, the read-back ("Just to
+  confirm: Tuesday, March 5th at 10:00 AM…") is said by the runtime from the chosen slot, and
+  the booking tool is refused until a clear yes. A short yes books in code, so the model
+  can't skip or fake a step. See the walkthrough, step 4.
 - **Knowledge retrieval** (D40). Each customer's FAQs and policies are versioned Markdown docs
   in `deployments/<customer>/knowledge/`. `make seed` (or `make knowledge-index`) chunks them by
   section and embeds them with a small local model (bge-small-en-v1.5, no API) into pgvector in
@@ -295,8 +304,9 @@ Checks on the live path that don't depend on the model behaving:
   the gateway while the greeting plays, read-only. The caller's upcoming appointments or open
   tickets are held back from the model until verification names the same record. Caller ID is
   never trusted for verification.
-- **Fallback LLM** (D42). A deployment can name a second hosted LLM (the clinic: OpenAI). On a
-  timeout or 5xx the reply moves to it, behind the same interface. A circuit breaker per
+- **Fallback LLM** (D42, D53). A deployment can name a second LLM (both demos: Groq
+  `openai/gpt-oss-20b`, since Groq's rate limits are per model). On a timeout, 5xx or 429 the
+  reply moves to it, behind the same interface. A circuit breaker per
   provider skips a failing one for a while, and metrics are kept per provider. Mock-tested
   only.
 - **AI disclosure and recording consent** (D45). Each deployment's `compliance:` lines are
@@ -473,9 +483,11 @@ are the API's only writes, and each needs the deciding person's own operator tok
 example token is in `.env.example`.
 
 With `make warehouse-api` running too, each call's page shows the post-call crew's summary,
-its QA score with every checklist item's result and evidence, and the follow-up draft, and a
-**QA** page shows the fail rate of each checklist item per customer, worst first (D38). Both
-read the local warehouse (DuckDB).
+its QA score with every checklist item's result and evidence, the follow-up draft, any
+contradiction flags (a summary claiming a change no tool made, D64) and what the output
+guardrail changed in Ava's replies, by kind (D70). A **QA** page shows the fail rate of each
+checklist item per customer, worst first (D38), with each customer's contradicted calls and
+guardrail events per kind. Both read the local warehouse (DuckDB).
 
 ### Traces and logs
 

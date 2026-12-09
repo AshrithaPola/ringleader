@@ -15,8 +15,9 @@ All paths are under `apps/voice-runtime/src/voice_runtime/` unless they say othe
 ```
 Twilio ──POST /twilio/voice──▶ voice runtime (FastAPI) ──TwiML: open a media stream──▶ Twilio
 Twilio ══WS /twilio/stream═══▶ one Pipecat pipeline per call:
-          audio in → Deepgram Flux STT → user aggregator → LLM (with the Flows graph)
-               → output guardrail → Deepgram Aura TTS → audio out
+          audio in → Deepgram Flux STT → user aggregator → choice shortcut (code)
+               → LLM (Groq gpt-oss, with the Flows graph) → output guardrail
+               → Deepgram Aura TTS → audio out
                                    │ tool calls
                                    ▼
                      tool gateway (NestJS) ──▶ Postgres (the only door to customer data)
@@ -77,17 +78,24 @@ Twilio receives the call on the clinic's number and POSTs to our voice webhook.
 **`pipeline.build_worker`** assembles the pipeline, in this order:
 
 ```
-transport.input() → stt → aggregators.user() → llm → guardrail → tts → transport.output() → aggregators.assistant()
+transport.input() → stt → aggregators.user() → shortcut → llm → guardrail → tts → transport.output() → aggregators.assistant()
 ```
 
 - **STT** is Deepgram Flux (`WatchedFluxSTT`), which also decides when the caller has finished
   their turn. *Why Flux:* end-of-turn detection built into the recognizer is faster than a
   separate VAD plus a timer, and the time from the caller stopping to Ava starting is the
   number callers feel (D13; D14 defines how that time is measured).
-- **The LLM** is Groq's `openai/gpt-oss-120b` (D53), built from config by `build_llm`, behind a
-  failover switch to a second LLM (`with_fallback`, `llm_failover.py`, D42): Groq's
-  `openai/gpt-oss-20b` by default, switched to on timeouts, 5xx and 429s, with a circuit
-  breaker. Claude Haiku 5.5 is one config change away (`provider: anthropic`).
+- **The shortcut** (`ChoiceShortcut`) sits between the caller's finished turn and the LLM. When
+  the caller's words settle a booking step on their own (a day to search, an offered time, a
+  short yes to the read-back), the code takes that step and this turn's LLM run is dropped
+  (step 4, "Booking is decided in code").
+- **The LLM** is Groq's `openai/gpt-oss-120b` (D53, kept after a live comparison, D54), built
+  from config by `build_llm` (`BudgetedGroqLLM`), behind a failover switch to a second LLM
+  (`with_fallback`, `llm_failover.py`, D42): Groq's `openai/gpt-oss-20b` by default, switched
+  to on timeouts, 5xx and 429s, with a circuit breaker. Every gpt-oss request asks Groq not to
+  return its reasoning (`include_reasoning: false`, D68). A Groq 400 for a tool that isn't on
+  offer at this step is answered with a correction to the model, not treated as an outage
+  (`failures.py`, D61). Claude Haiku 5.5 is one config change away (`provider: anthropic`).
 - **The guardrail** sits between the LLM and TTS (step 6).
 - **TTS** is Deepgram Aura (`WatchedDeepgramTTS`).
 - `user_turn_params` and `turn_taking.InterruptWordsUserTurnStartStrategy` decide when the
@@ -139,6 +147,36 @@ them in `fm.state["offers"]`. The LLM chooses with `choose_slot`, and `_choice` 
 an id that was actually offered in this call. Then `book_appointment` takes **no** slot id
 from the LLM at all: the `fill:` rule in the deployment copies it from what the caller chose.
 *Why:* the LLM can't book a slot nobody offered, or touch an appointment it didn't list.
+
+**Booking is decided in code, not by the model** (D55, D60, D63, D66, D67). Live runs with
+gpt-oss showed the model skipping steps a prompt asked for: reading a slot back without
+choosing it, asking "morning or afternoon?" before searching, inventing a time, saying
+"booked" without calling the tool. So each of those steps is now code:
+
+- **The day is searched in code** (`day_search` in the deployment, `ConfigFlow._search_day`,
+  D63). When the caller names a day ("Tuesday, please"), the runtime calls
+  `search_open_slots` itself and says the first few times found (`readback.offer_line`). It
+  does this even before the model took the `book` choice, if the caller asked to book
+  (`_book_on_named_day`, D66).
+- **Only offered times may be said** (`offered_times_only`, D63). In the booking nodes, the
+  guardrail refuses any date or time that isn't from a search or an appointment looked up
+  in this call (step 6).
+- **A named time chooses in code** (`by_time`, `named_choice`, D60). "Eleven is better" picks
+  the one offered slot at 11; anything ambiguous goes to the model.
+- **The read-back is the system's, not the model's** (`readback:` in the deployment, D55).
+  Entering `confirm_booking`, the runtime says "Just to confirm: Tuesday, March 5th at 10:00
+  AM with Dr. Okafor. Shall I book that?" from the chosen slot itself. The `confirm` tool
+  (`book_appointment`) runs only after the caller's clear yes (`_unconfirmed`, enforced in
+  the handler).
+- **A short, clear yes books in code** (`_confirm_on_yes`, D67). "Yes." or "Yeah, book it." runs
+  the confirm tool through the same handler the model's call uses; a longer reply, or a
+  question, goes to the model. A visit reason the model noted when it took an earlier choice
+  goes with it (`notes` / `noted`, D69).
+- **Names:** the caller's spelling beats what the model heard (`prefer_spelling`), and if a
+  spelling fails verification, the next try is the name as heard (D62).
+
+The model still talks, answers questions and handles anything off the script. It no longer
+decides what gets booked.
 
 **Escalation from anywhere.** `escalate_to_human` is a global function, available in every
 node. `on_caller_turn` also scans each finished caller turn for the deployment's keywords
@@ -192,9 +230,22 @@ each clause (with the rest of its sentence so far) before it reaches TTS:
   number and proper noun has to appear there.
 - **Instruction echo:** a reply that repeats nine or more words of the system prompt
   (`shingles`) is refused, so Ava can't read out her instructions (D43).
+- **Times nobody offered** (`offered_times_only`, D63): in the booking nodes, a date or clock
+  time must belong to a slot searched or an appointment looked up in this call.
+- **The model's own reasoning** (`reasoning_in`, D68): gpt-oss sometimes writes notes to itself
+  into the reply ("(need date). Today is Monday March 4th, so Tuesday is March 5th. Ask
+  time."). Bracketed notes, telegraphic plans, "the user wants…" and date arithmetic are taken
+  out, and the rest of the reply is said. **A question asked again** in the same reply
+  (`same_question`) is taken out too, so the caller hears one clear question.
 - The evidence is the call's **`Evidence`** object, filled by `record_tool` and
-  `add_knowledge` as the call goes. A failing clause is replaced by a safe line (`_rewrite`)
-  and the event is noted on the transcript (`note_guardrail`), with no text from it in logs.
+  `add_knowledge` as the call goes. A failing clause is replaced by the deployment's safe line
+  for its kind (`_rewrite`); reasoning and repeats are just removed. Either way the event is
+  noted on the transcript turn (`note_guardrail`) as categories: kind, reason, sentence shape
+  and length, where an echo came from, never the words (D59). Those events go to the
+  warehouse and are counted on the dashboard (step 9, D70).
+
+The six kinds a reply can trip are `action`, `knowledge`, `instructions`, `time`,
+`reasoning_leak` and `repeated_question`.
 
 *Why after the LLM and not only in the prompt:* a prompt asks; this enforces. It's string
 matching, not another model call, so the added wait is the check itself.
@@ -256,23 +307,36 @@ own retry policy:
    older pydantic and openai, D34): `crew.py`, `build` and `run` make three tasks: a summary,
    an **independent QA audit** against the deployment's checklist (it doesn't see the
    summary, so it can't just agree with it), and a follow-up draft that is stored and never
-   sent.
+   sent. **The tool log is the truth** about what the call changed (D56): every task gets it,
+   plus a `<what_happened>` block built from it in code. A checklist item with `applies_when`
+   is set to n/a from the log when no such tool was called, whatever the model answered (D57). The summary and draft
+   are then checked against the log in code (`grounding.contradictions`), and a summary that
+   says "booked" when nothing was booked is flagged.
 4. **`write_results`** stores the results in Postgres, through the rule redactor again
    (`scrub`), in case the crew quoted something.
 5. **`load_warehouse`** loads the call and its results into the deployment's warehouse:
    DuckDB locally (`warehouse/local.py`) or Snowflake (`warehouse/snowflake.py`, D36). A load
-   replaces the call's rows, so a retry is safe.
+   replaces the call's rows, so a retry is safe. Besides the turns, tool events and crew
+   results, it carries the contradiction flags (`CONTRADICTIONS`, D64) and the guardrail's
+   events from each turn's metadata (`RAW.GUARDRAIL_EVENTS`, D70).
 
 The **dashboard** (`apps/dashboard`) then shows the call, its redacted transcript, the QA
-score per checklist item and the follow-up draft, through the gateway's admin API and the
-warehouse API (`apps/postcall/src/postcall/api.py`).
+score per checklist item, the follow-up draft, any contradiction flags at the top of the
+summary, and the guardrail's events by kind, through the gateway's admin API and the
+warehouse API (`apps/postcall/src/postcall/api.py`). The QA page counts contradicted calls
+and guardrail events per customer, and Grafana charts the guardrail's rewrite rate.
+
+**Logs** from every service in the call, the voice runtime, the gateway and both post-call
+workers, go to Loki with the call's `trace_id`, so a span in Tempo opens its logs and a log
+line opens its trace (D65).
 
 ## What makes this hold together
 
 - **One file per customer.** Everything a customer can vary is validated by one schema
   (`packages/deployment-schema`) and loaded the same way by every service.
 - **Defence in depth on the things that matter.** Verification is enforced by the graph, the
-  handler and the gateway. What Ava says is checked against evidence. Redaction happens at
+  handler and the gateway. What gets booked is decided in code from what the caller said,
+  and confirmed by a read-back the system speaks. What Ava says is checked against evidence. Redaction happens at
   write time, again with Presidio, and again on the crew's output.
 - **Idempotent everywhere a retry can happen.** Gateway writes (idempotency keys), warm
   transfers (conditional updates), the workflow (call id as workflow id, a crew version check,
