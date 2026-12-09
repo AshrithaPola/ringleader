@@ -19,10 +19,11 @@ agent:
     - {call: verify_caller, args: {full_name: Jordan Testwell, date_of_birth: "1980-01-02"}}
   request: [{call: book}]
   offer_slots:
+    - {say: "When would you like to come in?"}
     - {call: search_open_slots, args: {date_from: "2030-03-05"}}
+    - {say: "On Tuesday I have 10 or 11 AM. Which works?"}
     - {call: choose_slot, args: {slot_id: $slots.1}}
   confirm_booking:
-    - {say: "That's Tuesday, March 5th at 11 AM with Dr. Okafor. Is that right?"}
     - {call: book_appointment, args: {reason: visit}}
   wrap_up: [{say: "You're booked for 11 AM. Anything else?"}, {call: end_call}]
 expect:
