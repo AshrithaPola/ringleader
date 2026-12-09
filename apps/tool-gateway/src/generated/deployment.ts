@@ -513,6 +513,10 @@ export interface FlowChoice {
   pick?: {
     [k: string]: NodeName | undefined;
   };
+  /**
+   * A date-time field of the picked items. When the caller's reply names a time (and weekday, if any) that fits exactly one offered item, the runtime makes this choice itself, before the LLM runs (D60). Needs exactly one pick.
+   */
+  by_time?: string;
 }
 /**
  * This interface was referenced by `Deployment`'s JSON-Schema

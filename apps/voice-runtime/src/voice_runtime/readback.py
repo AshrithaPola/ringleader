@@ -117,3 +117,91 @@ def _same_word(heard: str, spelled: str) -> bool:
     if abs(len(heard) - len(spelled)) > max(2, len(heard) // 2):
         return False
     return SequenceMatcher(None, heard, spelled).ratio() >= SIMILAR
+
+
+# -- the caller naming one of the offered times (D60) ------------------------------------------
+
+HOUR_WORDS = {w: i for i, w in enumerate(
+    ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven",
+     "twelve"], start=1)}  # fmt: skip
+MINUTE_WORDS = {"o'clock": 0, "oclock": 0, "fifteen": 15, "thirty": 30, "forty five": 45,
+                "forty-five": 45}  # fmt: skip
+SPOKEN_TIME = re.compile(
+    r"\b(?:(?P<num>\d{1,2})(?::(?P<min>\d{2}))?(?![\d:])|(?P<word>"
+    + "|".join(HOUR_WORDS) + r"|noon|midday)(?![a-z]))"
+    r"(?:\s+(?P<mword>o'?clock|fifteen|thirty|forty[\s-]five))?"
+    r"(?:\s*(?P<half>a\.?\s?m\b\.?|p\.?\s?m\b\.?|in the morning|in the afternoon|in the evening))?"
+    r"(?!\s*(?:st|nd|rd|th)\b)",
+    re.I,
+)
+# Before a time in its clause, these mean "not that one": "not ten", "anything but eleven".
+NOT_THIS = re.compile(r"\b(?:not|no|except|but|instead of|rather than|other than|besides)\b|n't\b",
+                      re.I)  # fmt: skip
+# The caller is asking, or looking for something else: leave the choice to the conversation.
+STILL_LOOKING = re.compile(
+    r"\?|\b(?:anything|earlier|later|other|else|different|any|what|which|do you have|is there"
+    r"|are there|can i|could i)\b",
+    re.I,
+)
+CLAUSE_END = re.compile(r"[.;!,]|\band\b|\bbut\b", re.I)
+
+
+def named_times(text: str) -> list[tuple[int, int, str | None]]:
+    """The times a caller names, as (hour 1-12 or 0-23, minute, "am"/"pm"/None), leaving out
+    any said as "not that one". "The ten o'clock" -> (10, 0, None); "2 PM" -> (2, 0, "pm")."""
+    text = text.replace("\u2019", "'")
+    out: list[tuple[int, int, str | None]] = []
+    for m in SPOKEN_TIME.finditer(text):
+        clause = CLAUSE_END.split(text[: m.start()])[-1]
+        if NOT_THIS.search(clause):
+            continue
+        if m.group("word") in ("noon", "midday"):
+            out.append((12, 0, "pm"))
+            continue
+        word = (m.group("word") or "").lower()
+        if word == "one" and not (m.group("mword") or m.group("half")
+                                  or re.search(r"\bat\s+$", text[: m.start()], re.I)):
+            continue  # "the afternoon one" is a pronoun, not 1:00  # fmt: skip
+        hour = int(m.group("num")) if m.group("num") else HOUR_WORDS[word]
+        if hour > 23:
+            continue
+        minute = int(m.group("min")) if m.group("min") else 0
+        if m.group("mword"):
+            minute = MINUTE_WORDS[re.sub(r"\s+", " ", m.group("mword").lower())]
+        half = (m.group("half") or "").lower()
+        out.append((hour, minute, "am" if half.startswith(("a", "in the m")) else
+                    "pm" if half else None))  # fmt: skip
+    return out
+
+
+def match_time(
+    text: str, items: Mapping[str, Mapping[str, Any]], field: str, tz: str
+) -> str | None:
+    """The one offered item whose local time (and weekday, if one is named) the caller names,
+    or None: nothing named, a question or a search for something else, or more than one fits."""
+    if STILL_LOOKING.search(text):
+        return None
+    times = named_times(text)
+    if not times:
+        return None
+    days = {i for i, name in enumerate(DAY_NAMES) if re.search(rf"\b{name}\b", text, re.I)}
+    found = set()
+    for item_id, item in items.items():
+        value = item.get(field)
+        if not value:
+            continue
+        when = datetime.fromisoformat(str(value)).astimezone(ZoneInfo(tz))
+        if days and when.weekday() not in days:
+            continue
+        for hour, minute, half in times:
+            if minute != when.minute:
+                continue
+            if half is None:  # "ten": 10:00 or 22:00, whichever was offered
+                fits = hour % 12 == when.hour % 12
+            elif half == "am":
+                fits = when.hour < 12 and hour % 12 == when.hour
+            else:  # "11 PM" never fits an 11 AM slot
+                fits = when.hour >= 12 and hour % 12 + 12 == when.hour
+            if fits:
+                found.add(item_id)
+    return found.pop() if len(found) == 1 else None
