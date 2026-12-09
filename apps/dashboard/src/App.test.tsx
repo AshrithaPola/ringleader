@@ -56,6 +56,7 @@ const ANALYSIS = {
     intent: "book a checkup", outcome: "booked Tuesday 2:30 PM", resolved: true, escalation_reason: null,
     sentiment: "positive", summary: "The caller booked a checkup for Tuesday.", crew_version: "crew-1",
     llm_model: "anthropic/claude-haiku-5-5", cost_usd: 0.000585, usage_source: "provider",
+    contradictions: [],
   },
   qa: {
     score: 0.5, checks_applicable: 2, checks_failed: 1,
@@ -69,14 +70,14 @@ const ANALYSIS = {
 };
 const QA = [
   {
-    customer_id: "clinic-demo", name: "Maple Grove Family Clinic", calls: 4,
+    customer_id: "clinic-demo", name: "Maple Grove Family Clinic", calls: 4, contradicted: 1,
     checks: [
       { check_id: "verified_before_changes", check: "x", applicable: 4, failed: 0, not_applicable: 0, fail_rate: 0 },
       { check_id: "read_back", check: "x", applicable: 4, failed: 3, not_applicable: 0, fail_rate: 0.75 },
       { check_id: "emergency_handled", check: "x", applicable: 0, failed: 0, not_applicable: 4, fail_rate: null },
     ],
   },
-  { customer_id: "it-helpdesk-demo", name: "Brightline Freight IT Service Desk", calls: 0, checks: [] },
+  { customer_id: "it-helpdesk-demo", name: "Brightline Freight IT Service Desk", calls: 0, contradicted: 0, checks: [] },
 ];
 
 function serve(routes: Record<string, unknown>, status = 200) {
@@ -195,6 +196,27 @@ describe("post-call analysis (D38)", () => {
     expect(screen.getByText(/\$0\.0006/)).toBeTruthy();
   });
 
+  it("flags a summary that claims a change no tool made (D64)", async () => {
+    const flag = "summary.outcome says booked, but no tool that backs it succeeded";
+    serve({
+      "/deployments": DEPLOYMENTS, [`/calls/${CALL_ID}`]: DETAIL,
+      [`/warehouse/calls/${CALL_ID}`]: { ...ANALYSIS, summary: { ...ANALYSIS.summary, contradictions: [flag] } },
+    });
+    window.location.hash = `#/calls/${CALL_ID}`;
+    render(<App />);
+    const flags = within(await screen.findByRole("alert", { name: "Contradiction flags" }));
+    expect(flags.getByText(flag)).toBeTruthy();
+    expect(screen.getByText("Contradictions").nextElementSibling?.textContent).toBe("1");
+  });
+
+  it("shows no flags for a summary the tool log backs", async () => {
+    window.location.hash = `#/calls/${CALL_ID}`;
+    render(<App />);
+    expect(await screen.findByText("The caller booked a checkup for Tuesday.")).toBeTruthy();
+    expect(screen.queryByRole("alert", { name: "Contradiction flags" })).toBeNull();
+    expect(screen.getByText("Contradictions").nextElementSibling?.textContent).toBe("none");
+  });
+
   it("says when a call hasn't been analysed yet", async () => {
     serve({ "/deployments": DEPLOYMENTS, [`/calls/${CALL_ID}`]: DETAIL });
     window.location.hash = `#/calls/${CALL_ID}`;
@@ -215,6 +237,10 @@ describe("post-call analysis (D38)", () => {
     expect(rows[2]).toContain("n/a");
     expect(screen.getByText("No audited calls yet.")).toBeTruthy();
     expect(screen.getByRole("link", { name: "QA" }).getAttribute("aria-current")).toBe("page");
+    expect(screen.getByLabelText("Contradicted calls for clinic-demo").textContent).toBe(
+      "1 call with a summary or follow-up claiming a change that no tool made.",
+    );
+    expect(screen.queryByLabelText("Contradicted calls for it-helpdesk-demo")).toBeNull(); // no audited calls
   });
 
   it("routes #/qa", () => {

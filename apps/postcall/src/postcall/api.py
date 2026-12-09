@@ -67,6 +67,7 @@ def create_app(
                 "customer_id": d.customer.id,
                 "name": d.customer.name,
                 "calls": 0,
+                "contradicted": 0,  # calls whose summary or follow-up claims an unbacked change
                 "checks": [
                     {"check_id": c.id, "check": c.check, "applicable": 0, "failed": 0,
                      "not_applicable": 0, "fail_rate": None}
@@ -84,6 +85,9 @@ def create_app(
             target.update(
                 {k: r[k] for k in ("applicable", "failed", "not_applicable", "fail_rate")}
             )
+        for counted in warehouse.contradiction_counts():
+            if counted["customer_id"] in by_customer:
+                by_customer[counted["customer_id"]]["contradicted"] = counted["contradicted"]
         for entry in by_customer.values():
             entry["calls"] = max(
                 (c["applicable"] + c["not_applicable"] for c in entry["checks"]), default=0

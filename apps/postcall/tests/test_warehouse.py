@@ -1,5 +1,6 @@
 """The warehouse sinks (D36): DuckDB for real, Snowflake with a mocked connector only."""
 
+import json
 import re
 import socket
 from datetime import UTC, datetime, timedelta
@@ -13,7 +14,7 @@ import yaml
 
 from postcall.warehouse import TABLES, sink_for
 from postcall.warehouse import local as local_mod
-from postcall.warehouse.local import LocalWarehouse
+from postcall.warehouse.local import DUCK_TYPES, LocalWarehouse
 from postcall.warehouse.snowflake import SnowflakeWarehouse
 from postcall.warehouse.tables import CallLoad, CallRow, ToolRow, TurnRow, rows
 from postcall_models import CrewResult
@@ -138,6 +139,57 @@ def test_the_analysis_and_the_qa_overview_read_back(wh: LocalWarehouse) -> None:
     assert (na["applicable"], na["not_applicable"], na["fail_rate"]) == (0, 1, None)
 
 
+FLAGS = ["summary.outcome says booked, but no tool that backs it succeeded"]
+
+
+def flagged(call_id: str, customer: str = "clinic-demo") -> CallLoad:
+    load = call_load(call_id, customer)
+    assert load.result is not None
+    load.result.grounding.contradictions = list(FLAGS)
+    return load
+
+
+def test_contradictions_are_a_column_read_back_with_the_analysis(wh: LocalWarehouse) -> None:
+    wh.load(flagged("c1"))
+    wh.load(call_load("c2"))
+    a1, a2 = wh.call_analysis("c1"), wh.call_analysis("c2")
+    assert a1 is not None and a1["summary"]["contradictions"] == FLAGS
+    assert a2 is not None and a2["summary"]["contradictions"] == []
+    stored = wh._query("select CONTRADICTIONS from CURATED.CALL_SUMMARIES order by CALL_ID")
+    assert [r["contradictions"] for r in stored] == [json.dumps(FLAGS), "[]"]
+
+
+def test_contradicted_calls_are_counted_per_customer(wh: LocalWarehouse) -> None:
+    wh.load(flagged("c1"))
+    wh.load(flagged("c2"))
+    wh.load(call_load("c3"))
+    wh.load(call_load("h1", "it-helpdesk-demo"))
+    assert wh.contradiction_counts() == [
+        {"customer_id": "clinic-demo", "analysed": 3, "contradicted": 2},
+        {"customer_id": "it-helpdesk-demo", "analysed": 1, "contradicted": 0},
+    ]
+
+
+def test_a_file_made_before_the_column_gets_it_and_old_rows_read_as_none(
+    wh: LocalWarehouse,
+) -> None:
+    old = [(c, k) for c, k in TABLES["CURATED.CALL_SUMMARIES"] if c != "CONTRADICTIONS"]
+    with duckdb.connect(str(wh.path)) as conn:
+        conn.execute("create schema CURATED")
+        body = ", ".join(f"{c} {DUCK_TYPES[k]}" for c, k in old)
+        conn.execute(f"create table CURATED.CALL_SUMMARIES ({body})")
+        conn.execute(
+            "insert into CURATED.CALL_SUMMARIES (CALL_ID, CUSTOMER_ID, SUMMARY) "
+            "values ('old', 'clinic-demo', 'Booked.')"
+        )
+    wh.load(flagged("new"))  # ensure_schema adds the column; the load uses it
+    assert wh.contradiction_counts() == [
+        {"customer_id": "clinic-demo", "analysed": 2, "contradicted": 1}
+    ]
+    a = wh.call_analysis("old")
+    assert a is not None and a["summary"]["contradictions"] == []
+
+
 def test_reads_of_a_missing_or_empty_file_are_empty(tmp_path: Path) -> None:
     wh = LocalWarehouse(tmp_path / "none.duckdb")
     assert wh.qa_overview() == [] and wh.call_analysis("c1") is None
@@ -250,13 +302,21 @@ def test_snowflake_rolls_back_on_error(no_network: None) -> None:
     conn.close.assert_called_once()
 
 
-def test_snowflake_ensure_schema_only_checks_the_tables(no_network: None) -> None:
+def test_snowflake_ensure_schema_only_checks_the_tables_and_columns(no_network: None) -> None:
     connect = MagicMock()
     cur = connect.return_value.cursor.return_value.__enter__.return_value
     snowflake(connect).ensure_schema()
     assert [c.args[0] for c in cur.execute.call_args_list] == [
-        f"select 1 from {t} limit 0" for t in TABLES
+        f"select {', '.join(c for c, _ in cols)} from {t} limit 0" for t, cols in TABLES.items()
     ]
+    assert "CONTRADICTIONS from CURATED.CALL_SUMMARIES" in cur.execute.call_args_list[3].args[0]
+
+
+def test_the_snowflake_ddl_adds_later_columns_to_existing_tables() -> None:
+    sql = (SNOWFLAKE / "01_tables.sql").read_text()
+    assert (
+        "alter table CURATED.CALL_SUMMARIES add column if not exists CONTRADICTIONS varchar;" in sql
+    )
 
 
 # --- The Snowflake files match the code --------------------------------------------------
