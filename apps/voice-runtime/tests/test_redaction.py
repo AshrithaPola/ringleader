@@ -318,3 +318,25 @@ def test_an_impossible_date_is_judged_by_its_year(r: Redactor) -> None:
     assert r.redact("It was February 30th, 1985.")[0] == "It was [DOB]."
     kept = "Can I come in February 30th, 2031?"
     assert r.redact(kept)[0] == kept
+
+
+def test_misses_found_on_the_first_live_transcripts() -> None:
+    # 2026-12-08, live evals on gpt-oss-120b and Flux: both passes left these in.
+    clinic = redactor_for(CLINIC, today=TODAY)
+    # gpt-oss writes ISO dates with non-breaking hyphens (U+2011).
+    said = ("Thank you. And your date of birth is January second, nineteen eighty, which is "
+            "1980\u201101\u201102. May I go ahead?")  # fmt: skip
+    text, _ = clinic.redact(said)
+    assert "1980" not in text and "nineteen eighty" not in text
+    # The question was the agent's turn before; the answer is a letter and digit words.
+    helpdesk = redactor_for(HELPDESK, today=TODAY)
+    (_, (answer, _)) = helpdesk.redact_call([
+        "May I have your employee ID, as printed on your badge, and the last four digits of the "
+        "phone number we have on file?",
+        "Fine. E nine nine nine nine nine. Last four, twelve thirty four.",
+    ])  # fmt: skip
+    # "four" in "last four" is a digit word too, so it goes with the number: over by a word.
+    assert answer == "Fine. [EMPLOYEE_ID]. Last [PHONE].", answer
+    # A ticket number and an ordinary count are still kept.
+    kept = "Your ticket is INC-004211. It's got four updates."
+    assert helpdesk.redact(kept)[0] == kept
