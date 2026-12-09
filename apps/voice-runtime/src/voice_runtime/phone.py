@@ -7,6 +7,11 @@ Call flow:
    the TwiML passes a short-lived token (HMAC of the call SID) that the stream must present.
 3. To transfer, we replace the live call's TwiML through the REST API: say the handoff line,
    then dial the front desk. Twilio speaks the line, so it works even when our TTS is down.
+
+Development only (D73): a Twilio trial account sends /twilio/voice with no signature at all.
+With TWILIO_UNSIGNED_DEV_FALLBACK=1 (refused unless RINGLEADER_ENV=development), such a
+request is accepted only if the REST API shows its CallSid as a fresh, live call on our
+account and number. Every other webhook, and every signed request, is checked as before.
 """
 
 import asyncio
@@ -14,7 +19,7 @@ import hmac
 import json
 import re
 import time
-from collections.abc import Awaitable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from hashlib import sha256
 from typing import Any
@@ -30,6 +35,7 @@ from pipecat.transports.websocket.fastapi import (
 from twilio.request_validator import RequestValidator
 from twilio.twiml.voice_response import Connect, Dial, VoiceResponse
 
+from postcall_models.codec import is_production
 from voice_runtime.config import Deployment
 from voice_runtime.failures import APOLOGY, CALL_BACK, Transfer
 
@@ -42,6 +48,10 @@ START_TIMEOUT_S = 10
 E164 = re.compile(r"\+[1-9][0-9]{6,14}")
 DIAL_TIMEOUT_S = 25  # how long the front desk phone rings
 NO_ANSWER = f"Sorry, no one could take your call. {CALL_BACK}"
+UNSIGNED_DEV_FALLBACK = "TWILIO_UNSIGNED_DEV_FALLBACK"
+UNSIGNED_MAX_AGE_S = 60  # an unsigned webhook's call must have been created this recently
+LIVE_CALL = frozenset({"queued", "ringing", "in-progress"})
+CALL_SID = re.compile(r"CA[0-9a-f]{32}")
 
 
 @dataclass(frozen=True)
@@ -50,6 +60,7 @@ class TwilioSettings:
     auth_token: str = field(repr=False)
     public_url: str  # https://host, as Twilio reaches us; signatures are computed over it
     phone_number: str  # our Twilio number: the caller ID when we call the front desk
+    unsigned_dev_fallback: bool = False  # D73; development only, never in production
 
     @classmethod
     def from_env(cls, env: Mapping[str, str]) -> "TwilioSettings":
@@ -71,7 +82,15 @@ class TwilioSettings:
                 "PUBLIC_BASE_URL must be https://<host> with no path, e.g. "
                 "https://example.ngrok-free.app"
             )
-        return cls(sid, token, f"https://{parts.netloc}", number)
+        fallback = env.get(UNSIGNED_DEV_FALLBACK, "").strip()
+        if fallback not in ("", "0", "1"):
+            raise SettingsError(f"{UNSIGNED_DEV_FALLBACK} must be 1 or unset")
+        if fallback == "1" and is_production(env):
+            raise SettingsError(
+                f"{UNSIGNED_DEV_FALLBACK}=1 accepts unsigned Twilio webhooks and is for "
+                "development only: it needs RINGLEADER_ENV=development"
+            )
+        return cls(sid, token, f"https://{parts.netloc}", number, fallback == "1")
 
     @property
     def stream_url(self) -> str:
@@ -171,6 +190,58 @@ async def signed_form(request: Request, settings: TwilioSettings) -> dict[str, s
     return {k: str(v) for k, v in form.items()}
 
 
+async def api_verified_form(
+    request: Request,
+    settings: TwilioSettings,
+    lookup: Callable[[str], Awaitable[Any]],
+    accepted: dict[str, float],
+    now: float,
+) -> tuple[dict[str, str], str]:
+    """Development only (D73): an unsigned /twilio/voice request, accepted only if the REST
+    API, asked with our credentials, shows its CallSid as a live call on our account that
+    is inbound to our number or placed from it through the API, created within
+    UNSIGNED_MAX_AGE_S, and not accepted before. Returns the form and the caller number,
+    taken from the API's record, never from the unsigned form. 403 otherwise."""
+    form = {k: str(v) for k, v in (await request.form()).items()}
+    call_sid = form.get("CallSid", "")
+    for sid, at in list(accepted.items()):
+        if now - at > 2 * UNSIGNED_MAX_AGE_S:
+            del accepted[sid]
+    reason = ""
+    caller = ""
+    if not CALL_SID.fullmatch(call_sid) or form.get("AccountSid") != settings.account_sid:
+        reason = "not a call sid on this account"
+    elif call_sid in accepted:
+        reason = "call sid already accepted"
+    else:
+        try:
+            call = await lookup(call_sid)
+        except Exception as e:  # no answer from the API is no proof: reject
+            reason = f"api lookup failed: {type(e).__name__}"
+        else:
+            inbound = call.direction == "inbound" and call.to == settings.phone_number
+            ours = call.direction == "outbound-api" and call.from_ == settings.phone_number
+            created = call.date_created
+            if call.account_sid != settings.account_sid or not (inbound or ours):
+                reason = "the api shows no call to or from our number"
+            elif call.status not in LIVE_CALL:
+                reason = f"call is {call.status}"
+            elif created is None or now - created.timestamp() > UNSIGNED_MAX_AGE_S:
+                reason = f"call is older than {UNSIGNED_MAX_AGE_S} s"
+            elif inbound:
+                caller = caller_number(call.from_)
+    if reason:
+        logger.warning("rejected unsigned webhook", path=request.url.path, reason=reason)
+        raise HTTPException(status_code=403, detail="invalid signature")
+    accepted[call_sid] = now
+    logger.warning(
+        f"call accepted WITHOUT a Twilio signature ({UNSIGNED_DEV_FALLBACK}, development "
+        "only): verified through the Twilio REST API instead",
+        call_sid=call_sid,
+    )
+    return form, caller
+
+
 async def read_start(websocket: WebSocket) -> dict[str, Any]:
     """Twilio sends `connected`, then `start` (which names the call), then audio."""
     for _ in range(3):
@@ -224,8 +295,10 @@ def twilio_router(
     on_stream: Any,  # async (transport, call_sid, caller: str) -> None
     warm: Any = None,  # warm.WarmTransfers
     accepting: Any = lambda: True,  # () -> bool: False while draining for shutdown (D44)
+    lookup_call: Callable[[str], Awaitable[Any]] | None = None,  # CallSid -> REST call (D73)
 ) -> APIRouter:
     router = APIRouter()
+    accepted_unsigned: dict[str, float] = {}
 
     if warm is not None:
         from voice_runtime.warm import ACCEPT_PATH, CONFERENCE_PATH, STATUS_PATH
@@ -256,7 +329,17 @@ def twilio_router(
 
     @router.post(VOICE_PATH)
     async def voice(request: Request) -> Response:
-        form = await signed_form(request, settings)
+        if (
+            settings.unsigned_dev_fallback
+            and lookup_call is not None
+            and "x-twilio-signature" not in request.headers
+        ):
+            form, caller = await api_verified_form(
+                request, settings, lookup_call, accepted_unsigned, time.time()
+            )
+        else:
+            form = await signed_form(request, settings)
+            caller = caller_number(form.get("From"))
         call_sid = form.get("CallSid")
         if not call_sid:
             raise HTTPException(status_code=400, detail="CallSid missing")
@@ -264,7 +347,6 @@ def twilio_router(
             logger.warning("incoming call refused: draining", call_sid=call_sid)
             return Response(draining_twiml(deployment), media_type="text/xml")
         logger.info("incoming call", call_sid=call_sid)  # never log From: it's PHI
-        caller = caller_number(form.get("From"))
         return Response(voice_twiml(settings, call_sid, time.time(), caller), media_type="text/xml")
 
     @router.post(DIAL_RESULT_PATH)

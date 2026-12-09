@@ -5,7 +5,10 @@ import base64
 import json
 import time
 import xml.etree.ElementTree as ET
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
@@ -74,11 +77,13 @@ def saved(monkeypatch: pytest.MonkeyPatch) -> list[Transcript]:
     return transcripts
 
 
-def _client(providers: FakeProviders | None = None, twilio: Any = None) -> TestClient:
+def _client(
+    providers: FakeProviders | None = None, twilio: Any = None, settings: Any = SETTINGS
+) -> TestClient:
     app = create_app(
         CLINIC,
         {},
-        twilio=SETTINGS,
+        twilio=settings,
         twilio_client=twilio or MagicMock(),
         services=providers or FakeProviders(),
         clip=NoRenderClip(),
@@ -210,6 +215,140 @@ def test_forwarded_headers_cannot_change_the_signed_url() -> None:
     }
     with _client() as client:
         assert client.post("/twilio/voice", data=form, headers=headers).status_code == 403
+
+
+# -- unsigned webhooks: the development-only fallback (D73) --------------------------------
+
+DEV = replace(SETTINGS, unsigned_dev_fallback=True)
+OUR_NUMBER = SETTINGS.phone_number
+
+
+def _api_call(**over: Any) -> SimpleNamespace:
+    """A REST CallInstance as Twilio returns it for a fresh inbound call to our number."""
+    call = {
+        "account_sid": SID,
+        "direction": "inbound",
+        "to": OUR_NUMBER,
+        "from_": "+12025550177",
+        "status": "ringing",
+        "date_created": datetime.now(UTC) - timedelta(seconds=2),
+    }
+    return SimpleNamespace(**{**call, **over})
+
+
+def _dev_client(*calls: Any) -> tuple[TestClient, MagicMock]:
+    twilio = MagicMock()
+    twilio.calls.return_value.fetch_async = AsyncMock(side_effect=list(calls))
+    return _client(twilio=twilio, settings=DEV), twilio
+
+
+def test_the_fallback_is_off_by_default_and_refused_in_production() -> None:
+    assert TwilioSettings.from_env(ENV).unsigned_dev_fallback is False
+    for env in ({}, {"RINGLEADER_ENV": "production"}, {"RINGLEADER_ENV": "staging"}):
+        with pytest.raises(SettingsError, match="development only"):
+            TwilioSettings.from_env({**ENV, **env, "TWILIO_UNSIGNED_DEV_FALLBACK": "1"})
+    dev = {**ENV, "RINGLEADER_ENV": "development", "TWILIO_UNSIGNED_DEV_FALLBACK": "1"}
+    assert TwilioSettings.from_env(dev).unsigned_dev_fallback is True
+    with pytest.raises(SettingsError, match="must be 1"):
+        TwilioSettings.from_env({**dev, "TWILIO_UNSIGNED_DEV_FALLBACK": "yes"})
+
+
+def test_with_the_flag_off_an_unsigned_post_is_403_and_the_api_is_never_asked() -> None:
+    twilio = MagicMock()
+    with _client(twilio=twilio) as client:
+        assert client.post("/twilio/voice", data=INCOMING).status_code == 403
+    twilio.calls.assert_not_called()
+
+
+def test_with_the_flag_on_a_live_call_the_api_confirms_is_answered() -> None:
+    client, twilio = _dev_client(_api_call())
+    forged_from = {**INCOMING, "From": "+12025550199"}
+    with client:
+        response = client.post("/twilio/voice", data=forged_from)
+    assert response.status_code == 200
+    twilio.calls.assert_called_once_with(CALL)
+    stream = ET.fromstring(response.text).find("Connect/Stream")
+    assert stream is not None
+    params = {p.attrib["name"]: p.attrib["value"] for p in stream.findall("Parameter")}
+    # The caller comes from the API's record, not from the unsigned form.
+    assert params["caller"] == "+12025550177"
+    assert valid_stream_token(TOKEN, CALL, params["token"], time.time(), "+12025550177")
+
+
+def test_an_outbound_api_call_from_our_number_is_accepted_without_a_caller() -> None:
+    client, _ = _dev_client(
+        _api_call(direction="outbound-api", from_=OUR_NUMBER, to="+12025550177",
+                  status="in-progress")
+    )  # fmt: skip
+    with client:
+        response = client.post("/twilio/voice", data=INCOMING)
+    assert response.status_code == 200
+    stream = ET.fromstring(response.text).find("Connect/Stream")
+    assert stream is not None
+    assert {p.attrib["name"] for p in stream.findall("Parameter")} == {"token"}
+
+
+def test_a_reused_call_sid_is_rejected() -> None:
+    client, twilio = _dev_client(_api_call(), _api_call())
+    with client:
+        assert client.post("/twilio/voice", data=INCOMING).status_code == 200
+        assert client.post("/twilio/voice", data=INCOMING).status_code == 403
+    assert twilio.calls.call_count == 1  # the replay is refused before asking the API
+
+
+@pytest.mark.parametrize(
+    "api",
+    [
+        LookupError("20404 not found"),  # a made-up CallSid: the API has no such call
+        _api_call(account_sid="AC" + "9" * 32),
+        _api_call(to="+12025550111"),  # inbound, but not to our number
+        _api_call(direction="outbound-api", from_="+12025550111"),
+        _api_call(direction="outbound-dial"),
+        _api_call(status="completed"),
+        _api_call(date_created=None),
+    ],
+)
+def test_a_forged_call_sid_is_rejected(api: Any) -> None:
+    client, _ = _dev_client(api)
+    with client:
+        assert client.post("/twilio/voice", data=INCOMING).status_code == 403
+
+
+@pytest.mark.parametrize(
+    "form",
+    [
+        {**INCOMING, "CallSid": "CA123"},
+        {**INCOMING, "AccountSid": "AC" + "9" * 32},
+        {k: v for k, v in INCOMING.items() if k != "CallSid"},
+    ],
+)
+def test_a_malformed_or_foreign_form_is_rejected_without_asking_the_api(form: Any) -> None:
+    client, twilio = _dev_client(_api_call())
+    with client:
+        assert client.post("/twilio/voice", data=form).status_code == 403
+    twilio.calls.assert_not_called()
+
+
+def test_a_call_older_than_60_seconds_is_rejected() -> None:
+    old = datetime.now(UTC) - timedelta(seconds=61)
+    client, _ = _dev_client(_api_call(date_created=old))
+    with client:
+        assert client.post("/twilio/voice", data=INCOMING).status_code == 403
+
+
+def test_with_the_flag_on_a_signed_request_is_still_checked_by_its_signature() -> None:
+    client, twilio = _dev_client(_api_call())
+    with client:
+        assert _signed_post(client, "/twilio/voice", INCOMING, token="wrong").status_code == 403
+        assert _signed_post(client, "/twilio/voice", INCOMING).status_code == 200
+    twilio.calls.assert_not_called()
+
+
+def test_the_fallback_covers_only_the_voice_webhook() -> None:
+    client, twilio = _dev_client(_api_call())
+    with client:
+        assert client.post("/twilio/dial-result", data=INCOMING).status_code == 403
+    twilio.calls.assert_not_called()
 
 
 @pytest.mark.parametrize(
