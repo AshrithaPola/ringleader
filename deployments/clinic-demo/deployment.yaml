@@ -245,9 +245,15 @@ flow:
           pick: { slot_id: slots }
     confirm_booking:
       requires_verified: true
+      # Said by the runtime from the chosen slot, never by the model; book_appointment runs
+      # only after the caller's clear yes to it (enforced in code).
+      readback: >-
+        Just to confirm: {slots.starts_at:date} at {slots.starts_at:time} with
+        {slots.provider_name}. Shall I book that?
+      confirm: [book_appointment]
       task: >-
-        Read back the appointment time and, if they gave one, the reason, and ask the caller to
-        confirm. Only after a clear yes, call book_appointment. If they want a different time
+        The appointment was just read back to the caller. If they say yes, call
+        book_appointment (with the reason, if they gave one). If they want a different time
         call pick_other_time; if they want something else entirely call change_request.
       tools: [book_appointment]
       fill: { book_appointment: { slot_id: slot_id } }
@@ -265,10 +271,15 @@ flow:
         - { name: change_request, description: The caller wants to do something else., to: request }
     confirm_reschedule:
       requires_verified: true
+      readback: >-
+        Just to confirm: I'll move your {appointments.starts_at:date} at
+        {appointments.starts_at:time} appointment to {slots.starts_at:date} at
+        {slots.starts_at:time} with {slots.provider_name}. Is that right?
+      confirm: [reschedule_appointment]
       task: >-
-        Read back the old and the new appointment times and ask the caller to confirm. Only
-        after a clear yes, call reschedule_appointment. If they want a different time call
-        pick_other_time; if they want something else entirely call change_request.
+        The old and new times were just read back to the caller. If they say yes, call
+        reschedule_appointment. If they want a different time call pick_other_time; if they
+        want something else entirely call change_request.
       tools: [reschedule_appointment]
       fill: { reschedule_appointment: { appointment_id: appointment_id, new_slot_id: slot_id } }
       next: { reschedule_appointment: wrap_up }
@@ -285,9 +296,14 @@ flow:
         - { name: change_request, description: The caller wants to do something else., to: request }
     confirm_cancel:
       requires_verified: true
+      readback: >-
+        Just to confirm: you'd like to cancel your appointment on
+        {appointments.starts_at:date} at {appointments.starts_at:time} with
+        {appointments.provider_name}. Is that right?
+      confirm: [cancel_appointment]
       task: >-
-        Read back the appointment they want to cancel and ask the caller to confirm. Only after
-        a clear yes, call cancel_appointment. If they want something else, call change_request.
+        The appointment was just read back to the caller. If they say yes, call
+        cancel_appointment. If they want something else, call change_request.
       tools: [cancel_appointment]
       fill: { cancel_appointment: { appointment_id: appointment_id } }
       next: { cancel_appointment: wrap_up }

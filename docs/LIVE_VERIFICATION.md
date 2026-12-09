@@ -240,8 +240,12 @@ The live runner is built and tested with fakes (D33); only the keys are missing.
 synthesized caller speech into the real pipeline (Flux, Groq gpt-oss-120b, Aura) and scores each
 run like the fake one, with latency gated on `latency_budget`. The gateway stays simulated.
 
+**Next: re-run the booking scenarios live** (D55: read-back, confirm and spelled names are now
+enforced in code, mocks only so far): `clinic/happy_booking`, `entity_correction`,
+`slot_taken`, `interruption`, `misheard_name`, `books_without_yes`. Check the plan first.
+
 On Groq's free plan the runner throttles itself and retries 429s (D53; **mocks only**). A
-pass of all 23 is estimated at more than a day's 200,000 tokens, so work in samples.
+pass of all 25 is estimated at more than a day's 200,000 tokens, so work in samples.
 
 - [x] `make evals-plan SAMPLE=6`: check the plan, the estimated cost (Deepgram's prices in
       `apps/evals/src/evals/cost.py` as of 2026-11-27, Groq's as of 2026-12-08; check them
