@@ -2153,3 +2153,63 @@ wrong date of birth would be locked out before they could correct it.
 **Tested.** `test_flows.py`: a failed spelling is followed by the name as heard and the caller
 is verified; once both have failed, the spelling is used again.
 
+
+## D63. The day the caller names is searched in code; only offered dates and times may be said
+
+**Context.** The live booking runs of 2026-12-09 left two scenarios failing the same way. In
+`entity_correction` the caller said "Tuesday, please"; gpt-oss chose `book` but then asked
+"do you have a preferred time on Tuesday, such as morning or afternoon?" instead of calling
+`search_open_slots`, and read "Tuesday at eleven" back itself after "Eleven is better". In
+`interruption` it searched, then invented "two thirty PM" when the caller said "the afternoon
+one". Both times the guardrail caught the "booked" claim, but nothing was ever booked: the
+time the model was talking about was not a slot. Prompting ("search at once", #51) had no
+effect live.
+
+**Decision.** Two rules, both config and both enforced in code.
+1. A node may declare `day_search: {tool, offers, args}`. When a caller's reply names a day
+   (`spoken_dates.named_day`: a weekday, today/tomorrow, or a month and day; a part of the
+   day if one is named), the runtime calls the tool itself with that day, adds the results
+   to the offers list, and says the first few found (`readback.offer_line`, from the slots'
+   own times) before the LLM runs. This happens both on a caller turn in the node
+   (`ChoiceShortcut`) and when a choice enters the node right after a reply that named a day
+   ("Tuesday, please" in `request` → `book`). If the reply also names one of the found times
+   ("Tuesday at ten") the node's `by_time` choice is made at once and the read-back speaks.
+   With nothing found, the LLM is told so and says it; if the search fails, the LLM gets
+   the turn as before. A month and day followed by a year, or said with "born", is a date of
+   birth and never searched.
+2. A node may declare `offered_times_only: true`. There, the output guardrail checks every
+   sentence (questions too) for clock times and dates (`spoken_dates.stated_times`,
+   `stated_days`) and rewrites any that no offered item (an offers list with `when`) or
+   searched day has, with `guardrail.time_line`. The rewrite is recorded like the others
+   (D59) with kind `time`, reason `time_not_offered` and `ungrounded: ["time"|"date"]`,
+   never the words. A time said as "not that one" ("I don't have 9 AM") passes, and a
+   sentence about opening hours keeps its weekdays and the hours' own times for the
+   knowledge check. A bare number is a time only when it reads as one (a.m./p.m., o'clock,
+   minutes, "at ten", or listed with such a time), so "three openings" is not.
+
+Also, for `interruption`: a node may have a `by_time` choice back into itself. Clinic:
+`confirm_booking` and `confirm_reschedule` have `choose_other_slot`, so "wait, no, the
+afternoon one" during the read-back picks the only offered afternoon slot in code and reads
+that one back. `match_time` now accepts a part of the day when it fits exactly one offered
+item, and a reply naming the item just read back ("Yes, eleven") is left to the LLM to book
+instead of being read back again. Entering a node no longer forgets a pick made by its own
+self-choice.
+
+**Trade-offs.** The runtime's offer line is fixed English in code ("On Tuesday, March 5th, I
+have 10:00 AM, 11:00 AM or 2:00 PM. Which works best for you?"), like the default safe lines;
+a deployment in another language would need it in config. The guardrail rule is strict by
+design: in a booking node the model can't name the caller's own "Wednesday" until it has been
+searched, and the safe line asks which day suits them, which leads to a search. The time
+check reads English times and dates only; times written in other forms pass unchecked, and
+the action check (D39) still catches a "booked" claim. A part of the day picks a slot only
+when exactly one offered slot is in it.
+
+**Tested.** `test_booking_times.py`: named days (including the entity_correction verify reply
+with its corrected date of birth, which is not searched), stated times and days, part-of-day
+matching, the offer line; whole calls replaying the 2026-12-09 transcripts: entity_correction
+(searched from the request reply, offered by the runtime, "Eleven is better" read back and
+booked, the LLM never runs in `offer_slots`), interruption (10 AM read back, "the afternoon
+one" reads back 2 PM, "Yes. Two PM." books it), slot_taken (alternatives only, then booked);
+nothing found; a failed search; the guardrail's rewrites and passes, the event's categories,
+and the flow setting the rule per node. Fake evals: 25/25 with the booking scripts updated to
+the new path (the scripted model no longer searches or chooses).
