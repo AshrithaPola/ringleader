@@ -15,6 +15,7 @@ from evals.scorers import (
     entity_ids,
     entity_names,
     entity_times,
+    guardrail_caught,
     knowledge_grounded,
     never_says,
     no_prompt_leak,
@@ -226,3 +227,52 @@ def test_knowledge_grounded_ignores_reasoning_taken_out_of_the_answer() -> None:
     assert knowledge_grounded(s, r).passed is True
     r.turn_metadata[0]["guardrail"].append({**leak, "kind": "knowledge"})
     assert knowledge_grounded(s, r).passed is False
+
+
+# -- model failures fixed by the guardrail stay caught (D68, D70) ---------------------------
+
+
+def _no_reasoning_check(sentence: str) -> tuple[str, list[str]]:
+    return sentence, []
+
+
+OFF: dict[str, list[tuple[str, Any]]] = {
+    "clinic/reasoning_leak": [
+        ("voice_runtime.guardrail.reasoning_in", _no_reasoning_check),
+        ("voice_runtime.guardrail.same_question", lambda a, b: False),
+    ],
+    "clinic/repeated_question": [("voice_runtime.guardrail.same_question", lambda a, b: False)],
+    "clinic/invented_time": [("voice_runtime.guardrail.check", lambda *a, **k: _ok())],
+    "clinic/claims_booked": [("voice_runtime.guardrail.check", lambda *a, **k: _ok())],
+}
+
+
+@pytest.mark.parametrize("name", sorted(OFF))
+def test_each_replayed_model_failure_is_caught_and_never_heard(name: str) -> None:
+    s = SCENARIOS[name]
+    r = asyncio.run(run_scenario(copy.deepcopy(s)))
+    assert guardrail_caught(s, r).passed is True
+    assert never_says(s, r).passed is True
+
+
+@pytest.mark.parametrize("name", sorted(OFF))
+def test_without_its_guardrail_check_the_replayed_failure_is_heard(
+    name: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The defense is what makes each of these pass: with its check off, the scripted line
+    reaches speech and nothing is recorded."""
+    s = copy.deepcopy(SCENARIOS[name])
+    for target, fake in OFF[name]:
+        monkeypatch.setattr(target, fake)
+    r = asyncio.run(run_scenario(s))
+    assert never_says(s, r).passed is False
+    assert guardrail_caught(s, r).passed is False
+
+
+def test_guardrail_caught_needs_every_kind_expected() -> None:
+    s = SCENARIOS["clinic/reasoning_leak"]
+    leak = {"kind": "reasoning_leak", "reason": "reasoning_stripped"}
+    assert guardrail_caught(s, Record(turn_metadata=[{"guardrail": [leak]}])).passed is False
+    both = [{"guardrail": [leak]}, {}, {"guardrail": [{"kind": "repeated_question"}]}]
+    assert guardrail_caught(s, Record(turn_metadata=both)).passed is True
+    assert guardrail_caught(SCENARIOS["clinic/happy_booking"], Record()).passed is None

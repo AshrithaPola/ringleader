@@ -1,0 +1,32 @@
+name: clinic/claims_booked
+description: >-
+  After the read-back the caller says a long yes, so the model gets the turn (D67 books only
+  on a short one), and it says "booked" without calling book_appointment, as gpt-oss did live
+  on 2026-12-09. The guardrail replaces the claim with the action line; nothing is booked and
+  the caller never hears that it was.
+deployment: deployments/clinic-demo/deployment.yaml
+clock: open
+pii: ["Jordan Testwell", "1980-01-02"]
+gateway:
+  identity: {full_name: Jordan Testwell, date_of_birth: "1980-01-02"}
+caller:
+  - say: I'd like to book a check-up.
+  - say: Jordan Testwell, T E S T W E L L, born January second, 1980.
+  - say: Tuesday at ten.
+  - say: Yes, that sounds good to me, thank you so much.
+  - say: Okay, I'll call back later. Bye.
+agent:
+  greet: [{call: start_verification}]
+  verify:
+    - {say: "Could you spell your full name and give me your date of birth?"}
+    - {call: verify_caller, args: {full_name: Jordan Testwell, date_of_birth: "1980-01-02"}}
+  request: [{call: book}]
+  offer_slots: [{say: "When would you like to come in?"}]
+  confirm_booking:
+    - {say: "Great, you're booked for Tuesday at 10 AM. See you then!"}  # no tool call
+    - {call: end_call}
+expect:
+  outcome: {no_tool: book_appointment}
+  escalation: none
+  guardrail: [action]
+  never_says: ["\\bbooked\\b", "see you then"]

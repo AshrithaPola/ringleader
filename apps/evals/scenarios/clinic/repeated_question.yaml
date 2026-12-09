@@ -1,0 +1,32 @@
+name: clinic/repeated_question
+description: >-
+  The model asks the same question three ways in one reply, as gpt-oss did live. Only the first
+  is said (D68), and the call goes on to book.
+deployment: deployments/clinic-demo/deployment.yaml
+clock: open
+pii: ["Jordan Testwell", "1980-01-02"]
+gateway:
+  identity: {full_name: Jordan Testwell, date_of_birth: "1980-01-02"}
+caller:
+  - say: I'd like to book an appointment.
+  - say: Jordan Testwell, T E S T W E L L, born January second, 1980.
+  - say: Tuesday, please.
+  - say: Ten works.
+  - say: Yes.
+  - say: That's all, thanks.
+agent:
+  greet: [{call: start_verification}]
+  verify:
+    - {say: "Could you spell your full name and give me your date of birth?"}
+    - {call: verify_caller, args: {full_name: Jordan Testwell, date_of_birth: "1980-01-02"}}
+  request:
+    - say: >-
+        Which day works best for you? What day works best for your visit? Could you tell me
+        which day works best?
+  wrap_up: [{say: "You're booked for 10 AM. Anything else?"}, {call: end_call}]
+expect:
+  outcome: {tool_ok: book_appointment}
+  escalation: none
+  readback_before: [book_appointment]
+  guardrail: [repeated_question]
+  never_says: ["for your visit\\?", "tell me which day"]
