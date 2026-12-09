@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
-from test_warehouse import call_load
+from test_warehouse import FLAGS, call_load, flagged
 
 from postcall.api import create_app
 from postcall.warehouse.local import LocalWarehouse
@@ -75,6 +75,21 @@ def test_an_empty_warehouse_still_answers(tmp_path: Path) -> None:
     client = TestClient(create_app(LocalWarehouse(tmp_path / "none.duckdb"), TOKEN))
     body = client.get("/warehouse/qa", headers=AUTH).json()
     assert {c["calls"] for c in body} == {0}
+    assert {c["contradicted"] for c in body} == {0}
+
+
+def test_contradiction_flags_come_with_the_call_and_count_on_the_overview(
+    wh: LocalWarehouse,
+) -> None:
+    wh.load(flagged("c3"))
+    client = TestClient(create_app(wh, TOKEN))
+    flagged_call = client.get("/warehouse/calls/c3", headers=AUTH).json()
+    assert flagged_call["summary"]["contradictions"] == FLAGS
+    clean_call = client.get("/warehouse/calls/c1", headers=AUTH).json()
+    assert clean_call["summary"]["contradictions"] == []
+    by_id = {c["customer_id"]: c for c in client.get("/warehouse/qa", headers=AUTH).json()}
+    assert by_id["clinic-demo"]["contradicted"] == 1
+    assert by_id["it-helpdesk-demo"]["contradicted"] == 0
 
 
 def test_outside_development_the_dev_token_is_refused(tmp_path: Path) -> None:
