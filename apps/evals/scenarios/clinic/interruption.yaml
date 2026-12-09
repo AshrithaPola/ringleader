@@ -18,13 +18,11 @@ agent:
     - {say: "Could I have your full name and date of birth?"}
     - {call: verify_caller, args: {full_name: Jordan Testwell, date_of_birth: "1980-01-02"}}
   request: [{call: book}]
+  # "Tuesday at ten" is searched and chosen in code (D63): straight to the 10 AM read-back.
+  # "The afternoon one" during it picks 2 PM in code (choose_other_slot) and reads that back.
   offer_slots:
     - {say: "When would you like to come in?"}
-    - {call: search_open_slots, args: {date_from: "2030-03-05"}}
-    - {call: choose_slot, args: {slot_id: $slots.0}}
-    - {call: choose_slot, args: {slot_id: $slots.2}}
   confirm_booking:
-    - {call: pick_other_time}
     - {call: book_appointment}
   wrap_up: [{call: end_call}]
 expect:

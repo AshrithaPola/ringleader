@@ -220,9 +220,11 @@ class WatchedFluxSTT(DeepgramFluxSTTService):
 
 
 class ChoiceShortcut(FrameProcessor):
-    """Between the caller's turn and the LLM (D60): a reply that names exactly one offered
-    item makes the node's `by_time` choice in code. That turn's LLM run is dropped and the
-    next node (a read-back) speaks, so the model can't confirm a slot it never chose."""
+    """Between the caller's turn and the LLM (D60, D63): a reply that names exactly one offered
+    item makes the node's `by_time` choice in code, and one that names a day runs the node's
+    `day_search` in code. That turn's LLM run is dropped and the next node speaks (a read-back,
+    or the times found), so the model can't confirm a slot it never chose, or ask "morning or
+    afternoon?" before any search."""
 
     def __init__(self, flow: "BaseFlow") -> None:
         super().__init__()
@@ -246,8 +248,8 @@ class ChoiceShortcut(FrameProcessor):
         content = messages[-1].get("content")
         if isinstance(content, list):
             content = " ".join(str(p.get("text", "")) for p in content if isinstance(p, dict))
-        named = getattr(self.flow, "named_choice", None)
-        node = named(self.fm, str(content or "")) if named else None
+        settle = getattr(self.flow, "shortcut", None)  # a named time (D60) or day (D63)
+        node = await settle(self.fm, str(content or "")) if settle else None
         if node is None:
             return False
         # As a task, like an escalation: nothing waits on the pipeline from inside it (D24).

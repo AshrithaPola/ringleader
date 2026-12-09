@@ -134,7 +134,7 @@ def test_ticket_tools_are_unreachable_before_verification() -> None:
 
 def test_yaml_nodes_that_need_verification_cannot_be_built_unverified() -> None:
     flow = ConfigFlow(HELPDESK, GatewayClient(GatewaySettings("http://x", "t" * 32), "c"))
-    unverified = SimpleNamespace(state={"verified": False})
+    unverified = SimpleNamespace(state={"verified": False}, get_current_context=lambda: [])
     for node in ("triage", "new_ticket", "ticket_status", "password_reset", "wrap_up"):
         with pytest.raises(FlowGateError):
             flow.node(node, unverified)  # type: ignore[arg-type]
