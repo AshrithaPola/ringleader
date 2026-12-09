@@ -466,21 +466,18 @@ tunnel. **Not verified: the phone path needs an upgraded Twilio number.**
   call created through the Calls API (`outbound-api`) alike, with only 7 form fields
   (AccountSid, ApiVersion, CallSid, CallStatus, Direction, From, To). The `CallSid` is a real
   call on the account. The signature check rightly refused them, and the caller heard "We
-  could not reach your TwiML server". D73 adds a development-only fallback
-  (`TWILIO_UNSIGNED_DEV_FALLBACK=1`, refused unless `RINGLEADER_ENV=development`) that
-  checks the call through the REST API instead.
+  could not reach your TwiML server". A development-only fallback that checked the call
+  through the REST API instead was tried, then removed (D73).
 - **The trial refuses `StatusCallback` and `Method` on API-created calls** ("trial accounts
   have limited parameter access"); only `To`, `From` and `Url` were accepted. Monitor alerts
   (the account's error log) are also closed to trial accounts.
-- **The media stream never opened.** At 17:46 the fallback accepted the call (one REST
-  lookup, 380 ms) and we returned `<Connect><Stream url="wss://<tunnel>/twilio/stream">`
+- **The media stream never opened.** At 17:46, with that fallback, the call was accepted
+  (380 ms) and we returned `<Connect><Stream url="wss://<tunnel>/twilio/stream">`
   with the token parameter. Twilio played its trial message and ended the call after 3 s,
   with no error notification on the call, and never opened the WebSocket: the inspector has
   no `/twilio/stream` request from Twilio. Nothing in our log after "incoming call".
   A third-party note says trial numbers can't use `<Stream>`; Twilio's own trial page
   doesn't say so, so this is unconfirmed, but nothing on our side was reached.
-  (An earlier call, 17:37, got a 500 from a bug in the fallback, `call.from_` for the SDK's
-  `_from`; fixed with tests that use the SDK's real `CallInstance`.)
 - So on a trial number none of the boxes above past `/healthz` can be checked: greeting,
   barge-in, hang-up, the warm transfer (it also needs status and conference callbacks, which
   are signed webhooks), the cold transfer, the prefetch. **Warm transfer is unverified on a

@@ -2528,64 +2528,22 @@ an unknown one is an error, the cap's arithmetic, the default cap fits the three
 and stays under 150k, the recipe's order and flags, and the events report (per kind, 0 for
 kinds never seen, a missing file). Not run live.
 
-## D73. Unsigned Twilio webhooks: a development-only fallback checked through the REST API
+## D73. Considered an API-verified fallback for unsigned trial webhooks: rejected and removed
 
 **Context.** Phone verification (LIVE_VERIFICATION step 4) on a Twilio trial account, on
-2026-12-09. The trial number can only be managed through the console's "Try out Voice"
-panel. "Active numbers" redirects to an upgrade, and the REST API lists no incoming numbers
-on the account. Twilio's webhooks for this number arrive with **no `X-Twilio-Signature`
-header at all**, for both kinds of call we could make:
-- An inbound call: 7 form fields, `Direction=inbound`.
-- An outbound call created through the Calls API: the same 7 fields,
-  `Direction=outbound-api`.
+2026-12-09. The trial number lives only in the console's "Try out Voice" panel. Twilio sent
+its webhooks with **no `X-Twilio-Signature`**, for an inbound call and for a call created
+through the Calls API (`outbound-api`) alike. Each carried only 7 form fields, and each was a
+real call on the account. The signature check (D19) refused them.
 
-These are real calls: the `CallSid` is in the account's call log. The signature check (D19)
-rightly returned 403, and the caller heard "We could not reach your TwiML server". There is
-no signed URL to correct. The trial also refuses `StatusCallback` and `Method` on API-created
-calls.
+**Considered.** A development-only flag (`TWILIO_UNSIGNED_DEV_FALLBACK=1`, refused outside
+`RINGLEADER_ENV=development`) to accept an unsigned `/twilio/voice` once the REST API
+confirmed the `CallSid` as a fresh, live call on our account and number. It was built with
+tests, and on a live call it accepted the webhook.
 
-**Decision.** Signature validation stays the only path by default and in production.
-`TWILIO_UNSIGNED_DEV_FALLBACK=1` turns on a fallback for local development:
-- **Where it applies.** Only on `/twilio/voice`, and only when the signature header is
-  missing. A request carrying a signature is checked as before, whatever the flag. The warm
-  transfer and dial-result callbacks always need a signature.
-- **Startup.** `make serve` refuses to start with the flag unless
-  `RINGLEADER_ENV=development` (the same "anything else is production" rule as the codec
-  key, D49), and logs a warning when it starts with the flag on.
-- **What the fallback checks.** It asks the REST API, with our credentials, about the
-  form's `CallSid`. It accepts only a call that:
-  - is on our account;
-  - is either inbound to `TWILIO_PHONE_NUMBER` or `outbound-api` from it;
-  - is queued, ringing or in progress;
-  - was created within the last 60 s;
-  - has not been accepted already.
-
-  A malformed SID, or an `AccountSid` that isn't ours, is refused before any API call. If
-  the API lookup fails, the request is refused.
-- **Caller number.** It comes from the API's record, never from the unsigned form. An
-  outbound call passes none.
-- **Logging.** Every call accepted this way logs a warning that it came in without a
-  signature.
-
-The media stream still needs its HMAC token (D19), so audio only flows for a call the API
-confirmed.
-
-**Trade-off.** Each accepted call costs one REST round trip before the TwiML, about
-100–300 ms on the first ring. Someone who learned a live `CallSid` within its first minute
-could fetch the TwiML once. That needs the SID, which only Twilio and we see, so it's
-acceptable on a developer's machine and nowhere else. The real fix is an upgraded number,
-whose webhooks are signed.
-
-**Tested.** In `test_phone.py`:
-- With the flag off, an unsigned POST gets 403 and the API is never asked.
-- The flag is refused unless `RINGLEADER_ENV=development` (unset, `production` and
-  `staging` all fail), and any value other than 1 is an error.
-- A live inbound call is answered, with the caller number taken from the API, not the form.
-- An `outbound-api` call from our number is answered.
-- A reused `CallSid` is refused before the API is asked.
-- Forged calls get 403: unknown to the API, another account, another number, a direction
-  that isn't ours, a finished call, no creation time.
-- A malformed SID or a foreign form gets 403 without asking the API.
-- A call older than 60 s gets 403.
-- A signed request is still judged by its signature.
-- `/twilio/dial-result` doesn't take the fallback.
+**Rejected and removed:** the trial also blocks media streams, so it bought nothing. With the
+call accepted, Twilio played its trial message and hung up after 3 s without ever opening the
+`<Connect><Stream>` WebSocket. Nothing else on the phone path can be tested on a trial number:
+the transfers also depend on signed callbacks, and the trial refuses `StatusCallback`. A
+signature-bypass flag isn't worth keeping in the repo for that. Webhook validation stays
+signature-only. The phone path needs an upgraded Twilio number (LIVE_VERIFICATION step 4).
