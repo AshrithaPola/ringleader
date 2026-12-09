@@ -2028,3 +2028,27 @@ without `applies_when` stay the model's; a refused booking is still scored; veri
 isn't "use"), `test_grounding.py` (`applies`), `test_activities.py` (the worker fills
 `requires_verified_caller`).
 
+## D58. The scripted caller waits for the agent's turn to end
+
+**Context.** The live runner's caller spoke after 2 s without agent audio (`QUIET_S`). A
+reasoning model's tool round trip ("Let me check", a tool call, the next LLM request) often
+takes longer, and on the free plan the limiter can hold a request for over a minute, so in the
+first live session the caller's script got out of step and talked over Ava (D54).
+
+**Decision.** `PlaybackOutput` reads the agent's turn from the frames reaching it
+(`AgentTurn`): an LLM response is open (LLMFullResponseStart/End), a tool call is in flight
+(FunctionCallInProgress until its result or cancel), the LLM is about to run again after a
+result (up to 1.5 s for its response to start, unless the result runs no LLM), or TTS is open
+(TTSStarted/Stopped). The caller speaks only when none of that is true, the audio has played
+out, 0.8 s of silence has followed, and the rate limiter isn't holding a request; time held
+isn't counted against the reply timeout (as before). An interruption drops the open response.
+
+**Trade-offs.** A tool that never returns now holds the caller until the reply timeout (the
+same bound as a silent agent before). The load test (`evals/load.py`) still uses a pause: it
+drives the server over a websocket and can't see pipeline frames.
+
+**Tested.** `test_live.py`: a slow tool round trip stays the agent's turn through 4.5 s of
+silence and a long LLM wait; a result with `run_llm` off, an end_call-like result and an
+interruption end the wait; a held request blocks the caller however long the silence. The
+mocked end-to-end live runs pass on the new wait. Not yet verified live.
+

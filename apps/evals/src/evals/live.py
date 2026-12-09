@@ -33,11 +33,18 @@ from pipecat.frames.frames import (
     BotStartedSpeakingFrame,
     BotStoppedSpeakingFrame,
     Frame,
+    FunctionCallCancelFrame,
+    FunctionCallInProgressFrame,
+    FunctionCallResultFrame,
     InputAudioRawFrame,
     InterruptionFrame,
+    LLMFullResponseEndFrame,
+    LLMFullResponseStartFrame,
     MetricsFrame,
     OutputAudioRawFrame,
     TTSAudioRawFrame,
+    TTSStartedFrame,
+    TTSStoppedFrame,
     TTSTextFrame,
 )
 from pipecat.metrics.metrics import (
@@ -69,7 +76,13 @@ MIC_RATE = 16000
 CHUNK_S = 0.02
 CHUNK_BYTES = int(MIC_RATE * CHUNK_S) * 2  # 16-bit mono
 SILENCE = b"\x00" * CHUNK_BYTES
-QUIET_S = 2.0  # the agent counts as done once silent this long (covers a tool call's pause)
+# The agent's turn is over once nothing is in flight (an LLM response, a tool call, TTS, audio
+# still playing) and it has then been silent this long: a pause, not a guess at how long a tool
+# call takes (that was a fixed 2 s, and the caller talked over slow tool round trips).
+QUIET_S = 0.8
+# After a tool result the LLM runs again; the next response must start within this, or the
+# turn is taken to be over (end_call, a transfer, a result with run_llm off).
+NEXT_RESPONSE_S = 1.5
 REPLY_TIMEOUT_S = 15.0  # longest wait for the agent to start or finish a reply
 AGENT_TEXT_GAP_S = 1.0  # spoken words closer than this belong to the same utterance
 
@@ -119,6 +132,53 @@ def live_services(s: Scenario, llm_http: httpx2.AsyncClient | None = None) -> Se
     return lambda d, env: build_services(without_fallback(d), env, now=s.clock, llm_http=llm_http)
 
 
+class AgentTurn:
+    """Is the agent still taking its turn? Read from the frames that reach the output: an open
+    LLM response, tool calls in flight, the LLM about to run again after a result, open TTS."""
+
+    def __init__(self) -> None:
+        self.responding = False
+        self.synthesizing = False
+        self.calls: set[str] = set()
+        self.next_response_by = 0.0  # after a tool result: the LLM should start again by then
+        self.last_activity = 0.0
+
+    def see(self, frame: Frame, now: float) -> None:
+        if isinstance(frame, LLMFullResponseStartFrame):
+            self.responding, self.next_response_by = True, 0.0
+        elif isinstance(frame, LLMFullResponseEndFrame):
+            self.responding = False
+        elif isinstance(frame, TTSStartedFrame):
+            self.synthesizing = True
+        elif isinstance(frame, TTSStoppedFrame):
+            self.synthesizing = False
+        elif isinstance(frame, FunctionCallInProgressFrame):
+            self.calls.add(frame.tool_call_id)
+        elif isinstance(frame, FunctionCallResultFrame):
+            self.calls.discard(frame.tool_call_id)
+            props = frame.properties
+            if frame.run_llm is not False and (props is None or props.run_llm is not False):
+                self.next_response_by = now + NEXT_RESPONSE_S
+        elif isinstance(frame, FunctionCallCancelFrame):
+            self.calls.discard(frame.tool_call_id)
+        elif isinstance(frame, InterruptionFrame):  # the response and its speech are dropped
+            self.responding = self.synthesizing = False
+            self.next_response_by = 0.0
+        else:
+            return
+        self.last_activity = now
+
+    def in_progress(self, now: float) -> bool:
+        return (self.responding or self.synthesizing or bool(self.calls)
+                or now < self.next_response_by)  # fmt: skip
+
+    def over(self, now: float, playing_until: float, quiet_s: float) -> bool:
+        """Nothing in flight, the audio played out, then `quiet_s` of silence."""
+        if self.in_progress(now) or now < playing_until:
+            return False
+        return now - max(self.last_activity, playing_until) >= quiet_s
+
+
 class PlaybackOutput(FrameProcessor):
     """The agent's side of the line: plays audio on a real-time clock and records what it hears.
 
@@ -132,6 +192,7 @@ class PlaybackOutput(FrameProcessor):
         self.playing_until = 0.0
         self.speaking = False
         self.audio_times: list[float] = []  # when each agent utterance started playing
+        self.turn = AgentTurn()
         self._last_text_at = 0.0
         self._ticker: asyncio.Task[None] | None = None
 
@@ -142,6 +203,7 @@ class PlaybackOutput(FrameProcessor):
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
         await super().process_frame(frame, direction)
         now = time.monotonic()
+        self.turn.see(frame, now)
         if isinstance(frame, TTSAudioRawFrame | OutputAudioRawFrame):
             seconds = len(frame.audio) / 2 / frame.sample_rate / max(frame.num_channels, 1)
             if not self.speaking:
@@ -307,6 +369,18 @@ async def run_live(
     return record
 
 
+def turn_over(
+    output: PlaybackOutput, last_heard: float, quiet_s: float, held: Callable[[], bool],
+    now: float,
+) -> bool:  # fmt: skip
+    """May the caller speak? Not while the rate limiter holds the agent's request (it isn't
+    done, just waiting), and not until its turn is over (AgentTurn) and `quiet_s` has passed
+    since the caller last finished, so a reply that hasn't started yet gets its chance."""
+    if held():
+        return False
+    return output.turn.over(now, output.playing_until, quiet_s) and now - last_heard >= quiet_s
+
+
 async def _wait(
     cond: Callable[[], bool], timeout_s: float, held: Callable[[], bool] = lambda: False
 ) -> bool:
@@ -337,9 +411,8 @@ async def _converse(
         await transport._call_event_handler("on_client_connected", None)
         last_heard = time.monotonic()
 
-        def quiet() -> bool:  # a held request means the agent isn't done, just waiting
-            last = max(output.playing_until, last_heard)
-            return not held() and time.monotonic() - last > quiet_s
+        def quiet() -> bool:
+            return turn_over(output, last_heard, quiet_s, held, time.monotonic())
 
         await _wait(lambda: bool(output.audio_times), reply_timeout_s, held)  # the greeting
         for step in s.caller:
