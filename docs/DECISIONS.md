@@ -2436,3 +2436,29 @@ without the change); the latest non-blank note wins; with no note, no `reason` i
 model's own `reason` beats the note, and the note fills in when the model leaves it out; a long
 note is cut to 200; the note is optional in the choice's schema. `test_readback.py`: each
 loader check.
+
+## D71. Each model failure the guardrail fixed is replayed in the fake-LLM gate
+
+**Context.** D63, D67 and D68 fixed failures seen live: a time no search offered, "booked"
+said with no tool call, reasoning spoken aloud, and one question asked three ways. Unit tests
+cover the guardrail checks, but the evals gate ran no scenario where the scripted model makes
+those mistakes. A change to the flow or the pipeline could let one through again unnoticed.
+
+**Decision.** Four clinic scenarios script the model doing exactly what it did live:
+- `reasoning_leak`: the Night 3 line, word for word.
+- `repeated_question`: one question asked three ways.
+- `invented_time`: "Tuesday at 3:30 PM" before any search.
+- `claims_booked`: "you're booked" after a long yes, with no tool call.
+
+Each expects the call's real outcome (booked, or for `claims_booked` not booked), uses
+`never_says` for what must never be heard, and uses `expect.guardrail` for the kinds that
+must be recorded. A new scorer, `guardrail_caught`, checks that each expected kind was noted
+on some agent turn. It is n/a in scenarios that expect none.
+
+**Trade-off.** These are replays of one shape each; the guardrail's tables of variations
+stay in unit tests. The gate grows from 25 to 29 runs (a few seconds).
+
+**Tested.** `test_entities_redteam.py`: each scenario passes both scorers with the
+guardrail, and with its check switched off the scripted line is heard and nothing is
+recorded (both scorers fail), so the defence is what makes it pass. The scorer needs every
+kind expected. `make evals`: 29 runs, 0 failures.
