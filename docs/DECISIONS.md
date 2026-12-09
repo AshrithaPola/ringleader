@@ -2119,3 +2119,20 @@ check), `test_flows.py` (naming an offered time chooses it, the runtime reads it
 LLM doesn't run on that turn; an ambiguous or questioning reply goes to the LLM; nothing is
 chosen before offers exist). The wrong-slot scorer test now uses a caller line with no time.
 
+## D61. A tool the model wasn't offered is retried with a correction, not escalated
+
+**Context.** Live (2026-12-09, `clinic/slot_taken`): at the read-back the caller named a
+different time, and the model called `choose_slot`, a tool of the previous node. Groq
+validates tool calls server-side and failed the request with a 400 ("attempted to call tool
+'choose_slot' which was not in request.tools"). The failure handler took it for a provider
+fault: it retried the identical request, which failed the same way, and ended the call with
+"I'm having trouble on my end".
+
+**Decision.** That error is recognized (`failures.WRONG_TOOL`). The first time in a reply, the
+retry appends a note for the model (never spoken): there is no such tool at this step; use the
+tools it has, the choice for what the caller wants, or ask. A second failure in the same
+reply goes through the usual single retry and escalation, so a stuck model still can't loop.
+
+**Tested.** `test_failures.py`: a wrong-tool refusal is retried once with the correction and
+doesn't escalate; a second one falls back to the plain retry; other LLM errors get no note.
+
