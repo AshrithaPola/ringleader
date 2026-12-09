@@ -570,17 +570,19 @@ the local dev server, and Snowflake only against a mocked connector. Use the cal
       the summaries and QA results.
 
 **Snowflake** (D36; follow README "Snowflake setup", which is marked not yet verified)
-- [ ] Trial account, key pair, `00_setup.sql` and `01_tables.sql` run without edits (note any).
+- [x] Trial account, key pair, `00_setup.sql` and `01_tables.sql` run without edits (note any).
+      `01_tables.sql` needed one: an apostrophe in a comment (fixed, with a test).
 - [ ] Point the clinic at `sink: snowflake`, restart `make worker`, and make one new clinic call.
       Its rows appear in `RAW` and `CURATED` (one call, its turns, five QA checks).
       `make postcall-start CALL=<that id>` then says the workflow already completed, and the
       row counts don't change.
-- [ ] `02_cortex_examples.sql`: each query runs; note the credits used.
+- [ ] `02_cortex_examples.sql`: each query runs; note the credits used. **Not on a trial:** every
+      AI_* function is refused there ("not available for trial accounts").
 
 **Cortex Analyst** (D36)
-- [ ] `03_semantic_view.sql` with `TRUE` as a third argument (validate only), then for real.
+- [x] `03_semantic_view.sql` with `TRUE` as a third argument (validate only), then for real.
       Check the `__table` convention in the verified queries; fix it if Snowflake disagrees.
-- [ ] In Snowsight, ask the three onboarding questions and check each answer against a SQL
+- [x] In Snowsight, ask the three onboarding questions and check each answer against a SQL
       query of your own:
       1. Which QA checklist items fail most often, per customer?
       2. What was the resolution rate per customer each week?
@@ -598,6 +600,34 @@ scheduled" and the draft confirms it: nothing was booked, the crew trusted Ava's
 set" (the guardrail apostrophe gap, now fixed). One QA verdict is wrong:
 `verified_before_changes` fails on the emergency call, where nothing was changed (n/a). Drafts
 keep `[PLACEHOLDER]`s. Snowflake and Cortex not attempted.
+
+2026-12-09, Snowflake 30-day trial (no payment method), set up as ACCOUNTADMIN from
+`00_setup.sql` plus two additions in the worksheet: a resource monitor (5 credits a month,
+then suspend) and a `RINGLEADER_OPS` service user (key pair; a `RINGLEADER_DDL` role that can
+create tables and views but not grant, plus `RINGLEADER_ANALYST`), so the rest ran from the
+command line without ACCOUNTADMIN. Private keys are in the gitignored `.secrets/snowflake/`.
+- `01_tables.sql` failed: the comment `'The crew's CallSummary…'` ended its string at the
+  apostrophe, so `CURATED.CALL_SUMMARIES` and the tables after it were never created. Fixed
+  (`''`), and a test now checks every string literal in `infra/snowflake/*.sql` is closed.
+  Re-run: all 8 tables exist.
+- `03_semantic_view.sql`: the validate-only call said the YAML is valid; then created
+  `RINGLEADER.CURATED.RINGLEADER_CALLS`. The `__table` names in the verified queries were
+  accepted as written.
+- Loaded the 8 saved live calls of 2026-12-08 through the real `load_warehouse` activity with
+  a Snowflake sink, signed in as `RINGLEADER_LOADER` (insert/delete only): 123 rows (8 calls,
+  50 turns, 1 guardrail event, 8 summaries, 8 scores, 40 checks, 8 drafts; no tool events,
+  those evals used the simulated gateway). Loading all 8 again left every count the same.
+  Not done: switching the clinic to `sink: snowflake` and a new call through `make worker`.
+- Cortex Analyst (REST API, key-pair JWT, role `RINGLEADER_ANALYST`, the semantic view): all
+  three questions answered with SQL that ran, and each matched a query of my own:
+  1. QA failures: `read_back` (clinic 1 of 1, helpdesk 1 of 1) and `verified_before_changes`
+     (clinic 1 of 3, helpdesk 1 of 1). It ranks by fail rate over applicable checks, and lists
+     zero-rate items too.
+  2. Resolution rate, week of 2026-12-07: clinic 0.40 (2 of 5), helpdesk 0.33 (1 of 3).
+  3. Escalations: one, "Caller requested to speak with front desk".
+- `02_cortex_examples.sql`: the temporary view is created, but all five AI_* queries fail with
+  "AI function … is not available for trial accounts". Getting them needs a paid account, so
+  they stay unverified.
 
 ---
 
