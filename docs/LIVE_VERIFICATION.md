@@ -356,7 +356,35 @@ Fixes from these runs, each with tests:
 Still open: gpt-oss asks "morning or afternoon?" before calling `search_open_slots`, then
 reads a time back itself. The guardrail catches the "booked" claim, but the call never books
 (`entity_correction`, `interruption`). Options: search in code once a day is named, or make
-the guardrail reject a model-made read-back in `offer_slots`.
+the guardrail reject a model-made read-back in `offer_slots`. Done in #58 (D63): the day is
+searched in code and only offered dates and times may be said.
+
+2026-12-09, Night 3 re-runs of the failing booking scenarios (Groq free plan, one at a time):
+
+| time | scenario | result | ttfa p50 | LLM tokens (in / out) | throttling | guardrail rewrites |
+|---|---|---|---|---|---|---|
+| 02:30 | `entity_correction` | refused: Groq TPD 429 in `request` (used 199,840 of 200,000) | 796 ms | 9,193 / 437 | 96 s held, 1 429 | none |
+| 03:08 | `entity_correction` | refused: Groq TPD 429 in `verify` (used 198,718) | 982 ms | 4,786 / 102 | 36 s held, 2 429s | none |
+| 06:16 | `entity_correction` | **pass**: searched Tuesday in code, offered 10, 11 and 2, "Not ten. Eleven is better." chose 11:00 in code, booked | 721 ms | 13,923 / 279 | 63 s held | none |
+| 06:20 | `slot_taken` | fail: never booked | 395 ms | 16,276 / 417 | 124 s held, 2 429s (the last a TPD refusal, used 198,112) | `action`: statement, 6 words, missing `booked`, not after spoken text |
+| – | `interruption` | not run: Groq's daily limit was reached again during `slot_taken` | | | | |
+
+Notes:
+- The 02:30 run also showed a gap in D63: gpt-oss stayed in `request` after "I need to book
+  a visit.", never took `book`, and asked for a time, leaking its reasoning ("(need date).
+  Today is Monday March 4th..."). So "Tuesday, please." wasn't searched. Fixed in #61 (D66):
+  a day named before the `book` choice is searched in code when the caller asked to book.
+- `slot_taken`, 06:20: the code-made choice and read-back worked ("Tuesday at ten." gave
+  "Just to confirm: Tuesday, March 5th at 10:00 AM..."). To "Yeah.", gpt-oss said a "booked"
+  sentence instead of calling `book_appointment`. The guardrail rewrote it, the scripted
+  caller went on to "Eleven is fine.", and the 11:00 booking got the scenario's 409 with
+  alternatives (offered correctly). Then the daily limit ended the call. Fixed in #62 (D67):
+  a short, clear yes to the read-back runs the confirm tool in code. Not yet verified live.
+- No rewrites for unoffered dates or times (`time`, D63) in any run: the model spoke none.
+- Groq's daily window: the 2026-12-08 evening and 2026-12-09 early-morning sessions stay in
+  the rolling 24-hour window, so each night-3 run had only a few thousand tokens free. Next:
+  re-run `slot_taken` and `interruption` once the window clears (after about 01:30 on
+  2026-12-10), about 35,000 tokens for both.
 
 ---
 
