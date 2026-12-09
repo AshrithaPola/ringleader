@@ -256,13 +256,17 @@ class ChoiceShortcut(FrameProcessor):
 
 
 class WatchedDeepgramTTS(DeepgramTTSService):
-    """Reports each piece of text handed to synthesis, so a stall can be timed from it."""
+    """Reports each piece of text handed to synthesis, so a stall can be timed from it, and
+    counts its characters: Pipecat's websocket Deepgram service never reports TTS usage for
+    whole sentences (its HTTP one does), so agent speech went uncounted in every live eval's
+    cost and in the usage metrics (found 2026-12-09)."""
 
     on_text_sent: Callable[[], None] | None = None
 
     async def run_tts(self, text: str, context_id: str) -> AsyncGenerator[Frame | None, None]:
         if self.on_text_sent:
             self.on_text_sent()
+        await self.start_tts_usage_metrics(text)  # skipped by Pipecat when streaming tokens
         async for frame in super().run_tts(text, context_id):
             yield frame
 
