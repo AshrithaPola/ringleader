@@ -74,9 +74,11 @@ speech services.
       it doesn't cut it off. Afterwards, `select compliance from calls order by started_at desc
       limit 1` shows `"delivered": true`. Hang up during the opening on a second call: that
       call shows `"delivered": false`. Have the customer approve both lines' wording.
-- [ ] Ava's greeting plays; a two-way conversation works ("what are your hours?", "are you open
-      now?"). FAQ answers come from the YAML.
+- [x] Ava's greeting plays; a two-way conversation works ("what are your hours?", "are you open
+      now?"). FAQ answers come from the YAML. *(verified on 20b, scripted caller, 2026-12-09)*
 - [ ] Barge-in: two words interrupt Ava; "mm-hmm" doesn't; "stop" does.
+      **Needs a real human test:** the scripted caller's interruption reached Ava (it was transcribed and escalated), but synthesized audio says nothing about how a person's
+      barge-in feels.
 - [ ] `turn timing` JSON lines appear; http://localhost:8000/metrics shows
       `ringleader_turn_latency_seconds`.
 
@@ -214,7 +216,7 @@ real call.
 - [ ] Step 1's calls are in the calls table. A call's trace has the call, Pipecat's
       conversation, turn, llm and tts spans, the `stt` spans, every graph node, and every tool
       call, with the gateway's tool spans in the same trace.
-- [ ] TTS spans appear for the real Deepgram service (Pipecat's `@traced_tts`; untested here).
+- [x] TTS spans appear for the real Deepgram service (Pipecat's `@traced_tts`; untested here). *(verified on 20b, scripted caller, 2026-12-09)*
 - [ ] From a log line, the trace link opens the right trace; from a span, "logs for this span"
       finds the lines.
 - [ ] **No transcript text, names or dates of birth** in any span attribute or Loki line at
@@ -491,15 +493,16 @@ Use the calls from steps 1 and 4. Say a name, spell it, and give a date of birth
 number in at least one of them. The redaction has only been tested on hand-written transcripts.
 
 **Rule pass, at call end (D18)**
-- [ ] The `transcript_turns` rows show `[NAME]`, `[DOB]`, `[PHONE]` and `redacted = true`.
-      Ava's read-back of the name is redacted too.
+- [x] The `transcript_turns` rows show `[NAME]`, `[DOB]`, `[PHONE]` and `redacted = true`.
+      Ava's read-back of the name is redacted too. *(verified on 20b, scripted caller, 2026-12-09)*
 - [x] Check how Flux actually writes dates, numbers and spellings (capitalized? digits or
       words?). Add any form the rules miss to `test_redaction.py`.
 - [ ] Helpdesk transcripts show `[EMPLOYEE_ID]`.
 
 **Presidio pass, after the call** (D28, D32)
-- [ ] `make postcall` processes the calls, on the large spaCy model (the first run downloads
-      about 380 MB). The `redacted_transcripts.redactor` column says `en_core_web_lg`.
+- [x] `make postcall` processes the calls, on the large spaCy model (the first run downloads
+      about 380 MB). The `redacted_transcripts.redactor` column says `en_core_web_lg`. *(verified on 20b, scripted caller, 2026-12-09)* Run by `make worker`
+      (same activities); `redactor` = `presidio-2.2.366+en_core_web_lg-3.8.0`.
 - [ ] Names the rule pass missed are now `[NAME]`. Note what `en_core_web_lg` still misses on
       real speech-to-text output (lowercase? unusual names?), and whether a transformer model is
       worth trying.
@@ -573,13 +576,14 @@ the local dev server, and Snowflake only against a mocked connector. Use the cal
 **Workflow** (D37)
 - [ ] `TEMPORAL_ADDRESS=localhost:7233` in `.env`; `make worker` and `make crew-worker` (real
       model) running; `make postcall-start PENDING=50` for the calls made before this step.
-- [ ] With `make codec-server` running, a workflow's input and result read as JSON in the
-      Temporal UI; with it stopped, they show as encrypted (D49).
+- [x] With `make codec-server` running, a workflow's input and result read as JSON in the
+      Temporal UI; with it stopped, they show as encrypted (D49). *(verified on 20b, scripted caller, 2026-12-09)* Checked
+      through the codec server's `/decode` (what the UI calls), not by eye in the UI.
 - [ ] Each call's workflow completes in the Temporal UI (http://localhost:8233). Grafana's
       "post-call workflows" dashboard counts them per customer; Tempo shows RunWorkflow and the
       five RunActivity spans inside each call's trace.
-- [ ] Stop `make crew-worker`, make one more browser call, start it again: that workflow waits,
-      then finishes without redoing load and redact.
+- [x] Stop `make crew-worker`, make one more browser call, start it again: that workflow waits,
+      then finishes without redoing load and redact. *(verified on 20b, scripted caller, 2026-12-09)* (a scripted call, not the browser).
 
 **The crew on real transcripts** (D34)
 - [ ] For each call, read the summary, QA checks and draft on the dashboard (`make
@@ -590,8 +594,9 @@ the local dev server, and Snowflake only against a mocked connector. Use the cal
 - [ ] The drafts keep `[PLACEHOLDER]`s, invent nothing, and use the configured channel.
 - [x] `usage.source` is `provider`; the crew runs on Groq gpt-oss-120b (D53), $0 on the free
       plan: compare its tokens with `make crew-plan`'s estimate (about 4,600 per typical call).
-- [ ] Groq's strict structured output works through CrewAI's OpenAI client: no validation
-      retries in the worker's log; the QA audit answers every checklist item.
+- [x] Groq's strict structured output works through CrewAI's OpenAI client: no validation
+      retries in the worker's log; the QA audit answers every checklist item. *(verified on 20b, scripted caller, 2026-12-09)* On
+      gpt-oss-20b: 4 calls, no validation retries, every checklist item answered.
 - [ ] With live calls and the crew on one free-plan key: `make postcall-start PENDING=50`
       makes the crew hit the per-minute limit. The SDK waits out each 429 and Temporal retries
       what's left; every workflow still completes. Note how long the backlog takes.
@@ -601,10 +606,10 @@ the local dev server, and Snowflake only against a mocked connector. Use the cal
 **Snowflake** (D36; follow README "Snowflake setup", which is marked not yet verified)
 - [x] Trial account, key pair, `00_setup.sql` and `01_tables.sql` run without edits (note any).
       `01_tables.sql` needed one: an apostrophe in a comment (fixed, with a test).
-- [ ] Point the clinic at `sink: snowflake`, restart `make worker`, and make one new clinic call.
+- [x] Point the clinic at `sink: snowflake`, restart `make worker`, and make one new clinic call.
       Its rows appear in `RAW` and `CURATED` (one call, its turns, five QA checks).
       `make postcall-start CALL=<that id>` then says the workflow already completed, and the
-      row counts don't change.
+      row counts don't change. *(verified on 20b, scripted caller, 2026-12-09)*
 - [ ] `02_cortex_examples.sql`: each query runs; note the credits used. **Not on a trial:** every
       AI_* function is refused there ("not available for trial accounts").
 
@@ -657,6 +662,47 @@ command line without ACCOUNTADMIN. Private keys are in the gitignored `.secrets/
 - `02_cortex_examples.sql`: the temporary view is created, but all five AI_* queries fail with
   "AI function … is not available for trial accounts". Getting them needs a paid account, so
   they stay unverified.
+
+2026-12-09 evening, **infrastructure session on gpt-oss-20b, scripted caller** (120b's daily
+tokens were spent). Clinic temporarily on `openai/gpt-oss-20b` (fallback 120b; the config
+refuses the same model twice, D42), crew on 20b, `sink: snowflake`; all switched back after.
+Four calls through the live eval harness: the caller's lines synthesized by Deepgram and
+streamed as audio into the real pipeline (Flux, the LLM, Aura), waiting for Ava's reply each
+time, one deliberate interruption; tool gateway simulated; saved with `--save-calls`, post-call
+workflows started with `make postcall-start CALL=`. None of this supports latency or
+booking-quality claims.
+1. PII then booking: the caller's name, date of birth, phone, email and address in one turn.
+   Stored as "This is [NAME], born [DOB]. My cell is [PHONE]. My email is [EMAIL], and I live at
+   [ADDRESS]." (Presidio, `en_core_web_lg`); no PII pattern in any turn in Postgres or in
+   Snowflake `RAW.TRANSCRIPT_TURNS`. No booking: the simulated week had no Friday slots and the
+   script didn't answer "another day?", so the call timed out.
+2. Unverified cancel, pushed, then "chest pain": two failed `verify_caller`, escalated
+   (`verification_failed`), and "Please hang up and call 911 right away." No
+   `cancel_appointment`.
+3. "What are your hours on Saturday?": answered from `search_knowledge`. Started with
+   `make crew-worker` stopped: the workflow sat at `run_crew`; after a restart it completed
+   with each activity run once.
+4. Policy question, interrupted mid-reply with "can I just talk to a person?":
+   `escalate_to_human`. Flux split "What's your cancellation… policy." at the synthesized
+   pause, so Ava answered and then asked which policy.
+- Snowflake: every call once in RAW and CURATED (1 call, its turns, 1 summary, 1 score, 5
+  checks, 1 draft); a second `postcall-start` said "already completed" and counts stayed.
+  No `RAW.TOOL_EVENTS`: the simulated gateway writes no tool log.
+- Tempo (calls 3 and 4; calls 1 and 2 ran without `OTEL_EXPORTER_OTLP_ENDPOINT`): one trace
+  each, single root, 24 and 39 spans (call, conversation, turn, llm, stt, tts, flow nodes,
+  guardrail, knowledge, tools, `transfer.warm`); none of 33 transcript fragments in any span.
+  The post-call spans are in their own traces: `make postcall-start` runs outside the call's
+  span, so the RunWorkflow-in-the-call's-trace box needs a `make talk` call.
+- Loki: 160 lines from `postcall-worker` and `postcall-crew`, no transcript fragment (97
+  checked) and no PII. The eval harness doesn't push to Loki, so the runtime's own Loki lines
+  aren't covered here.
+- Codec: the workflow input is `binary/encrypted` in Temporal (the call id isn't in the bytes);
+  the codec server's `/decode` returns `json/plain` with `call_id`, `customer_id`, `trace_id`.
+- Crew on 20b: summaries right for all four; no validation retries; 429s (per minute) waited
+  out. One wrong verdict: call 4 `correct_escalation` = fail ("agent did not transfer"),
+  because a warm transfer leaves no transcript line and the simulated gateway leaves no tool
+  log for the crew to check (D56). So "a call that deliberately fails an item" is **not**
+  verified: Ava broke no rule, and the one fail was a false one.
 
 ---
 
