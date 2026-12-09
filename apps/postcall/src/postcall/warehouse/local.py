@@ -108,9 +108,36 @@ class LocalWarehouse:
         found["contradictions"] = json.loads(found.get("contradictions") or "[]")
         return {
             "summary": found,
+            "guardrail": self.guardrail_counts(call_id),
             "qa": {**(score[0] if score else {}), "checks": checks},
             "followup": draft[0] if draft else None,
         }
+
+    def guardrail_counts(self, call_id: str) -> dict[str, int]:
+        """A call's output guardrail events by kind (D70)."""
+        found = self._query(
+            "select KIND, count(*) as n from RAW.GUARDRAIL_EVENTS where CALL_ID = ?"
+            " group by KIND order by KIND",
+            [call_id],
+        )
+        return {r["kind"]: int(r["n"]) for r in found}
+
+    def guardrail_by_customer(self) -> list[dict[str, Any]]:
+        """Per customer and kind: guardrail events, and the calls they happened in (D70)."""
+        return self._query(
+            """
+            select CUSTOMER_ID, KIND, count(*) as events, count(distinct CALL_ID) as calls
+              from RAW.GUARDRAIL_EVENTS
+             group by CUSTOMER_ID, KIND
+             order by CUSTOMER_ID, events desc, KIND
+            """
+        )
+
+    def call_counts(self) -> list[dict[str, Any]]:
+        """Per customer: calls loaded, analysed or not (the base for guardrail rates)."""
+        return self._query(
+            "select CUSTOMER_ID, count(*) as calls from RAW.CALLS group by CUSTOMER_ID"
+        )
 
     def contradiction_counts(self) -> list[dict[str, Any]]:
         """Per customer: analysed calls, and calls whose summary or follow-up claims a change

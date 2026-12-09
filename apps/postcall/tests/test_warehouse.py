@@ -16,7 +16,7 @@ from postcall.warehouse import TABLES, sink_for
 from postcall.warehouse import local as local_mod
 from postcall.warehouse.local import DUCK_TYPES, LocalWarehouse
 from postcall.warehouse.snowflake import SnowflakeWarehouse
-from postcall.warehouse.tables import CallLoad, CallRow, ToolRow, TurnRow, rows
+from postcall.warehouse.tables import CallLoad, CallRow, GuardrailRow, ToolRow, TurnRow, rows
 from postcall_models import CrewResult
 from voice_runtime.config import load_deployment
 from voice_runtime.config.models import SnowflakeWarehouseConfig
@@ -58,6 +58,10 @@ def call_load(
             TurnRow(seq=1, role="caller", text="I'm [NAME].", spoken_at=T0),
         ],
         tool_events=[ToolRow(tool="verify_caller", outcome="ok", at=T0)],
+        guardrail_events=[
+            GuardrailRow(turn_seq=0, kind="reasoning_leak", reason="reasoning_stripped", at=T0),
+            GuardrailRow(turn_seq=0, kind="repeated_question", reason="asked_already", at=T0),
+        ],
         result=result(call_id, customer, checks) if checks else None,
         loaded_at=T0 + timedelta(minutes=1),
     )  # fmt: skip
@@ -76,7 +80,7 @@ def test_a_call_loads_into_every_table(wh: LocalWarehouse) -> None:
     wh.load(call_load())
     assert counts(wh) == {
         "RAW.CALLS": 1, "RAW.TRANSCRIPT_TURNS": 2, "RAW.TOOL_EVENTS": 1,
-        "CURATED.CALL_SUMMARIES": 1, "CURATED.QA_SCORES": 1, "CURATED.QA_CHECKS": 3,
+        "RAW.GUARDRAIL_EVENTS": 2, "CURATED.CALL_SUMMARIES": 1, "CURATED.QA_SCORES": 1, "CURATED.QA_CHECKS": 3,
         "CURATED.FOLLOWUP_DRAFTS": 1,
     }  # fmt: skip
 
@@ -309,7 +313,7 @@ def test_snowflake_ensure_schema_only_checks_the_tables_and_columns(no_network: 
     assert [c.args[0] for c in cur.execute.call_args_list] == [
         f"select {', '.join(c for c, _ in cols)} from {t} limit 0" for t, cols in TABLES.items()
     ]
-    assert "CONTRADICTIONS from CURATED.CALL_SUMMARIES" in cur.execute.call_args_list[3].args[0]
+    assert "CONTRADICTIONS from CURATED.CALL_SUMMARIES" in cur.execute.call_args_list[4].args[0]
 
 
 def test_the_snowflake_ddl_adds_later_columns_to_existing_tables() -> None:
@@ -379,3 +383,42 @@ def test_the_cortex_examples_only_query_warehouse_tables() -> None:
     assert named and named <= set(TABLES)
     for fn in ("AI_CLASSIFY(", "AI_SENTIMENT(", "AI_AGG(", "AI_SUMMARIZE_AGG("):
         assert fn in sql
+
+
+# -- guardrail events (D70) -------------------------------------------------------------------
+
+
+def test_guardrail_events_are_counted_per_call_and_per_customer(wh: LocalWarehouse) -> None:
+    wh.load(call_load("c1"))
+    wh.load(call_load("c2", checks={}))  # not analysed: its events still count
+    two = call_load("c3", customer="it-helpdesk-demo")
+    two.guardrail_events = [GuardrailRow(turn_seq=2, kind="action", reason="no_tool_result", at=T0)]
+    wh.load(two)
+    assert wh.guardrail_counts("c1") == {"reasoning_leak": 1, "repeated_question": 1}
+    analysed = wh.call_analysis("c1")
+    assert analysed is not None
+    assert analysed["guardrail"] == {"reasoning_leak": 1, "repeated_question": 1}
+    by = {
+        (r["customer_id"], r["kind"]): (r["events"], r["calls"]) for r in wh.guardrail_by_customer()
+    }
+    assert by == {
+        ("clinic-demo", "reasoning_leak"): (2, 2),
+        ("clinic-demo", "repeated_question"): (2, 2),
+        ("it-helpdesk-demo", "action"): (1, 1),
+    }
+    calls = {r["customer_id"]: r["calls"] for r in wh.call_counts()}
+    assert calls == {"clinic-demo": 2, "it-helpdesk-demo": 1}
+
+
+def test_a_reload_replaces_the_calls_guardrail_events(wh: LocalWarehouse) -> None:
+    wh.load(call_load("c1"))
+    again = call_load("c1")
+    again.guardrail_events = []
+    wh.load(again)
+    assert wh.guardrail_counts("c1") == {}
+    assert wh.guardrail_by_customer() == []
+
+
+def test_no_guardrail_events_without_a_warehouse(tmp_path: Path) -> None:
+    empty = LocalWarehouse(tmp_path / "none.duckdb")
+    assert empty.guardrail_counts("c1") == {} and empty.guardrail_by_customer() == []

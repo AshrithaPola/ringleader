@@ -6,9 +6,11 @@ Same rules as the gateway's admin API (D30): bearer ADMIN_TOKEN, read-only, and 
 what the warehouse holds, which is redacted by both passes. It reads through LocalWarehouse,
 so it waits out the worker's brief write locks instead of failing.
 
-    GET /warehouse/calls/{call_id}   summary, QA score with each check, follow-up draft
+    GET /warehouse/calls/{call_id}   summary, QA score with each check, follow-up draft, and
+                                     the output guardrail's events by kind
     GET /warehouse/qa                fail rate per checklist item, per customer, with the
-                                     checklist text from each deployment.yaml
+                                     checklist text from each deployment.yaml, and guardrail
+                                     events by kind
 """
 
 import hmac
@@ -68,6 +70,9 @@ def create_app(
                 "name": d.customer.name,
                 "calls": 0,
                 "contradicted": 0,  # calls whose summary or follow-up claims an unbacked change
+                "loaded_calls": 0,  # every call in the warehouse, analysed or not
+                # The output guardrail's events by kind (D70): {kind: {"events", "calls"}}.
+                "guardrail": {},
                 "checks": [
                     {"check_id": c.id, "check": c.check, "applicable": 0, "failed": 0,
                      "not_applicable": 0, "fail_rate": None}
@@ -85,6 +90,15 @@ def create_app(
             target.update(
                 {k: r[k] for k in ("applicable", "failed", "not_applicable", "fail_rate")}
             )
+        for g in warehouse.guardrail_by_customer():
+            if g["customer_id"] in by_customer:
+                by_customer[g["customer_id"]]["guardrail"][g["kind"]] = {
+                    "events": int(g["events"]),
+                    "calls": int(g["calls"]),
+                }
+        for n in warehouse.call_counts():
+            if n["customer_id"] in by_customer:
+                by_customer[n["customer_id"]]["loaded_calls"] = int(n["calls"])
         for counted in warehouse.contradiction_counts():
             if counted["customer_id"] in by_customer:
                 by_customer[counted["customer_id"]]["contradicted"] = counted["contradicted"]

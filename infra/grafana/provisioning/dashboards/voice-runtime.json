@@ -15,7 +15,7 @@
     {
       "id": 1,
       "type": "timeseries",
-      "title": "Time to first audio (final transcript \u2192 Ava speaks)",
+      "title": "Time to first audio (final transcript → Ava speaks)",
       "gridPos": {
         "x": 0,
         "y": 0,
@@ -175,7 +175,7 @@
         "type": "prometheus",
         "uid": "prometheus"
       },
-      "description": "llm_ttft: final transcript \u2192 first LLM token. tts_ttfb: first token \u2192 first TTS audio (includes waiting for the first sentence). guardrail: the output guardrail's check of one clause (D39); its allocation is latency_budget.guardrail_ms. retrieval: embedding a question plus the gateway's vector search (D40); its allocation is latency_budget.retrieval_ms.",
+      "description": "llm_ttft: final transcript → first LLM token. tts_ttfb: first token → first TTS audio (includes waiting for the first sentence). guardrail: the output guardrail's check of one clause (D39); its allocation is latency_budget.guardrail_ms. retrieval: embedding a question plus the gateway's vector search (D40); its allocation is latency_budget.retrieval_ms.",
       "targets": [
         {
           "datasource": {
@@ -238,14 +238,14 @@
       "gridPos": {
         "x": 0,
         "y": 17,
-        "w": 24,
+        "w": 12,
         "h": 8
       },
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
       },
-      "description": "Replies the output guardrail replaced with a safe line (D39): action = a change claimed with no tool result; knowledge = a policy, hours or price not in approved knowledge.",
+      "description": "What the output guardrail changed in Ava's replies, by kind (D39, D43, D63, D68): action = a change claimed with no tool result; knowledge = a policy, hours or price not in approved knowledge; instructions = its own instructions repeated; time = a date or time no search offered; reasoning_leak = its own reasoning, taken out; repeated_question = the same question again in one reply, taken out.",
       "targets": [
         {
           "datasource": {
@@ -260,6 +260,40 @@
       "fieldConfig": {
         "defaults": {
           "min": 0
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "Guardrail rewrite rate",
+      "gridPos": {
+        "x": 12,
+        "y": 17,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Rewrites per guardrail check, per deployment (D70): guardrail events of any kind over every clause the guardrail checked. Reasoning leaks and repeated questions count once per reply. A rise after a model or prompt change is the thing to look at.",
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum by (deployment) (rate(ringleader_guardrail_checks_total{verdict=\"rewrite\"}[$__rate_interval])) / sum by (deployment) (rate(ringleader_guardrail_checks_total{verdict=~\"pass|rewrite\"}[$__rate_interval]))",
+          "legendFormat": "{{deployment}}",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "min": 0,
+          "unit": "percentunit"
         },
         "overrides": []
       }
@@ -328,7 +362,7 @@
             "uid": "prometheus"
           },
           "expr": "sum by (from_provider, to_provider, reason) (increase(ringleader_llm_failovers_total[$__rate_interval]))",
-          "legendFormat": "failover {{from_provider}}\u2192{{to_provider}} ({{reason}})",
+          "legendFormat": "failover {{from_provider}}→{{to_provider}} ({{reason}})",
           "refId": "B"
         }
       ],

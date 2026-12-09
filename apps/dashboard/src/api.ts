@@ -103,6 +103,8 @@ export interface CallAnalysis {
     contradictions: string[];
   };
   qa: { score: number | null; checks_applicable: number; checks_failed: number; checks: CheckResult[] };
+  /** What the output guardrail changed in this call's replies, by kind (D70). Categories only. */
+  guardrail: Record<string, number>;
   followup: { channel: "sms" | "email"; subject: string | null; body: string; status: string } | null;
 }
 
@@ -121,6 +123,10 @@ export interface QaCustomer {
   calls: number;
   /** Audited calls whose summary or follow-up claims a change no successful tool made. */
   contradicted: number;
+  /** Every call in the warehouse for this customer, analysed or not. */
+  loaded_calls: number;
+  /** Output guardrail events by kind (D70): how many, and in how many calls. */
+  guardrail: Record<string, { events: number; calls: number }>;
   checks: QaItem[];
 }
 
@@ -170,3 +176,13 @@ export function traceUrl(traceId: string, grafana = import.meta.env.VITE_GRAFANA
   const panes = { a: { datasource: "tempo", queries: [{ refId: "A", datasource: { type: "tempo", uid: "tempo" }, queryType: "traceql", query: traceId }] } };
   return `${grafana}/explore?schemaVersion=1&panes=${encodeURIComponent(JSON.stringify(panes))}`;
 }
+
+/** What each output guardrail kind means, for people reviewing calls (D39, D43, D63, D68). */
+export const GUARDRAIL_KINDS: Record<string, string> = {
+  action: "said a change (booked, cancelled) that no tool made",
+  knowledge: "stated a policy, price or hours not in the approved knowledge",
+  instructions: "repeated its own instructions",
+  time: "offered a date or time that wasn't offered by a search",
+  reasoning_leak: "spoke its own reasoning (taken out)",
+  repeated_question: "asked the same question again in one reply (taken out)",
+};
