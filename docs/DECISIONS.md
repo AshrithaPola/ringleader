@@ -2082,3 +2082,40 @@ themselves stay unrecoverable by design.
 knowledge sources; the stored event has no words; the flow labels tasks by node),
 `test_evals.py` (the `--json` trace carries it).
 
+## D60. A caller naming one offered time makes the choice in code
+
+**Context.** The second live session (2026-12-09, the six booking scenarios) showed the model
+skipping `choose_slot` in `offer_slots`: after the caller picked "the ten o'clock" it asked
+"Would you like to book that appointment?" itself, or said "Your appointment is set for
+Tuesday at eleven" with nothing chosen (the guardrail rewrote that twice). The runtime's
+read-back and confirm gate (D55) never came into play, and the scripted caller's lines then
+answered questions that weren't asked. The choice was the last prompt-only step on the path.
+
+**Decision.** A choice that picks from an offers list may declare `by_time: <date-time
+field>`. A processor between the caller's turn and the LLM (`ChoiceShortcut`) reads each new
+caller turn; in a node with such a choice and offers on hand, if the reply names a time that
+fits exactly one offered item, the runtime makes the choice (the same code as the tool:
+`picked`, `chosen`, the next node) and drops that turn's LLM run. The next node's read-back
+then speaks, and booking still waits for a yes. Matching (`readback.match_time`): spoken or
+written times ("ten", "the 2 o'clock", "10:30 in the morning", "2 PM"), AM/PM when given,
+a weekday when named; a time said as "not ten" is left out; a question, or a search for
+something else ("anything later?"), chooses nothing; more than one fit chooses nothing. In
+all those cases the LLM answers as before. Clinic: `choose_slot` in `offer_slots` and
+`offer_new_time`, by `starts_at`.
+
+**Trade-offs.** A wrong match costs one exchange: the read-back says the time and asks, and
+"no" goes back to the offers (`pick_other_time`). A caller who names an offered time while
+still deciding ("ten might work, let me check") gets the read-back as a question, which is
+the right next step anyway. Relative picks ("the first one", "the afternoon one") are left
+to the model.
+
+**Also fixed.** `match_time` first chained `and`/`or` so that "11 PM" fitted an 11 AM slot
+(caught by lint, now a test). `readback` imported at module level from the config loader
+made a cycle when imported first; the loader now imports it inside its check.
+
+**Tested.** `test_readback.py` (named times, including dates, "nineteen eighty" and "the
+afternoon one"; exactly-one matching with weekdays, AM/PM, negation, questions; the loader
+check), `test_flows.py` (naming an offered time chooses it, the runtime reads it back and the
+LLM doesn't run on that turn; an ambiguous or questioning reply goes to the LLM; nothing is
+chosen before offers exist). The wrong-slot scorer test now uses a caller line with no time.
+
