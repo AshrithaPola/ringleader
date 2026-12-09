@@ -72,3 +72,19 @@ def test_a_trace_links_to_the_logs_of_every_service_in_it() -> None:
     for line in (json.dumps({"trace_id": trace_id}), f'{{"trace_id":"{trace_id}"}}'):
         m = re.search(derived["matcherRegex"], line)  # Python's and the gateway's JSON
         assert m and m.group(1) == trace_id
+
+
+def test_the_guardrail_rewrite_rate_is_rewrites_over_checks() -> None:
+    """D70: a panel for the rewrite rate over time, per deployment, next to the counts by kind."""
+    path = next(p for p in DASHBOARDS if p.name == "voice-runtime.json")
+    panels = {p["title"]: p for p in json.loads(path.read_text())["panels"]}
+    rate = panels["Guardrail rewrite rate"]
+    (target,) = rate["targets"]
+    rewrites, checks = target["expr"].split(" / ")
+    assert 'verdict="rewrite"' in rewrites and "by (deployment)" in rewrites
+    assert "ringleader_guardrail_checks_total" in checks and "by (deployment)" in checks
+    assert rate["fieldConfig"]["defaults"]["unit"] == "percentunit"
+    counts = panels["Guardrail rewrites"]
+    assert counts["gridPos"]["y"] == rate["gridPos"]["y"]  # side by side
+    for kind in ("reasoning_leak", "repeated_question", "time", "action", "instructions"):
+        assert kind in counts["description"]
