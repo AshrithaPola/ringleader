@@ -2388,3 +2388,30 @@ notes to TTS. A table of reasoning sentences is dropped; a table of ordinary one
 "Call 911...", an email address with an underscore and a bracketed aside that isn't a note)
 passes unchanged. Notes split across chunks with a comma inside are cut before any of it is
 said, and events never carry the words.
+
+## D69. A visit reason the model notes along the way goes with a booking made in code
+
+**Context.** D67 books in code on a short, clear yes to the read-back. That call had no visit
+reason: `reason` is optional on `book_appointment`, only the model knew what the caller said,
+and with D63, D66 and D60 the model may not run at all between "I need an appointment, my knee
+keeps swelling" and the yes.
+
+**Decision.** A choice may take `notes`: free-text arguments the model can give when it takes
+the choice ({argument: what to give}), optional. The latest non-blank one is kept for the call
+(cut to 200 characters, never logged). A node's `noted` ({tool: {field: note}}) fills an
+optional tool field from a note when the call leaves it out: the model's own value wins, and
+when the runtime makes the call itself (D67) the note is what goes. In the clinic,
+`start_verification` (in `greet`, where the model always runs, and where callers usually say
+why they're calling) and `book` take a `visit_reason`. `confirm_booking` sends it as
+`book_appointment.reason`. The loader checks that a noted field exists, is optional and isn't
+filled from a pick, that some choice takes the note, and that a note isn't also a pick.
+
+**Trade-off.** One more optional argument on two choices (a few prompt tokens), and the model
+may still leave it out or paraphrase. A reason given only with a short yes ("Yes, knee pain.")
+is still lost. Longer replies go to the model (D67), which sends it itself.
+
+**Tested.** `test_booking_times.py`: a reason noted in `greet` is booked on "Yes." in code (fails
+without the change); the latest non-blank note wins; with no note, no `reason` is sent; the
+model's own `reason` beats the note, and the note fills in when the model leaves it out; a long
+note is cut to 200; the note is optional in the choice's schema. `test_readback.py`: each
+loader check.

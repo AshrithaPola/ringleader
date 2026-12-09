@@ -894,6 +894,24 @@
           },
           "description": "Tool request fields the code fills from earlier picks ({tool: {field: pick}}); the LLM never sees or sets them."
         },
+        "noted": {
+          "type": "object",
+          "propertyNames": {
+            "$ref": "#/$defs/ToolName"
+          },
+          "additionalProperties": {
+            "type": "object",
+            "propertyNames": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_]{1,63}$"
+            },
+            "additionalProperties": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_]{1,63}$"
+            }
+          },
+          "description": "Optional tool request fields filled from a choice's `notes` ({tool: {field: note}}) when the call leaves them out: the LLM's own value wins, and when the runtime makes the call itself (D67) the note is all there is (D69)."
+        },
         "on_error": {
           "type": "object",
           "propertyNames": {
@@ -1004,6 +1022,19 @@
           "type": "string",
           "pattern": "^[a-z][a-z0-9_]{1,63}$",
           "description": "A date-time field of the picked items. When the caller's reply names a time (and weekday, if any) that fits exactly one offered item, the runtime makes this choice itself, before the LLM runs (D60). Needs exactly one pick."
+        },
+        "notes": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]{1,63}$"
+          },
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 5,
+            "maxLength": 300
+          },
+          "description": "Free text the LLM may give when it takes the choice ({argument: what to give}), e.g. the visit reason in the caller's words. Optional; the latest one given is kept for the call and used by a node's `noted` (D69)."
         }
       }
     },
