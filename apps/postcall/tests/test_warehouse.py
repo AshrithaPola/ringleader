@@ -315,8 +315,7 @@ def test_snowflake_ensure_schema_only_checks_the_tables_and_columns(no_network: 
 def test_the_snowflake_ddl_adds_later_columns_to_existing_tables() -> None:
     sql = (SNOWFLAKE / "01_tables.sql").read_text()
     assert (
-        "alter table CURATED.CALL_SUMMARIES add column if not exists CONTRADICTIONS varchar;"
-        in sql
+        "alter table CURATED.CALL_SUMMARIES add column if not exists CONTRADICTIONS varchar;" in sql
     )
 
 
