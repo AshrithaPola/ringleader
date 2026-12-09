@@ -242,3 +242,29 @@ def test_a_non_reasoning_groq_model_sends_effort_none(clinic: Deployment) -> Non
     assert sent[0]["model"] == "qwen/qwen3.8-27b"
     assert sent[0]["reasoning_effort"] == "none"
     assert said == ["We're on Maple Grove Avenue."]
+
+
+def test_agent_speech_is_counted_for_usage(
+    clinic: Deployment, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Pipecat's websocket Deepgram TTS reports no character usage for sentences; ours does,
+    so live evals price agent speech and the usage metrics include it (found 2026-12-09)."""
+    _, _, tts = build_services(clinic, KEYS, now=NOW)
+
+    async def no_socket(self: Any, text: str, context_id: str) -> Any:
+        yield None  # the websocket send, which a test can't make
+
+    monkeypatch.setattr(DeepgramTTSService, "run_tts", no_socket)
+    counted: list[str] = []
+
+    async def count(text: str) -> None:
+        counted.append(text)
+
+    monkeypatch.setattr(tts, "start_tts_usage_metrics", count)
+
+    async def speak() -> None:
+        async for _ in tts.run_tts("Just to confirm: Tuesday at 10:00 AM.", "ctx"):
+            pass
+
+    asyncio.run(speak())
+    assert counted == ["Just to confirm: Tuesday at 10:00 AM."]
