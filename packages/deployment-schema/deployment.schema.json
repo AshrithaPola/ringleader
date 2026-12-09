@@ -241,11 +241,12 @@
         },
         "effort": {
           "enum": [
+            "none",
             "low",
             "medium",
             "high"
           ],
-          "description": "How much the model thinks before answering; lower is faster. Omit for the provider default."
+          "description": "How much the model thinks before answering; lower is faster. Omit for the provider default. \"none\" (no reasoning at all) only on Groq models that allow it, such as qwen/qwen3.8-27b; gpt-oss always reasons."
         },
         "max_output_tokens": {
           "type": "integer",

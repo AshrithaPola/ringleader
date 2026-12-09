@@ -65,6 +65,12 @@ DEFAULT_INSTRUCTIONS_LINE = (
 )
 DEFAULT_BUDGET_MS = 25
 SHINGLE_WORDS = 9  # a run this long, word for word, from the instructions counts as an echo
+# A question asks the caller for what its node's task names, often in the task's words ("the
+# last four digits of the phone number on file", found live 2026-12-08). In a question, runs
+# from a task count as an echo only from this many, about 16 words recited in a row; runs from
+# the system prompt count as usual.
+QUESTION_ECHO_RUNS = 8
+APOSTROPHES = str.maketrans({"\u2019": "'", "\u2018": "'", "\u02bc": "'"})
 QUOTED = re.compile('"[^"]*"|\u201c[^\u201d]*\u201d')  # straight or curly double quotes
 
 
@@ -244,7 +250,8 @@ class Evidence:
     knowledge_passages: list[str] = field(default_factory=list)
     knowledge_shingles: set[tuple[str, ...]] = field(default_factory=set)
     instruction_shingles: set[tuple[str, ...]] = field(default_factory=set)
-    _instructions_seen: set[str] = field(default_factory=set, repr=False)
+    task_shingles: set[tuple[str, ...]] = field(default_factory=set)  # from node tasks only
+    _instructions_seen: set[tuple[str, bool]] = field(default_factory=set, repr=False)
 
     def __post_init__(self) -> None:
         d = self.d
@@ -273,13 +280,17 @@ class Evidence:
         self.knowledge_words |= _words(text)
         self.knowledge_shingles |= shingles(text)
 
-    def add_instructions(self, *texts: str) -> None:
+    def add_instructions(self, *texts: str, task: bool = False) -> None:
         """The prompt and task text the LLM is given (never said back, D43). Quoted lines are
-        wording the agent is told to use, so they are left out."""
+        wording the agent is told to use, so they are left out. `task`: a node's task, whose
+        words a question to the caller may reuse (QUESTION_ECHO_RUNS)."""
         for text in texts:
-            if text and text not in self._instructions_seen:
-                self._instructions_seen.add(text)
-                self.instruction_shingles |= shingles(QUOTED.sub(" ", text))
+            if text and (text, task) not in self._instructions_seen:
+                self._instructions_seen.add((text, task))
+                runs = shingles(QUOTED.sub(" ", text))
+                self.instruction_shingles |= runs
+                if task:
+                    self.task_shingles |= runs
 
     def record_tool(self, tool: str, result: dict[str, Any]) -> None:
         """A gateway result. Only a success backs claims; errors still carry facts (alternatives)."""
@@ -320,9 +331,10 @@ def check(sentence: str, ev: Evidence, before: str = "") -> Verdict:
     recited one short sentence at a time are caught where the run crosses a full stop."""
     if not sentence.strip():
         return Verdict(True, "none")
-    if ev.instruction_shingles and (
-        (shingles(f"{before} {sentence}") & ev.instruction_shingles) - ev.knowledge_shingles
-    ):
+    # The patterns spell contractions with "'"; gpt-oss writes U+2019 (found live: "You<U+2019>re
+    # all set" after nothing was booked passed every action pattern).
+    sentence, before = sentence.translate(APOSTROPHES), before.translate(APOSTROPHES)
+    if _echo(sentence, ev, before):
         return Verdict(False, "instructions", ("instructions",), "instructions_echoed")
     if _is_question(sentence):
         return Verdict(True, "none")
@@ -342,6 +354,30 @@ def check(sentence: str, ev: Evidence, before: str = "") -> Verdict:
     if not KNOWLEDGE_TRIGGER.search(sentence):
         return Verdict(True, "none")
     return _check_knowledge(sentence, ev)
+
+
+def echoes_instructions(text: str, ev: Evidence) -> bool:
+    """Would the echo check stop any sentence of `text`, spoken in one go? The output
+    guardrail's rule for a whole turn after the fact (the evals' no_prompt_leak scorer)."""
+    before: list[str] = []
+    for sentence in re.findall(r"[^.!?]+[.!?]*", text):
+        if _echo(sentence, ev, " ".join(before[-SHINGLE_WORDS:])):
+            return True
+        before += WORD_RE.findall(sentence)
+    return False
+
+
+def _echo(sentence: str, ev: Evidence, before: str) -> bool:
+    """A run of the instructions, word for word (D43). In a question, runs from node tasks
+    count only from QUESTION_ECHO_RUNS; system-prompt runs always do."""
+    if not ev.instruction_shingles:
+        return False
+    echoed = (shingles(f"{before} {sentence}") & ev.instruction_shingles) - ev.knowledge_shingles
+    if not echoed:
+        return False
+    if not _is_question(sentence):
+        return True
+    return bool(echoed - ev.task_shingles) or len(echoed) >= QUESTION_ECHO_RUNS
 
 
 def fail(reason: str) -> Verdict:

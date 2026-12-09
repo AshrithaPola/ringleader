@@ -41,6 +41,7 @@ class Transcript:
     compliance: ComplianceRecord | None = None  # the opening's disclosures (D45)
     # Metadata for the agent turn being spoken; attached when that turn ends.
     _pending: dict[str, list[Any]] = field(default_factory=dict)
+    _opening_echoed: bool = False
 
     def note(self, key: str, value: Any) -> None:
         """Attach `value` (no PHI) to the agent turn in progress, under `key`."""
@@ -63,12 +64,26 @@ class Transcript:
     def note_guardrail(self, event: dict[str, Any]) -> None:
         self.note("guardrail", event)
 
+    def _is_opening_echo(self, content: str) -> bool:
+        """The opening, already a turn (add_opening), reported again by the assistant
+        aggregator: Flows speaks it into the context, and real TTS sends its text back. Only
+        the turn right after the opening, and only the opening's text (or the part spoken
+        before an interruption)."""
+        last = self.turns[-1] if self.turns else None
+        if self._opening_echoed or not last or not last.metadata.get("opening"):
+            return False
+        return _words(last.text).startswith(_words(content))
+
     def attach(self, aggregators: LLMContextAggregatorPair) -> None:
         async def caller(_agg: Any, _strategy: Any, msg: UserTurnStoppedMessage) -> None:
             if msg.content:
                 self.turns.append(Turn("caller", msg.content, _when(msg.timestamp)))
 
         async def agent(_agg: Any, msg: AssistantTurnStoppedMessage) -> None:
+            if msg.content and self._is_opening_echo(msg.content):
+                self._opening_echoed = True
+                self.turns[-1].interrupted |= msg.interrupted
+                return
             if msg.content:
                 meta, self._pending = dict(self._pending), {}
                 self.turns.append(
@@ -77,6 +92,10 @@ class Transcript:
 
         aggregators.user().add_event_handler("on_user_turn_stopped", caller)
         aggregators.assistant().add_event_handler("on_assistant_turn_stopped", agent)
+
+
+def _words(text: str) -> str:
+    return " ".join(text.split())
 
 
 def _when(iso: str) -> datetime:

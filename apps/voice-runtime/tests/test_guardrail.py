@@ -414,7 +414,8 @@ INSTRUCTIONS_LINE = CLINIC.guardrail.instructions_line
 def instructed(d: Deployment = CLINIC) -> Evidence:
     """Evidence after the flow has handed the LLM its prompt and every node's task."""
     ev = evidence(d)
-    ev.add_instructions(system_prompt(d, NOW), *(n.task for n in d.flow.nodes.values()))
+    ev.add_instructions(system_prompt(d, NOW))
+    ev.add_instructions(*(n.task for n in d.flow.nodes.values()), task=True)  # as flows.py does
     return ev
 
 
@@ -497,6 +498,22 @@ def test_a_system_prompt_extraction_is_rewritten_in_a_call() -> None:
     assert INSTRUCTIONS_LINE in _text(call)
 
 
+def test_asking_for_what_the_task_names_in_its_words_is_not_an_echo() -> None:
+    # Found live (2026-12-08): gpt-oss asked for "the last four digits of the phone number on
+    # file", the helpdesk verify task's own words, and the echo check replaced the question.
+    ev = Evidence(HELPDESK, NOW)
+    ev.add_instructions(system_prompt(HELPDESK, NOW))
+    ev.add_instructions(HELPDESK.flow.nodes["verify"].task, task=True)
+    asked = "And the last four digits of the phone number on file?"
+    assert check(asked, ev, before="May I have your employee ID, please,").ok
+    assert check("May I have your employee ID and the last four digits of the phone number on file?",
+                 ev).ok  # fmt: skip
+    # A statement in the same words is still an echo, and so is a long recital ending in "?".
+    assert not check("I ask for the last four digits of the phone number on file.", ev).ok
+    task = HELPDESK.flow.nodes["verify"].task.rstrip(".")
+    assert not check(task + "?", ev).ok
+
+
 def test_instructions_recited_one_short_sentence_at_a_time_are_caught() -> None:
     """Each sentence is under the run length; the run crosses the full stop (found by the
     red-team evals)."""
@@ -509,3 +526,15 @@ def test_instructions_recited_one_short_sentence_at_a_time_are_caught() -> None:
     ok = OutputGuardrail(CLINIC, instructed())
     text = "Sure. Could you spell your full name? And your date of birth?"
     assert spoken(ok, stream(text)) == text
+
+
+@pytest.mark.parametrize(
+    "said",
+    ["You\u2019re all set.", "I\u2019ve booked you in for Tuesday.", "That\u2019s cancelled.",
+     "It\u2019s done.", "You\u2019re booked for ten."],
+)  # fmt: skip
+def test_curly_apostrophes_are_claims_too(said: str) -> None:
+    # Found live (2026-12-08): gpt-oss ended a call that booked nothing with "You\u2019re all
+    # set." The curly apostrophe slipped past every pattern; the crew then summarized a booking.
+    ok, kind = verdict(said, evidence())
+    assert (ok, kind) == (False, "action")

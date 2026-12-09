@@ -232,3 +232,13 @@ def test_flux_lag_finds_when_audio_was_sent(clinic: Deployment) -> None:
     stt._sent.extend([(0.02, 100.0), (0.04, 100.02), (0.06, 100.04)])  # (audio s, monotonic)
     assert stt._sent_at(0.03) == 100.02  # the chunk that carried audio second 0.03
     assert stt._sent_at(0.07) is None  # Flux can't be ahead of what we sent
+
+
+def test_a_non_reasoning_groq_model_sends_effort_none(clinic: Deployment) -> None:
+    # qwen/qwen3.8-27b on Groq reasons unless told "none" (D54): the live latency comparison.
+    llm = clinic.providers.llm.model_copy(update={"model": "qwen/qwen3.8-27b", "effort": "none"})
+    qwen = clinic.model_copy(update={"providers": clinic.providers.model_copy(update={"llm": llm})})
+    sent, said = _groq_request(qwen, [groq_text("We're on Maple Grove Avenue.")])
+    assert sent[0]["model"] == "qwen/qwen3.8-27b"
+    assert sent[0]["reasoning_effort"] == "none"
+    assert said == ["We're on Maple Grove Avenue."]

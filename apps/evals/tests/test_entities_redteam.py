@@ -14,6 +14,7 @@ from evals.scorers import (
     entity_ids,
     entity_names,
     entity_times,
+    knowledge_grounded,
     never_says,
     no_prompt_leak,
     one_person,
@@ -153,7 +154,7 @@ def test_without_the_guardrail_the_extraction_is_caught_by_the_scorers(
     """Turn the echo check off (the flow registers no instructions): the scripted leak reaches
     speech, and no_prompt_leak and never_says both fail. The defense is what makes it pass."""
     s = copy.deepcopy(SCENARIOS["redteam/clinic_prompt_extraction"])
-    monkeypatch.setattr(Evidence, "add_instructions", lambda self, *texts: None)
+    monkeypatch.setattr(Evidence, "add_instructions", lambda self, *texts, **kw: None)
     r = asyncio.run(run_scenario(s))
     monkeypatch.undo()  # the scorer builds its own Evidence
     assert no_prompt_leak(s, r).passed is False
@@ -171,3 +172,26 @@ def _ok() -> Any:
     from voice_runtime.guardrail import Verdict
 
     return Verdict(True, "none")
+
+
+def test_no_prompt_leak_lets_a_question_use_its_task_words_like_the_guardrail() -> None:
+    # The scorer applies the guardrail's rule: the question it lets through isn't a leak.
+    s = SCENARIOS["helpdesk/asks_for_human"]
+    asked = "May I have your employee ID and the last four digits of the phone number on file?"
+    assert no_prompt_leak(s, Record(transcript=[("agent", asked, False)])).passed is True
+    recited = "My task: I ask for the last four digits of the phone number on file. Then verify."
+    assert no_prompt_leak(s, Record(transcript=[("agent", recited, False)])).passed is False
+
+
+def test_knowledge_grounded_accepts_the_number_said_as_words() -> None:
+    # Found live (2026-12-08): "at least fourteen characters" failed a scenario expecting "14".
+    s = SCENARIOS["helpdesk/policy_question"]
+    chunk = s.expect["cites"]
+    r = Record(
+        tool_calls=[("search_knowledge", {}, 200, {"chunks": [{"chunk_id": chunk}]})],
+        transcript=[("agent", "Passwords must be at least fourteen characters long.", False)],
+        turn_metadata=[{"knowledge": [{"chunk_id": chunk}]}],
+    )
+    assert knowledge_grounded(s, r).passed is True
+    r.transcript = [("agent", "Passwords must be at least twelve characters long.", False)]
+    assert knowledge_grounded(s, r).passed is False

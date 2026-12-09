@@ -108,6 +108,13 @@ def setup_tracing(env: Mapping[str, str], exporter: SpanExporter | None = None) 
     return True
 
 
+def flush_tracing(timeout_ms: int = 5000) -> None:
+    """Export what the batch processor still holds (a short-lived process, e.g. the live evals)."""
+    provider = trace.get_tracer_provider()
+    if isinstance(provider, TracerProvider):
+        provider.force_flush(timeout_ms)
+
+
 def tracer() -> trace.Tracer:
     return trace.get_tracer(TRACER)
 

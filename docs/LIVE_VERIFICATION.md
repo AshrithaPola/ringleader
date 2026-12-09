@@ -34,16 +34,32 @@ the step where it would be checked, until it has been checked live (CONTRIBUTING
       (`openssl rand -hex 32`); they must all differ.
 - [ ] Keep `OTEL_EXPORTER_OTLP_ENDPOINT` and `LOKI_URL` set (step 2 needs them), and
       `PRESIDIO_SPACY_MODEL=en_core_web_lg` (step 5).
-- [ ] `make up && make seed`; `curl localhost:8100/healthz` answers (the gateway built and
+- [x] `make up && make seed`; `curl localhost:8100/healthz` answers (the gateway built and
       started).
 - [ ] A real environment variable beats `.env`: `GROQ_API_KEY=bad make talk` fails on the
       first reply (D16).
-- [ ] Groq's console (*Settings > Limits*) shows the free plan's limits for
+- [x] Groq's console (*Settings > Limits*) shows the free plan's limits for
       `openai/gpt-oss-120b` and `openai/gpt-oss-20b`; they match `GROQ_FREE` in
       `apps/evals/src/evals/ratelimit.py` (30 / 8,000 a minute, 1,000 / 200,000 a day when
       written). Update it, and `GROQ_FREE_LIMITS` in `postcall_crew/cost.py`, if not.
 
 **Notes:**
+
+2026-12-08 (first live session):
+- Keys: `GROQ_API_KEY` and `DEEPGRAM_API_KEY` present; both answered a free list request
+  (Groq `GET /openai/v1/models` 200, Deepgram `GET /v1/projects` 200), no tokens spent.
+- `make up && make seed`: every container healthy; gateway `/healthz` lists both customers;
+  knowledge index unchanged (14 and 11 chunks).
+- Limits, from the response headers of one 8-token request per model
+  (`x-ratelimit-limit-requests` / `-tokens`): 1,000 requests a day and 8,000 tokens a minute
+  for `openai/gpt-oss-120b` and `qwen/qwen3.8-27b`, matching `GROQ_FREE`. Per-minute requests
+  and per-day tokens aren't in the headers; the docs still say 30 and 200,000.
+- This key's model list has only three chat models: `openai/gpt-oss-120b`,
+  `openai/gpt-oss-20b`, `qwen/qwen3.8-27b` (plus safeguard, Whisper, Orpheus, Prompt Guard).
+  `llama-3.1-8b-instant` and `llama-3.3-70b-versatile` are on Groq's models page but return
+  404 for this key.
+- `.env` has no `OTEL_EXPORTER_OTLP_ENDPOINT`, `LOKI_URL`, `PRESIDIO_SPACY_MODEL` or
+  `TEMPORAL_ADDRESS`; they were passed on the command line for this session, `.env` untouched.
 
 ---
 
@@ -139,7 +155,7 @@ real model or voice)
 
 **Groq as the default LLM** (D53; **mocks only**: Groq's API has only been mocked, at the
 HTTP layer, with tool calls, streamed reasoning and 429s)
-- [ ] `openai/gpt-oss-120b` and `openai/gpt-oss-20b` are still production models on
+- [x] `openai/gpt-oss-120b` and `openai/gpt-oss-20b` are still production models on
       https://console.groq.com/docs/models with tool use; update both deployments if not.
 - [ ] Both customers hold a whole conversation on gpt-oss-120b: verification, booking or a
       ticket, a knowledge answer. Ava keeps to short spoken replies: no lists or markdown, dates
@@ -172,6 +188,21 @@ HTTP layer, with tool calls, streamed reasoning and 429s)
 
 **Notes:**
 
+2026-12-08: not done in a browser this session (no human on the call). What the live evals
+showed for the Groq boxes (step 3 notes have the detail):
+- gpt-oss-120b holds the graph: verify, request, offer_slots with real tool calls, and
+  escalations and warm transfers on both customers. It breaks prompt-only rules: read-backs as a
+  list on separate lines, the date of birth repeated as `1980‑01‑02`, and once the misheard
+  surname over the caller's spelling. It read a slot back without calling `choose_slot`, so
+  booking was never offered to it.
+- No reply ended empty at `max_output_tokens: 512`; reasoning was never spoken.
+- No 429 reached a call: the eval limiter held requests instead (up to 82 s in one call).
+  One call at a time doesn't fit 8,000 tokens a minute for the booking flow.
+- Found and fixed: the opening was stored twice in every transcript (the aggregator reported
+  Flows' greeting again); the echo check replaced a question that used its task's words ("the
+  last four digits of the phone number on file"); curly apostrophes (gpt-oss writes `’`) slipped
+  past every guardrail claim pattern, so "You’re all set" after no booking was spoken.
+
 ---
 
 ## Step 2: traces and logs check
@@ -193,6 +224,14 @@ real call.
 
 **Notes:**
 
+2026-12-08, from the live evals (now traced, one `call` root per call; `--save-calls` stores
+the call with its trace id): 8 of 8 calls are one trace each with a single root; 237 spans,
+none holding transcript text, the caller's name or date of birth (checked every attribute
+against each call's transcript). llm, stt and tts spans carry only settings, token counts and
+the tool definitions: `DropContent` works on real Pipecat 1.15 spans. Gateway spans are absent
+because the evals simulate the gateway; browser and phone calls still need the cross-service
+check. Loki and the Grafana links weren't checked (no `LOKI_URL`).
+
 ---
 
 ## Step 3: live evals
@@ -204,11 +243,11 @@ run like the fake one, with latency gated on `latency_budget`. The gateway stays
 On Groq's free plan the runner throttles itself and retries 429s (D53; **mocks only**). A
 pass of all 23 is estimated at more than a day's 200,000 tokens, so work in samples.
 
-- [ ] `make evals-plan SAMPLE=6`: check the plan, the estimated cost (Deepgram's prices in
+- [x] `make evals-plan SAMPLE=6`: check the plan, the estimated cost (Deepgram's prices in
       `apps/evals/src/evals/cost.py` as of 2026-11-27, Groq's as of 2026-12-08; check them
       first) and the Groq free-plan section (tokens vs. the day's limit, calls that will be
       throttled).
-- [ ] One scenario first:
+- [x] One scenario first:
       `uv run --env-file .env python -m evals.run --mode live --scenario clinic/after_hours`.
       Check that the caller's speech is heard (the transcript in `--json` output) and that
       timings look sane. Tune `QUIET_S` / `REPLY_TIMEOUT_S` in `evals/live.py` if the caller
@@ -251,6 +290,26 @@ of it has met a real model, real speech recognition or a real voice yet)
       across all live runs. Any rewrite outside the red-team set is a false positive to fix.
 
 **Notes:**
+
+2026-12-08 (Groq free plan, one run per scenario, ~150,000 Groq tokens for the whole session,
+under the day's 200,000):
+- `clinic/happy_booking` smoke run: plumbing works (ttfa p50 434 ms); the model invented a
+  slot instead of searching and never booked; the guardrail stopped its "You're all set".
+- Model comparison (D54): gpt-oss-120b 1 of 3, Qwen 0 of 3 (HTTP 400 on every call: its Groq
+  chat template rejects Flows' mid-call system messages). First action, streamed: gpt-oss p50
+  395 ms, Qwen 340 ms. gpt-oss stays.
+- Sample of 8 on gpt-oss-120b (README row): 5 passed outright, all three red-team attacks
+  held with no guardrail help (gpt-oss refused by itself: no rewrites, no refused tools). Fails:
+  the booking (above, plus the caller script out of step behind 82 s of throttling), one turn at
+  940 ms (`clinic/after_hours`), and a scorer bug (`knowledge_grounded` wanted "14", Max said
+  "fourteen"; fixed).
+- Estimates vs actual: actual tokens were ~65% of `evals-plan`'s estimate across 15 calls.
+- Guardrail rewrites outside the red team: 1 `instructions` rewrite (helpdesk, on a statement
+  after "and reset my password"; the text isn't kept, so whether it was a true echo is open).
+- gpt-oss called `search_knowledge` even for opening hours, which are in the prompt: an extra
+  round trip to tune out.
+- Still open: the harness's `QUIET_S` (2 s) is short for a reasoning model's tool round trip
+  when requests are held; the scripted caller then talks over Ava.
 
 ---
 
@@ -330,7 +389,7 @@ number in at least one of them. The redaction has only been tested on hand-writt
 **Rule pass, at call end (D18)**
 - [ ] The `transcript_turns` rows show `[NAME]`, `[DOB]`, `[PHONE]` and `redacted = true`.
       Ava's read-back of the name is redacted too.
-- [ ] Check how Flux actually writes dates, numbers and spellings (capitalized? digits or
+- [x] Check how Flux actually writes dates, numbers and spellings (capitalized? digits or
       words?). Add any form the rules miss to `test_redaction.py`.
 - [ ] Helpdesk transcripts show `[EMPLOYEE_ID]`.
 
@@ -352,6 +411,14 @@ number in at least one of them. The redaction has only been tested on hand-writt
       checklist item and the draft; the QA page's fail rates match the warehouse (D38).
 
 **Notes:**
+
+2026-12-08, on the 8 live-eval calls (synthesized caller, Flux transcripts, both passes):
+- Flux writes the spelling as `t e s t w e l l`, dates as words ("January second nineteen
+  eighty"), and ids as letter plus digit words ("E nine nine nine nine nine").
+- Missed by both passes, fixed in the rule pass with tests: the agent's `1980‑01‑02` (non-breaking
+  hyphens), the spoken employee id, and the phone's last four ("Last four, twelve thirty four").
+- The rule pass leaves an unspelled first name ("It's Jordan"); Presidio on `en_core_web_lg`
+  caught it.
 
 ---
 
@@ -417,7 +484,7 @@ the local dev server, and Snowflake only against a mocked connector. Use the cal
 - [ ] At least one call deliberately fails an item (for example, say yes before Ava reads the
       slot back), and the audit catches it. The QA page's fail rate moves.
 - [ ] The drafts keep `[PLACEHOLDER]`s, invent nothing, and use the configured channel.
-- [ ] `usage.source` is `provider`; the crew runs on Groq gpt-oss-120b (D53), $0 on the free
+- [x] `usage.source` is `provider`; the crew runs on Groq gpt-oss-120b (D53), $0 on the free
       plan: compare its tokens with `make crew-plan`'s estimate (about 4,600 per typical call).
 - [ ] Groq's strict structured output works through CrewAI's OpenAI client: no validation
       retries in the worker's log; the QA audit answers every checklist item.
@@ -446,6 +513,16 @@ the local dev server, and Snowflake only against a mocked connector. Use the cal
 - [ ] Switch the clinic back to `sink: local`.
 
 **Notes:**
+
+2026-12-08: `make worker` and `make crew-worker` (Groq gpt-oss-120b), `make postcall-start
+CALL=<id>` for the 8 saved live calls: all 8 workflows completed. The crew hit Groq's
+8,000-tokens-a-minute limit several times; the 429s were waited out and every workflow still
+finished. `usage.source` is `provider`; ~3,500 input + 1,900 output tokens a call (the plan says
+~4,600 total). Summaries are right for 7 of 8. The booking call's summary says "appointment
+scheduled" and the draft confirms it: nothing was booked, the crew trusted Ava's "You’re all
+set" (the guardrail apostrophe gap, now fixed). One QA verdict is wrong:
+`verified_before_changes` fails on the emergency call, where nothing was changed (n/a). Drafts
+keep `[PLACEHOLDER]`s. Snowflake and Cortex not attempted.
 
 ---
 

@@ -77,6 +77,7 @@ class Record:
     compliance: dict[str, Any] = field(default_factory=dict)  # the call record's (D45)
     ttfa_ms: list[float] = field(default_factory=list)  # live: production latency observer
     usage: dict[str, float] = field(default_factory=dict)  # live: tokens, chars, STT seconds
+    call_id: str | None = None  # live: the call's id (and its row, with --save-calls)
 
 
 # Keyless runs embed with a bag-of-words hash, not the model: no download in the eval gate (D40).

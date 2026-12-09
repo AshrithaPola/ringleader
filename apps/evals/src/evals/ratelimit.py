@@ -48,6 +48,8 @@ class Limits:
 GROQ_FREE = {
     "openai/gpt-oss-120b": Limits(rpm=30, tpm=8_000, rpd=1_000, tpd=200_000),
     "openai/gpt-oss-20b": Limits(rpm=30, tpm=8_000, rpd=1_000, tpd=200_000),
+    # Preview model, compared live for latency (D54); limits from its response headers.
+    "qwen/qwen3.8-27b": Limits(rpm=30, tpm=8_000, rpd=1_000, tpd=200_000),
 }
 
 Sleep = Callable[[float], Awaitable[None]]
