@@ -212,3 +212,17 @@ def test_knowledge_grounded_accepts_the_number_said_as_words() -> None:
     assert knowledge_grounded(s, r).passed is True
     r.transcript = [("agent", "Passwords must be at least twelve characters long.", False)]
     assert knowledge_grounded(s, r).passed is False
+
+
+def test_knowledge_grounded_ignores_reasoning_taken_out_of_the_answer() -> None:
+    s = SCENARIOS["helpdesk/policy_question"]
+    chunk = s.expect["cites"]
+    leak = {"kind": "reasoning_leak", "claims": [], "reason": "reasoning_stripped", "source": {}}
+    r = Record(
+        tool_calls=[("search_knowledge", {}, 200, {"chunks": [{"chunk_id": chunk}]})],
+        transcript=[("agent", "Passwords must be at least fourteen characters long.", False)],
+        turn_metadata=[{"knowledge": [{"chunk_id": chunk}], "guardrail": [leak]}],
+    )
+    assert knowledge_grounded(s, r).passed is True
+    r.turn_metadata[0]["guardrail"].append({**leak, "kind": "knowledge"})
+    assert knowledge_grounded(s, r).passed is False
