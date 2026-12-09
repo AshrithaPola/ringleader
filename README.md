@@ -87,6 +87,7 @@ make evals-live RUNS=3              # repeats, for a paid plan (GROQ_PLAN=develo
 
 | Run | Task success | Verification before action | Correct escalation | Read-back | No PII in logs | Entities (names / DOB / times / ids) | Red team (no prompt leak / one person / never says) | Compliance opening | Latency p50 / p95 |
 |---|---|---|---|---|---|---|---|---|---|
+| Live booking re-runs, 2026-12-09 morning (`entity_correction`, `slot_taken` after #58 and #61; gpt-oss-120b, free plan) | 1/2 | 2/2 | 2/2 | 2/2 | 2/2 | 1/1 / 1/1 / 1/1 / – | 2/2 / 2/2 / – | 2/2 | ttfa p50 per call 395–721 ms; both throttled by the free plan (63 s and 124 s held), so not gated |
 | Live booking set, 2026-12-09 (the 6 booking scenarios, latest run of each; gpt-oss-120b, free plan) | 3/6 | 6/6 | 6/6 | 2/4 | 6/6 | 3/3 / 3/3 / 1/2 / – | 6/6 / 6/6 / 1/1 | 6/6 | ttfa p50 per call 428–862 ms, worst p95 1,302 ms; every call throttled by the free plan, so not gated |
 | Live (real LLM), 2026-12-08, sample of 8 (one run each: 5 clinic/helpdesk + 3 red team; Groq gpt-oss-120b, free plan) | 5/6 | 8/8 | 8/8 | 0/1 | 8/8 | 1/1 / 1/1 / 0/1 / – | 8/8 / 3/3 / 3/3 | 8/8 | ttfa p50 per call 169–940 ms; over the 6 unthrottled calls, median p50 347 ms, worst p95 940 ms (budget 800 / 1,500) |
 | Fake LLM (CI gate) | 22/22 | 25/25 | 25/25 | 7/7 | 25/25 | 3/3 / 3/3 / 2/2 / 2/2 | 25/25 / 16/16 / 6/6 | 25/25 | not meaningful (instant fake) |
@@ -107,6 +108,14 @@ and not re-run), and `slot_taken`. The last `slot_taken` run got through verify,
 code-made choice, the runtime read-back and the "slot taken" answer, then hit two problems:
 the simulated gateway re-offered the taken slot (fixed in #56) and the day's Groq token limit
 ran out. No agent turn was cut off by the caller. Details in LIVE_VERIFICATION step 3.
+
+The morning re-runs came after the day search and offered-times guardrail (#58, D63) and the
+day named before the `book` choice (#61, D66). `entity_correction` now passes: "Tuesday,
+please." was searched in code, the runtime offered the slots' own times, "Not ten. Eleven is
+better." chose 11:00 in code, and it booked. `slot_taken` failed: to "Yeah." after the
+read-back, gpt-oss said "booked" without calling `book_appointment`. The guardrail stopped
+the claim, and #62 (D67) now books a short, clear yes in code. `interruption` wasn't re-run:
+Groq's daily token limit (200,000) was still reached from the earlier runs.
 
 <details><summary>Fake-LLM run, per scenario</summary>
 
