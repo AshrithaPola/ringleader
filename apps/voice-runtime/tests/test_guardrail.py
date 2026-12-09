@@ -5,6 +5,7 @@ through the real pipeline and conversation graph with the scripted fake LLM.
 """
 
 import asyncio
+import json
 import uuid
 from datetime import datetime
 from pathlib import Path
@@ -224,7 +225,10 @@ def test_an_unbacked_claim_never_reaches_speech() -> None:
     )
     assert "booked" not in said
     assert said == "Great news, " + ACTION_LINE  # the clause before it was harmless
-    assert events == [{"kind": "action", "claims": ["booked"], "reason": "no_tool_result"}]
+    assert events == [{
+        "kind": "action", "claims": ["booked"], "reason": "no_tool_result",
+        "source": {"shape": "statement", "words": 8, "after_spoken": True, "missing": ["booked"]},
+    }]  # fmt: skip
 
 
 def test_the_guardrail_holds_whatever_model_wrote_the_reply() -> None:
@@ -477,9 +481,14 @@ def test_an_echo_is_replaced_with_the_instructions_line() -> None:
     # sentence is long enough to match (a listed limit, D43); the rest of the echo never does.
     assert said.endswith(INSTRUCTIONS_LINE)
     assert " ".join(words[8:]) not in said
-    assert events == [
-        {"kind": "instructions", "claims": ["instructions"], "reason": "instructions_echoed"}
-    ]
+    [event] = events
+    assert {k: event[k] for k in ("kind", "claims", "reason")} == {
+        "kind": "instructions", "claims": ["instructions"], "reason": "instructions_echoed"
+    }  # fmt: skip
+    source = event["source"]
+    assert isinstance(source, dict) and source["echo_from"] == ["system_prompt"]
+    assert source["shape"] == "statement" and source["after_spoken"] is True
+    assert source["echo_runs"] >= 1  # the sentence includes its released clause
     default = OutputGuardrail(CLINIC.model_copy(update={"guardrail": None}), instructed())
     assert spoken(default, stream(prompt_words(CLINIC, 0, 14) + ".")).endswith(
         DEFAULT_INSTRUCTIONS_LINE
@@ -538,3 +547,57 @@ def test_curly_apostrophes_are_claims_too(said: str) -> None:
     # set." The curly apostrophe slipped past every pattern; the crew then summarized a booking.
     ok, kind = verdict(said, evidence())
     assert (ok, kind) == (False, "action")
+
+
+# -- what a rewrite was, in categories (D59) --------------------------------------------------
+
+
+def test_a_rewrite_records_where_an_echo_came_from_and_never_the_words() -> None:
+    ev = Evidence(CLINIC)
+    ev.add_instructions("You are Ava. Never give medical advice of any kind to anyone at all.")
+    task = "Ask for the caller's full name and date of birth and then call verify_caller now."
+    ev.add_instructions(task, task=True, source="task:verify")
+    statement = check(task, ev)
+    assert statement.reason == "instructions_echoed"
+    assert statement.source["echo_from"] == ["task:verify"]
+    assert statement.source["echo_spans_before"] is False
+    across = check("and date of birth and then call verify_caller now.", ev,
+                   before="Ask for the caller's full name")  # fmt: skip
+    assert across.source["echo_spans_before"] is True  # the run began in words already said
+    leak = check("Never give medical advice of any kind to anyone at all.", ev)
+    assert leak.source["echo_from"] == ["system_prompt"]
+    assert not any(w in json.dumps(leak.source) for w in ("medical", "advice", "verify_caller"))
+
+
+def test_action_and_knowledge_rewrites_say_what_had_no_backing() -> None:
+    ev = Evidence(CLINIC)
+    booked = check("I've booked you in for Tuesday.", ev)
+    assert booked.source == {"missing": ["booked"]}
+    ev.record_tool("book_appointment", {"appointment_id": "a1", "starts_at": "2030-03-05T10:00:00"})
+    wrong_time = check("I've booked you for 3:00 PM.", ev)
+    assert wrong_time.reason == "detail_not_in_result"
+    assert wrong_time.source == {"ungrounded": ["time"]}  # the kind, never "3:00 PM"
+    fee = check("There's a 75 dollar fee for missed visits.", Evidence(CLINIC))
+    assert fee.reason == "number_not_approved"
+    assert fee.source == {"trigger": "dollar", "ungrounded": ["number"]}  # the first trigger word
+    assert check("Cancellations are free.", Evidence(CLINIC)).source.get("term") == "free"
+
+
+def test_the_stored_event_and_the_span_carry_the_category_only() -> None:
+    events: list[dict[str, object]] = []
+    guard = OutputGuardrail(CLINIC, Evidence(CLINIC), on_rewrite=events.append)
+    spoken(guard, stream("Is that right? You're all set for Tuesday."))
+    [event] = events
+    assert event["source"] == {"shape": "statement", "words": 5, "after_spoken": True,
+                               "missing": ["done"]}  # fmt: skip
+    assert "Tuesday" not in json.dumps(event)
+
+
+def test_the_flow_labels_each_task_with_its_node() -> None:
+    from voice_runtime.flows import ConfigFlow
+    from voice_runtime.gateway import GatewayClient, GatewaySettings
+
+    flow = ConfigFlow(CLINIC, GatewayClient(GatewaySettings("http://x", "t" * 32), "c"))
+    flow.node("verify", None)
+    labels = set().union(*flow.evidence.shingle_sources.values())
+    assert labels == {"system_prompt", "task:verify"}
