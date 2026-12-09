@@ -1973,3 +1973,36 @@ name than the LLM heard isn't caught here (verification fails, and the agent ask
 `test_flows.py` (read-back said by the runtime, booking refused until a yes, spelling over
 the LLM's name), and fake scenarios `clinic/misheard_name` and `clinic/books_without_yes`.
 Not yet verified live: tomorrow's re-run of the booking scenarios (LIVE_VERIFICATION step 3).
+
+## D56. Post-call truth comes from the tool log
+
+**Context.** On the first live session (D54) the agent said "You're all set" with nothing
+booked, and the crew summarized a booking: it read the transcript's promise over the tool
+log, and the follow-up writer never saw the log at all.
+
+**Decision.**
+
+- Each `ToolEvent` the crew gets carries the tool contract's `changes_records` and
+  `backs_claims`, filled by the worker from packages/tool-schema (the crew's environment
+  can't import the catalog). Defaults keep stored payloads loading.
+- Every crew task, the follow-up writer included, gets the tool log and a `<what_happened>`
+  block written in code: the record changes that succeeded (and the claims they back), or
+  "No record was changed in this call", plus attempts that failed.
+- After the crew runs, `postcall_models.grounding` checks the summary's `outcome` and
+  `summary` and the draft's subject and body: a clause stating an action (booked,
+  rescheduled, cancelled, ticket created, reset sent) that no successful tool backs is a
+  contradiction. The result stores `grounding.done` (what the log says changed) and
+  `grounding.contradictions`; the worker logs field and claim names, never text.
+- `CREW_VERSION` is `crew-2`, so re-runs redo calls analysed by the ungrounded crew.
+
+**Trade-offs.** The check flags; it doesn't rewrite the crew's text or retry it (a retry costs
+another crew run; staff review every draft anyway, D34). The claim patterns are per clause with
+a negation and intent list ("wanted to book", "was already booked", "nothing was booked" are
+not claims), so an odd phrasing can slip through or be flagged wrongly; `grounding.done` is
+the field to trust. Not yet shown on the dashboard: that needs a warehouse column.
+
+**Tested.** `test_grounding.py` (claim table, done/facts, contradictions, old results load),
+`test_crew.py` (every task gets the log and facts; a booking claim with a failed booking is
+flagged, the same text with a successful one is not), `test_activities.py` (the worker fills
+the contract's facts).
+
