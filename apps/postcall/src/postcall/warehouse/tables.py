@@ -5,10 +5,14 @@ its tool events. CURATED holds what the crew made of it: summary, QA score, one 
 result, and the follow-up draft. The Snowflake DDL in infra/snowflake/ must declare exactly these
 columns (a test parses it and compares).
 
+Columns added later are added to an existing table too (LocalWarehouse.ensure_schema; for
+Snowflake, the `alter table ... add column if not exists` lines in 01_tables.sql).
+
 Every row carries call_id and customer_id. A load replaces a call's rows in every table inside one
 transaction, so loading the same call twice never duplicates anything.
 """
 
+import json
 from datetime import datetime
 from typing import Literal
 
@@ -38,6 +42,9 @@ TABLES: dict[str, list[tuple[str, Kind]]] = {
         ("ESCALATION_REASON", "text"), ("SENTIMENT", "text"), ("SUMMARY", "text"),
         ("LLM_MODEL", "text"), ("INPUT_TOKENS", "int"), ("OUTPUT_TOKENS", "int"),
         ("COST_USD", "float"), ("USAGE_SOURCE", "text"), ("ANALYZED_AT", "ts"),
+        # The summary or follow-up stating a change no successful tool made (D56), as a JSON
+        # list of flags ("summary.outcome says booked, but ..."): field and claim names only.
+        ("CONTRADICTIONS", "text"),
     ],
     "CURATED.QA_SCORES": [
         ("CALL_ID", "text"), ("CUSTOMER_ID", "text"), ("CREW_VERSION", "text"),
@@ -114,7 +121,7 @@ def rows(load: CallLoad) -> dict[str, list[Row]]:
         out["CURATED.CALL_SUMMARIES"] = [
             (*ids, r.crew_version, s.intent, s.outcome, s.resolved, s.escalation_reason,
              s.sentiment, s.summary, u.model, u.input_tokens, u.output_tokens, u.usd, u.source,
-             load.loaded_at)
+             load.loaded_at, json.dumps(r.grounding.contradictions))
         ]  # fmt: skip
         applicable = sum(ch.result != "n/a" for ch in q.checks)
         out["CURATED.QA_SCORES"] = [

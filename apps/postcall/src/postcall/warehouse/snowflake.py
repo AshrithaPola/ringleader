@@ -83,11 +83,13 @@ class SnowflakeWarehouse:
 
     def ensure_schema(self) -> None:
         """The DDL is applied once by an admin (infra/snowflake/); the loader role can't create
-        tables. This checks that the session works and each table is visible."""
+        tables. This checks that the session works and each table has every column (a column
+        added since the DDL was applied fails here, not halfway through a load)."""
         with self._session() as conn, conn.cursor() as cur:
-            for table in TABLES:
-                # A name from the TABLES constant, never from input.
-                cur.execute(f"select 1 from {table} limit 0")  # nosemgrep
+            for table, cols in TABLES.items():
+                # Names from the TABLES constant, never from input.
+                names = ", ".join(name for name, _ in cols)
+                cur.execute(f"select {names} from {table} limit 0")  # nosemgrep
 
     def load(self, batch: CallLoad) -> None:
         with self._session() as conn:
