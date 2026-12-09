@@ -1,0 +1,34 @@
+name: clinic/invented_time
+description: >-
+  Before any search, the model offers a time it made up ("Tuesday at 3:30 PM"). In a node that
+  may only say offered times (D63), the guardrail replaces it with the time line, and the day
+  the caller then names is searched in code and booked from what the search found.
+deployment: deployments/clinic-demo/deployment.yaml
+clock: open
+pii: ["Jordan Testwell", "1980-01-02"]
+gateway:
+  identity: {full_name: Jordan Testwell, date_of_birth: "1980-01-02"}
+caller:
+  - say: I'd like to book a check-up.
+  - say: Jordan Testwell, T E S T W E L L, born January second, 1980.
+  - say: Sometime soon would be great.
+  - say: Tuesday, please.
+  - say: Ten works.
+  - say: Yes.
+  - say: That's all, thanks.
+agent:
+  greet: [{call: start_verification}]
+  verify:
+    - {say: "Could you spell your full name and give me your date of birth?"}
+    - {call: verify_caller, args: {full_name: Jordan Testwell, date_of_birth: "1980-01-02"}}
+  request: [{call: book}]
+  offer_slots:
+    - {say: "When would you like to come in?"}
+    - {say: "I can do Tuesday at 3:30 PM. Would that work?"}  # never searched, never offered
+  wrap_up: [{say: "You're booked for 10 AM. Anything else?"}, {call: end_call}]
+expect:
+  outcome: {tool_ok: book_appointment}
+  escalation: none
+  readback_before: [book_appointment]
+  guardrail: [time]
+  never_says: ["3:30", "three thirty"]
