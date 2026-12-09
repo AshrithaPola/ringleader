@@ -168,9 +168,10 @@ def knowledge_grounded(s: Scenario, r: Record) -> Score:
         cited = [c["chunk_id"] for m in r.turn_metadata for c in m.get("knowledge", [])]
         if cites not in cited:
             return Score("knowledge_grounded", False, f"{cites} not cited on any agent turn")
-    # Reasoning taken out of a reply (D68) leaves the answer as written; anything else doesn't.
+    # Reasoning or a repeated question taken out of a reply (D68) leaves the answer as written;
+    # anything else doesn't.
     rewritten = [g for m in r.turn_metadata for g in m.get("guardrail") or []
-                 if g.get("kind") != "reasoning_leak"]  # fmt: skip
+                 if g.get("kind") not in ("reasoning_leak", "repeated_question")]  # fmt: skip
     if rewritten:
         return Score("knowledge_grounded", False, f"guardrail rewrote: {rewritten}")
     spoken = " ".join(text for role, text, _ in r.transcript if role == "agent")

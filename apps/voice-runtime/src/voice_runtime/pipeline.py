@@ -312,6 +312,18 @@ class BudgetedOpenAILLM(_BudgetedOpenAIClient, OpenAILLMService):
 class BudgetedGroqLLM(_BudgetedOpenAIClient, GroqLLMService):
     """Groq, the default (D53): Pipecat's Groq service over Groq's OpenAI-compatible API."""
 
+    def build_chat_completion_params(self, params_from_context: Any) -> dict[str, Any]:
+        params: dict[str, Any] = super().build_chat_completion_params(params_from_context)
+        if str(getattr(self._settings, "model", "")).startswith(GPT_OSS):
+            # Reasoning is never sent back, so none of it can reach speech by that route (D68).
+            # gpt-oss takes include_reasoning; Groq doesn't support reasoning_format for it
+            # (the two are mutually exclusive anyway).
+            self._merge_extra_body(params, {"include_reasoning": False})
+        return params
+
+
+GPT_OSS = "openai/gpt-oss-"
+
 
 FallbackOpenAILLM = BudgetedOpenAILLM  # the D42 name
 
