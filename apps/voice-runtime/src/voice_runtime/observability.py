@@ -9,14 +9,9 @@ It excludes the time Flux spends deciding the turn is over and any phone/network
 is the part of the wait this service controls, not everything the caller hears.
 """
 
-import contextlib
 import json
-import queue
+import logging
 import sys
-import threading
-import time
-import urllib.parse
-import urllib.request
 from dataclasses import dataclass
 from typing import Any
 
@@ -33,6 +28,7 @@ from pipecat.frames.frames import (
 from pipecat.observers.base_observer import BaseObserver, FramePushed
 from prometheus_client import Counter, Gauge, Histogram
 
+from postcall_models.loki import LokiPusher
 from voice_runtime.tracing import current_ids
 
 TURN_LATENCY = Histogram(
@@ -116,49 +112,50 @@ def _json_sink(message: Any) -> None:
 
 
 class LokiSink:
-    """Pushes log lines to Loki in small batches from a background thread (D27).
-
-    Best effort: a slow or down Loki drops lines (stdout still has them), never blocks a call.
-    """
+    """Pushes the JSON log lines to Loki in small batches from a background thread (D27, D65),
+    labelled with the process's service. Best effort: a slow or down Loki drops lines (stdout
+    still has them), never blocks a call."""
 
     def __init__(self, url: str, service: str = "voice-runtime", max_queue: int = 10_000) -> None:
-        # urlopen also reads file:// and ftp:// URLs: only an http(s) LOKI_URL is accepted.
-        if urllib.parse.urlsplit(url).scheme not in ("http", "https"):
-            raise ValueError(f"LOKI_URL must be an http(s) URL, not {url!r}")
-        self._url = url.rstrip("/") + "/loki/api/v1/push"
-        self._service = service
-        self._queue: queue.Queue[tuple[str, str]] = queue.Queue(max_queue)
-        threading.Thread(target=self._run, name="loki-sink", daemon=True).start()
+        self.pusher = LokiPusher(url, service, max_queue)  # refuses a non-http(s) URL
 
     def __call__(self, message: Any) -> None:
-        line = json.dumps(log_line(message), default=str)
-        with contextlib.suppress(queue.Full):
-            self._queue.put_nowait((str(time.time_ns()), line))
-
-    def _run(self) -> None:
-        while True:
-            batch = [self._queue.get()]
-            time.sleep(1)
-            while not self._queue.empty() and len(batch) < 1000:
-                batch.append(self._queue.get_nowait())
-            self.push(batch)
-
-    def push(self, batch: list[tuple[str, str]]) -> None:
-        body = {"streams": [{"stream": {"service": self._service}, "values": batch}]}
-        request = urllib.request.Request(
-            self._url, json.dumps(body).encode(), {"Content-Type": "application/json"}
-        )
-        with contextlib.suppress(OSError):
-            # The URL's scheme was checked in __init__ (http or https only).
-            urllib.request.urlopen(request, timeout=3).close()  # nosemgrep
+        self.pusher.put(json.dumps(log_line(message), default=str))
 
 
-def configure_logging(level: str = "INFO", loki_url: str | None = None) -> None:
+class _ToLoguru(logging.Handler):
+    """Stdlib `logging` records (Temporal's SDK, uvicorn) into loguru, so they come out as the
+    same JSON lines, with the trace id, and reach Loki too."""
+
+    def emit(self, record: logging.LogRecord) -> None:
+        level: str | int = record.levelname
+        if level not in ("TRACE", "DEBUG", "INFO", "SUCCESS", "WARNING", "ERROR", "CRITICAL"):
+            level = record.levelno
+
+        def named(r: Any) -> None:  # the stdlib logger's name, not this module's
+            r["name"] = record.name
+
+        logger.patch(named).opt(exception=record.exc_info).log(level, record.getMessage())
+
+
+def configure_logging(
+    level: str = "INFO",
+    loki_url: str | None = None,
+    service: str = "voice-runtime",
+    *,
+    stdlib: bool = False,
+) -> None:
+    """JSON lines on stdout and, with a LOKI_URL, to Loki labelled `service` (D27, D65). Every
+    line logged inside a span carries its trace_id, so Grafana links it to the trace.
+    `stdlib`: also route `logging` records through loguru (the post-call processes, where
+    Temporal's SDK and uvicorn log that way)."""
     # DEBUG in Pipecat logs transcripts and prompts (PHI), so keep production at INFO.
     logger.remove()
     logger.add(_json_sink, level=level)
     if loki_url:
-        logger.add(LokiSink(loki_url), level=level)
+        logger.add(LokiSink(loki_url, service), level=level)
+    if stdlib:
+        logging.basicConfig(handlers=[_ToLoguru()], level=level, force=True)
 
 
 @dataclass
