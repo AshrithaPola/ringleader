@@ -2136,3 +2136,20 @@ reply goes through the usual single retry and escalation, so a stuck model still
 **Tested.** `test_failures.py`: a wrong-tool refusal is retried once with the correction and
 doesn't escalate; a second one falls back to the plain retry; other LLM errors get no note.
 
+## D62. When a spelled name fails verification, the next try is the name as heard
+
+**Context.** D55 made the caller's spelling beat the name the LLM passed, because live the
+whole word was misheard ("Tesswell") while the letters were right. On 2026-12-09 it went the
+other way: the LLM had "Testwell" right, but Flux heard the spelled letters as "t e s d w e l
+l", so verification was sent "Tesdwell" and failed, and the call never left `verify`.
+
+**Decision.** The runtime remembers verification tries that failed in this call. If the
+spelled version of a try has already failed with the same details, and the name as the LLM
+passed it hasn't, the next try uses the name as heard. No extra attempt is spent: the second
+try is the one the LLM makes after asking the caller to check, as before. Trying both names
+in one turn would have spent both of the clinic's two attempts at once, and a caller with a
+wrong date of birth would be locked out before they could correct it.
+
+**Tested.** `test_flows.py`: a failed spelling is followed by the name as heard and the caller
+is verified; once both have failed, the spelling is used again.
+

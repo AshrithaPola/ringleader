@@ -117,6 +117,7 @@ class BaseFlow:
         self._enabled = set(d.tools.enabled)
         # What the caller said, kept only so the briefing's redaction can learn their name.
         self._heard: list[str] = []
+        self._failed: set[tuple[str, str]] = set()  # verification tries that failed (D62)
         # Work that must not run inside the pipeline (see on_caller_turn and _escalate).
         self._tasks: set[asyncio.Task[None]] = set()
         # The caller-number lookup (D41): a task started with the greeting; its result stays
@@ -573,12 +574,18 @@ class ConfigFlow(BaseFlow):
             body = {k: v for k, v in args.items() if k not in fills}
             if entry.get("verifies"):
                 heard = self._heard + _caller_replies(fm)
+                as_heard = dict(body)
                 for field in names:  # the caller's spelling beats what the LLM heard
                     if isinstance(body.get(field), str):
                         spelled = prefer_spelling(body[field], heard)
                         if spelled != body[field]:
                             logger.info("name taken from the caller's spelling", field=field)
                             body[field] = spelled
+                # Spelled letters get misheard too ("t e s d w e l l", found live): once the
+                # spelling has failed with these details, the next try is the name as heard.
+                if _key(tool, body) in self._failed and _key(tool, as_heard) not in self._failed:
+                    logger.info("the spelling didn't verify; trying the name as heard")
+                    body = as_heard
             for field, pick in fills.items():
                 if pick not in fm.state["picked"]:
                     return _result(error=f"Nothing has been chosen for {field} yet."), None
@@ -592,6 +599,8 @@ class ConfigFlow(BaseFlow):
                 if self.on_spoken is not None:
                     self.on_spoken(HOLD_LINE, "hold")
             result = await call_tool(self.client, tool, body)
+            if entry.get("verifies") and result.get("verified") is False:
+                self._failed.add(_key(tool, body))
             self.evidence.record_tool(tool, result)
             self._remember(tool, result, fm)
             if entry.get("verifies"):
@@ -672,6 +681,11 @@ class ConfigFlow(BaseFlow):
             return ("The caller hasn't clearly said yes to the read-back. Ask them to confirm, "
                     "or use another choice if they want something different.")  # fmt: skip
         return None
+
+
+def _key(tool: str, body: Mapping[str, Any]) -> tuple[str, str]:
+    """A verification attempt's details, to know whether this exact try already failed."""
+    return tool, repr(sorted((k, str(v).lower()) for k, v in body.items()))
 
 
 def _caller_replies(fm: FlowManager) -> list[str]:

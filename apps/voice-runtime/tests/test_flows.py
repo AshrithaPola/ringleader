@@ -813,6 +813,39 @@ def test_verification_uses_the_callers_spelling_over_what_the_llm_heard() -> Non
     assert verify and verify[0]["full_name"] == "Jordan Testwell"
 
 
+def test_when_the_spelling_fails_the_next_try_is_the_name_as_heard() -> None:
+    # Live: the LLM heard "Testwell" right, but Flux heard the spelled letters as
+    # "t e s d w e l l", so the spelled name failed. Its next try (the caller asked to check)
+    # uses the name as heard; no extra attempt in between.
+    verify = ("call", "verify_caller", JORDAN)  # "Jordan Testwell"
+    script = {**HAPPY_BOOKING, "verify": [
+        ("say", "Could you spell your name and give your date of birth?"), verify,
+        ("say", "Sorry, that didn't match. Could you check your details?"), verify,
+    ]}  # fmt: skip
+    failed = (200, {"verified": False, "attempts_remaining": 1})
+    call = Call(script, FakeGateway(verify_caller=[failed])).run(
+        "Book me in.", "Jordan Testwell, t e s d w e l l, born Jan 2.", "That's right."
+    )
+    names = [body["full_name"] for tool, body in call.gateway.calls if tool == "verify_caller"]
+    assert names == ["Jordan Tesdwell", "Jordan Testwell"]  # the spelling, then as heard
+    assert call.fm.state["verified"] and "request" in call.nodes()
+
+
+def test_the_same_failed_try_is_not_swapped_when_the_heard_name_failed_too() -> None:
+    verify = ("call", "verify_caller", JORDAN)
+    script = {**HAPPY_BOOKING, "verify": [
+        ("say", "Could you spell your name?"), verify, ("say", "Check please?"), verify,
+        ("say", "One more time?"), verify,
+    ]}  # fmt: skip
+    failed = (200, {"verified": False, "attempts_remaining": 2})
+    call = Call(script, FakeGateway(verify_caller=[failed, failed, failed])).run(
+        "Book me in.", "Jordan Testwell, t e s d w e l l, born Jan 2.", "Yes.", "Yes."
+    )
+    names = [body["full_name"] for tool, body in call.gateway.calls if tool == "verify_caller"]
+    # Spelled, then heard; both failed, so the spelling (the caller's latest word) again.
+    assert names == ["Jordan Tesdwell", "Jordan Testwell", "Jordan Tesdwell"]
+
+
 # -- the caller naming an offered time makes the choice in code (D60) -------------------------
 
 OFFERS_ONLY = {  # the LLM searches and offers, and never calls choose_slot itself
