@@ -263,6 +263,28 @@ def _flow_problems(d: Deployment) -> list[str]:
                     f"{where}.readback: placeholders are {{list.field}}, {{list.field:date}} "
                     "or {list.field:time}"
                 )
+        if node.day_search:
+            search = node.day_search
+            where_s = f"{where}.day_search"
+            if search.tool not in tools:
+                problems.append(f"{where_s}: {search.tool!r} is not one of this node's tools")
+            else:
+                request = _request_fields(search.tool)
+                for field in search.args:
+                    if field not in request:
+                        problems.append(f"{where_s}.args: {search.tool} has no field {field!r}")
+            if "day" not in search.args.values():
+                problems.append(f"{where_s}.args: one field must take the day")
+            results = offers.get(search.offers)
+            if results is None:
+                problems.append(f"{where_s}.offers: no offers list {search.offers!r}")
+            else:
+                if not results.when:
+                    problems.append(f"{where_s}.offers: {search.offers!r} needs `when`")
+                if not any(s.tool == search.tool for s in results.from_):
+                    problems.append(
+                        f"{where_s}.offers: {search.offers!r} takes nothing from {search.tool!r}"
+                    )
         for code, route in (node.on_error or {}).items():
             if not tools:
                 problems.append(f"{where}.on_error: the node has no tools")
