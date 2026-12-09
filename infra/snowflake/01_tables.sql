@@ -61,7 +61,7 @@ create table if not exists CURATED.CALL_SUMMARIES (
     USAGE_SOURCE      varchar,
     ANALYZED_AT       timestamp_tz,
     CONTRADICTIONS    varchar
-) comment = 'The crew's CallSummary, with tokens and cost per call';
+) comment = 'The crew''s CallSummary, with tokens and cost per call';
 -- Added later (D64): a JSON list of summary or follow-up claims no successful tool backs.
 alter table CURATED.CALL_SUMMARIES add column if not exists CONTRADICTIONS varchar;
 

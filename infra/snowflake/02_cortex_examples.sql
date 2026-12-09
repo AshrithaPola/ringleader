@@ -4,6 +4,8 @@
 -- regional availability varies (AI_SENTIMENT is not in AWS eu-west-1 or ap-southeast-2 without
 -- cross-region inference). Every function bills Cortex credits per token: try them on a
 -- LIMIT first. Run as RINGLEADER_ANALYST.
+-- On a trial account every AI_* function below is refused ("not available for trial
+-- accounts", 2026-12-09); Cortex Analyst (03_semantic_view.sql) does work on a trial.
 --
 -- Only redacted text is here, so Cortex never sees PII; [NAME]-style placeholders stay as is.
 
