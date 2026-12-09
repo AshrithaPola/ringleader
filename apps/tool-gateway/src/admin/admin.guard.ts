@@ -5,6 +5,7 @@ import type { GatewayConfig } from "../config.js";
 import { ToolFailure } from "../errors.js";
 import { HttpError } from "../http-error.filter.js";
 import { CONFIG } from "../tokens.js";
+import { requestTraceId } from "../tracing.js";
 
 const digest = (s: string) => createHash("sha256").update(s).digest();
 
@@ -31,7 +32,10 @@ export class AdminTokenGuard implements CanActivate {
     const header = request.headers.authorization ?? "";
     const token = header.startsWith("Bearer ") ? header.slice(7) : "";
     if (token && timingSafeEqual(digest(token), this.expected)) return true;
-    this.log.warn(`rejected ${request.method} ${request.path}: bad or missing admin token`);
+    this.log.warn({
+      msg: `rejected ${request.method} ${request.path}: bad or missing admin token`,
+      trace_id: requestTraceId(request.headers),
+    });
     throw new HttpError(new ToolFailure("unauthorized", "Missing or invalid admin token."));
   }
 }

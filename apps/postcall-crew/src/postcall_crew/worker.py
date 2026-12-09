@@ -5,8 +5,8 @@
 
 Its own process and environment because CrewAI pins pydantic and openai below the platform's.
 Settings: TEMPORAL_ADDRESS (default localhost:7233), TEMPORAL_NAMESPACE, CREW_METRICS_PORT
-(default 9465), OTEL_EXPORTER_OTLP_ENDPOINT (traces), TEMPORAL_PAYLOAD_KEY (required: payloads
-are encrypted, D49).
+(default 9465), OTEL_EXPORTER_OTLP_ENDPOINT (traces), LOKI_URL (logs, with each line's
+trace_id, D65), TEMPORAL_PAYLOAD_KEY (required: payloads are encrypted, D49).
 """
 
 import asyncio
@@ -26,6 +26,9 @@ from postcall_crew.crew import run
 from postcall_crew.llms import FakeLLM, production_llm
 from postcall_models import CREW_ACTIVITY, CREW_TASK_QUEUE, CrewInput, CrewResult
 from postcall_models.codec import CodecConfigError, encrypted_data_converter
+from postcall_models.loki import configure_stdlib_logging
+
+SERVICE = "postcall-crew"
 
 
 def llm_for(inp: CrewInput, env: Mapping[str, str]) -> BaseLLM:
@@ -50,7 +53,7 @@ def setup_tracing(env: Mapping[str, str]) -> None:
     from opentelemetry.sdk.trace import TracerProvider
     from opentelemetry.sdk.trace.export import BatchSpanProcessor
 
-    provider = TracerProvider(resource=Resource.create({"service.name": "postcall-crew"}))
+    provider = TracerProvider(resource=Resource.create({"service.name": SERVICE}))
     url = endpoint.rstrip("/") + "/v1/traces"
     provider.add_span_processor(BatchSpanProcessor(OTLPSpanExporter(endpoint=url)))
     trace.set_tracer_provider(provider)
@@ -71,6 +74,9 @@ async def main(env: Mapping[str, str]) -> None:
         converter = encrypted_data_converter(env)  # payloads are encrypted (D49)
     except CodecConfigError as e:
         sys.exit(f"crew worker: {e}")
+    # JSON lines with the trace id, to Loki too (D65). INFO: CrewAI's DEBUG holds prompts.
+    configure_stdlib_logging(SERVICE, env.get("LOG_LEVEL", "INFO"),
+                             env.get("LOKI_URL", "").strip() or None)  # fmt: skip
     setup_tracing(env)
     port = env.get("CREW_METRICS_PORT", "9465")
     rt = Runtime(

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { CATALOG, TOOL_NAMES, validatorFor } from "../../src/contract.js";
 import { redactRequest } from "../../src/redact.js";
 import { requestHash } from "../../src/tools/handlers.js";
@@ -77,5 +77,48 @@ describe("JsonLogger", () => {
     const line = context.with(trace.setSpan(ROOT_CONTEXT, span), () => logger.line("warn", "x", "auth"));
     expect(line.trace_id).toBe("4bf92f3577b34da6a3ce929d0e0e4736");
     expect(line).toMatchObject({ level: "WARN", logger: "auth", msg: "x", service: "tool-gateway" });
+  });
+
+  it("takes the trace a message names when no span is active (D65)", async () => {
+    const { JsonLogger } = await import("../../src/logging.js");
+    const logger = new JsonLogger(undefined, "tool-gateway");
+    const line = logger.line("warn", { msg: "rejected", trace_id: "4bf92f3577b34da6a3ce929d0e0e4736" }, "auth");
+    expect(line).toMatchObject({ msg: "rejected", trace_id: "4bf92f3577b34da6a3ce929d0e0e4736" });
+    expect(logger.line("warn", { msg: "no trace" }).trace_id).toBeUndefined();
+  });
+
+  it("pushes to Loki labelled by service, with each line's JSON (D65)", async () => {
+    const { JsonLogger } = await import("../../src/logging.js");
+    const sent: { url: string; body: string }[] = [];
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+      sent.push({ url: String(url), body: String(init?.body) });
+      return new Response(null, { status: 204 });
+    });
+    const write = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    try {
+      const logger = new JsonLogger("http://loki:3100/", "tool-gateway");
+      logger.warn({ msg: "rejected", trace_id: "4bf92f3577b34da6a3ce929d0e0e4736" }, "auth");
+      await logger.flush();
+    } finally {
+      write.mockRestore();
+      fetchSpy.mockRestore();
+    }
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.url).toBe("http://loki:3100/loki/api/v1/push");
+    const [stream] = JSON.parse(sent[0]!.body).streams;
+    expect(stream.stream).toEqual({ service: "tool-gateway" });
+    expect(JSON.parse(stream.values[0][1])).toMatchObject({ msg: "rejected", trace_id: "4bf92f3577b34da6a3ce929d0e0e4736" });
+  });
+});
+
+describe("requestTraceId", () => {
+  it("reads the trace id from a W3C traceparent header, or nothing", async () => {
+    const { requestTraceId } = await import("../../src/tracing.js");
+    const id = "4bf92f3577b34da6a3ce929d0e0e4736";
+    expect(requestTraceId({ traceparent: `00-${id}-00f067aa0ba902b7-01` })).toBe(id);
+    expect(requestTraceId({ traceparent: `00-${id.toUpperCase()}-00f067aa0ba902b7-01` })).toBe(id);
+    expect(requestTraceId({ traceparent: `00-${"0".repeat(32)}-00f067aa0ba902b7-01` })).toBeUndefined();
+    expect(requestTraceId({ traceparent: "garbage" })).toBeUndefined();
+    expect(requestTraceId({})).toBeUndefined();
   });
 });
