@@ -216,7 +216,7 @@ def run(inp: CrewInput, llm: BaseLLM) -> CrewResult:
         customer_id=inp.customer_id,
         crew_version=CREW_VERSION,
         summary=summary,
-        qa=_output(qa_task, QAScore).against(inp.checklist),
+        qa=_output(qa_task, QAScore).against(inp.checklist, inp.tool_events),
         followup=followup,
         usage=Usage(
             model=inp.llm_model,

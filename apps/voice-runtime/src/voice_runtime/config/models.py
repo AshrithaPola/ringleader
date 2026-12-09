@@ -447,6 +447,10 @@ class QaChecklistItem(BaseModel):
     """
     What a passing call did, in one sentence.
     """
+    applies_when: Literal["changes_attempted", "verified_tools_used"] | None = None
+    """
+    Scored only if the call's tool log shows a tool that changes records (changes_attempted) or one that needs a verified caller (verified_tools_used) was called, whatever its outcome; otherwise n/a, set in code (e.g. an emergency call that changed nothing).
+    """
 
 
 class Followup(BaseModel):

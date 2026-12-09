@@ -2006,3 +2006,25 @@ the field to trust. Not yet shown on the dashboard: that needs a warehouse colum
 flagged, the same text with a successful one is not), `test_activities.py` (the worker fills
 the contract's facts).
 
+## D57. QA checks that apply only when the tool log says so
+
+**Context.** The crew's auditor failed `verified_before_changes` on an emergency call (D54's
+live session): the caller was told to call 911, nothing was looked up or changed, and there
+was nothing to verify for. "n/a when it never came up" was in the prompt; the model didn't
+follow it.
+
+**Decision.** A checklist item may declare `applies_when`: `changes_attempted` (a tool that
+changes records was called) or `verified_tools_used` (a tool that needs a verified caller was
+called). The worker puts each tool's `requires_verified_caller` on its event with the D56
+facts; `QAScore.against` sets an item to n/a, with the reason as its evidence, when the log
+shows no such tool, whatever the model answered. Attempts count, not just successes: a
+booking the gateway refused for an unverified caller still fails the verification check. The
+score counts only applicable items, as before. Clinic: `verified_before_changes` (verified
+tools) and `read_back` (changes); helpdesk: `verified_before_changes` only, since its read-back
+also covers reading ticket status, which changes nothing.
+
+**Tested.** `test_crew.py` (an emergency call with no tools gets n/a on both, while items
+without `applies_when` stay the model's; a refused booking is still scored; verifying alone
+isn't "use"), `test_grounding.py` (`applies`), `test_activities.py` (the worker fills
+`requires_verified_caller`).
+

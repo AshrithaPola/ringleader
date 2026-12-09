@@ -349,10 +349,12 @@ customers:
           max_output_tokens: 2048
         qa_checklist:
           - id: verified_before_changes
+            applies_when: verified_tools_used  # n/a in code if no such tool was called (D57)
             check: >-
               Ava confirmed the caller's full name and date of birth before booking, changing,
               cancelling or discussing any appointment.
           - id: read_back
+            applies_when: changes_attempted
             check: >-
               Before booking, rescheduling or cancelling, Ava read the appointment's day, time and
               provider back to the caller and the caller agreed.

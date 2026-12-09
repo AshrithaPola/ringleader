@@ -3,6 +3,7 @@ providers against local mocks of their APIs. Nothing here reaches a provider."""
 
 import json
 import os
+import re
 import threading
 from collections.abc import Iterator
 from datetime import UTC, datetime
@@ -411,3 +412,51 @@ def test_the_same_summary_is_grounded_when_the_booking_succeeded() -> None:
     inp = crew_input().model_copy(update={"tool_events": [*EVENTS, BOOKED]})
     result = run(inp, FakeLLM(claims_a_booking))
     assert result.grounding.done == ["booked"] and result.grounding.contradictions == []
+
+
+# -- checks that apply only when the tool log shows them (D57) ------------------------------
+
+EMERGENCY = [
+    Turn(seq=0, role="agent", text="Thanks for calling, how can I help?"),
+    Turn(seq=1, role="caller", text="My father has chest pain and can't breathe."),
+    Turn(seq=2, role="agent", text="Please hang up and call 911 right away."),
+]
+VERIFY_OK = ToolEvent(tool="verify_caller", outcome="ok", at=AT)
+FIND = ToolEvent(tool="find_patient_appointments", outcome="ok", at=AT,
+                 requires_verified_caller=True)  # fmt: skip
+BOOK_UNVERIFIED = ToolEvent(tool="book_appointment", outcome="caller_not_verified", at=AT,
+                            changes_records=True, requires_verified_caller=True,
+                            backs_claims=["booked"])  # fmt: skip
+
+
+def fails_everything(role: str, prompt: str, model: type[BaseModel] | None) -> BaseModel:
+    """A strict auditor: no verification, no read-back, so it fails both."""
+    if model is QAScore:
+        ids = re.findall(r"^- ([a-z][a-z0-9_]*): ", prompt.split("<checklist>")[1], re.M)
+        return QAScore(checks=[CheckResult(id=i, result="fail", evidence="[1]") for i in ids])
+    return canned(role, prompt, model)
+
+
+def qa_for(events: list[ToolEvent], turns: list[Turn] = EMERGENCY) -> dict[str, str]:
+    inp = crew_input().model_copy(update={"turns": turns, "tool_events": events})
+    return {c.id: c.result for c in run(inp, FakeLLM(fails_everything)).qa.checks}
+
+
+def test_an_emergency_call_that_changed_nothing_is_not_failed_on_verification() -> None:
+    qa = qa_for([])
+    assert qa["verified_before_changes"] == "n/a" and qa["read_back"] == "n/a"
+    assert qa["emergency_handled"] == "fail"  # items without applies_when stay the model's
+    assert qa_for([VERIFY_OK])["verified_before_changes"] == "n/a"  # verifying alone isn't use
+
+
+def test_an_attempted_change_is_still_scored_even_when_it_was_refused() -> None:
+    qa = qa_for([BOOK_UNVERIFIED])
+    assert qa["verified_before_changes"] == "fail" and qa["read_back"] == "fail"
+    looked_up = qa_for([VERIFY_OK, FIND])
+    assert looked_up["verified_before_changes"] == "fail" and looked_up["read_back"] == "n/a"
+
+
+def test_the_qa_score_counts_only_applicable_items() -> None:
+    inp = crew_input().model_copy(update={"turns": EMERGENCY, "tool_events": []})
+    qa = run(inp, FakeLLM()).qa  # the canned auditor passes everything
+    assert qa.score == 1.0 and "tool log shows no" in qa.checks[0].evidence

@@ -96,3 +96,16 @@ def test_a_result_stored_before_grounding_still_loads() -> None:
     assert r.grounding.done == [] and r.grounding.contradictions == []
     old_event = ToolEvent.model_validate({"tool": "t", "outcome": "ok", "at": AT.isoformat()})
     assert old_event.changes_records is False and old_event.backs_claims == []
+
+
+def test_a_check_applies_only_when_the_log_shows_its_kind_of_tool() -> None:
+    from postcall_models import ChecklistItem
+
+    gated = ev("find_patient_appointments")
+    gated = gated.model_copy(update={"requires_verified_caller": True})
+    changes = ChecklistItem(id="read_back", check="x", applies_when="changes_attempted")
+    verified = ChecklistItem(id="v", check="x", applies_when="verified_tools_used")
+    always = ChecklistItem(id="e", check="x")
+    assert not changes.applies([VERIFY]) and changes.applies([BOOK_FAILED])
+    assert not verified.applies([VERIFY]) and verified.applies([gated])
+    assert always.applies([])
