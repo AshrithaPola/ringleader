@@ -188,9 +188,11 @@ customers:
         offers:
           appointments:
             id: appointment_id
+            when: starts_at
             from: [{ tool: find_patient_appointments, field: appointments }]
           slots:
             id: slot_id
+            when: starts_at
             from:
               - { tool: search_open_slots, field: slots }
               # After "slot taken", only the gateway's alternatives can be chosen.
@@ -249,6 +251,14 @@ customers:
               with its slot_id; don't ask them to confirm it, the system reads it back. Only offer
               times the tool returned, and never say a time is booked, set or held.
             tools: [search_open_slots]
+            # A day the caller names is searched in code and the times found are said by the
+            # runtime (D63); the model never asks "morning or afternoon?" before a search.
+            day_search: &day_search
+              tool: search_open_slots
+              offers: slots
+              args: { date_from: day, date_to: day, part_of_day: part_of_day }
+            # Any other date or time the model says is replaced before speech (D63).
+            offered_times_only: true
             choices:
               - name: choose_slot
                 description: The caller picked one of the offered times.
@@ -260,6 +270,8 @@ customers:
             requires_verified: true
             task: *offer
             tools: [search_open_slots]
+            day_search: *day_search
+            offered_times_only: true
             choices:
               - name: choose_slot
                 description: The caller picked one of the offered times.
@@ -274,6 +286,7 @@ customers:
               Just to confirm: {slots.starts_at:date} at {slots.starts_at:time} with
               {slots.provider_name}. Shall I book that?
             confirm: [book_appointment]
+            offered_times_only: true
             task: >-
               The appointment was just read back to the caller. If they say yes, call
               book_appointment (with the reason, if they gave one). If they want a different time
@@ -290,6 +303,13 @@ customers:
               outside_business_hours: { to: offer_slots, note: That time can't be booked. }
               slot_in_past: { to: offer_slots, note: That time can't be booked. }
             choices:
+              # "Wait, no, the afternoon one" during the read-back: another offered time, chosen in
+              # code from the caller's words, and read back again (D63).
+              - name: choose_other_slot
+                description: The caller picked a different one of the offered times.
+                to: confirm_booking
+                pick: { slot_id: slots }
+                by_time: starts_at
               - { name: pick_other_time, description: The caller wants a different time., to: offer_slots }
               - { name: change_request, description: The caller wants to do something else., to: request }
           confirm_reschedule:
@@ -299,6 +319,7 @@ customers:
               {appointments.starts_at:time} appointment to {slots.starts_at:date} at
               {slots.starts_at:time} with {slots.provider_name}. Is that right?
             confirm: [reschedule_appointment]
+            offered_times_only: true
             task: >-
               The old and new times were just read back to the caller. If they say yes, call
               reschedule_appointment. If they want a different time call pick_other_time; if they
@@ -315,6 +336,11 @@ customers:
               outside_business_hours: { to: offer_new_time, note: That time can't be booked. }
               slot_in_past: { to: offer_new_time, note: That time can't be booked. }
             choices:
+              - name: choose_other_slot
+                description: The caller picked a different one of the offered times.
+                to: confirm_reschedule
+                pick: { slot_id: slots }
+                by_time: starts_at
               - { name: pick_other_time, description: The caller wants a different time., to: offer_new_time }
               - { name: change_request, description: The caller wants to do something else., to: request }
           confirm_cancel:
@@ -324,6 +350,7 @@ customers:
               {appointments.starts_at:date} at {appointments.starts_at:time} with
               {appointments.provider_name}. Is that right?
             confirm: [cancel_appointment]
+            offered_times_only: true
             task: >-
               The appointment was just read back to the caller. If they say yes, call
               cancel_appointment. If they want something else, call change_request.
@@ -334,6 +361,7 @@ customers:
               - { name: change_request, description: The caller wants to do something else., to: request }
           wrap_up:
             requires_verified: true
+            offered_times_only: true
             task: >-
               Tell the caller it's done, in one sentence with the day and time. Ask if there's
               anything else. If yes, call another_request; if not, call end_call.
