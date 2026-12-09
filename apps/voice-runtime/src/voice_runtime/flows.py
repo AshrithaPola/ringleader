@@ -252,7 +252,7 @@ class BaseFlow:
     ) -> NodeConfig:
         role = system_prompt(self.d, self._now())
         self.evidence.add_instructions(role)  # never read back to the caller (D43)
-        self.evidence.add_instructions(task, task=True)
+        self.evidence.add_instructions(task, task=True, source=f"task:{name}")
         node: NodeConfig = {
             "name": name,
             "role_message": role,

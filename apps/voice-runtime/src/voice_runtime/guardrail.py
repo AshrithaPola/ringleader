@@ -28,9 +28,10 @@ clause, against an explicit allocation (`latency_budget.guardrail_ms`) measured 
 safe line; its limits are listed in D39.
 """
 
+import json
 import re
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -251,7 +252,10 @@ class Evidence:
     knowledge_shingles: set[tuple[str, ...]] = field(default_factory=set)
     instruction_shingles: set[tuple[str, ...]] = field(default_factory=set)
     task_shingles: set[tuple[str, ...]] = field(default_factory=set)  # from node tasks only
-    _instructions_seen: set[tuple[str, bool]] = field(default_factory=set, repr=False)
+    # Where each instruction run came from ("system_prompt", "task:<node>"): a rewrite records
+    # it, so an echo can be traced to its source without keeping the text (D59).
+    shingle_sources: dict[tuple[str, ...], set[str]] = field(default_factory=dict)
+    _instructions_seen: set[tuple[str, bool, str]] = field(default_factory=set, repr=False)
 
     def __post_init__(self) -> None:
         d = self.d
@@ -280,17 +284,21 @@ class Evidence:
         self.knowledge_words |= _words(text)
         self.knowledge_shingles |= shingles(text)
 
-    def add_instructions(self, *texts: str, task: bool = False) -> None:
+    def add_instructions(self, *texts: str, task: bool = False, source: str = "") -> None:
         """The prompt and task text the LLM is given (never said back, D43). Quoted lines are
         wording the agent is told to use, so they are left out. `task`: a node's task, whose
-        words a question to the caller may reuse (QUESTION_ECHO_RUNS)."""
+        words a question to the caller may reuse (QUESTION_ECHO_RUNS). `source`: a label for
+        where the text came from (default "task" or "system_prompt"), kept with each run."""
+        label = source or ("task" if task else "system_prompt")
         for text in texts:
-            if text and (text, task) not in self._instructions_seen:
-                self._instructions_seen.add((text, task))
+            if text and (text, task, label) not in self._instructions_seen:
+                self._instructions_seen.add((text, task, label))
                 runs = shingles(QUOTED.sub(" ", text))
                 self.instruction_shingles |= runs
                 if task:
                     self.task_shingles |= runs
+                for run in runs:
+                    self.shingle_sources.setdefault(run, set()).add(label)
 
     def record_tool(self, tool: str, result: dict[str, Any]) -> None:
         """A gateway result. Only a success backs claims; errors still carry facts (alternatives)."""
@@ -313,6 +321,17 @@ class Verdict:
     kind: str  # "none" (no claim), "action", "knowledge" or "instructions"
     claims: tuple[str, ...] = ()
     reason: str = ""  # a category, never the text
+    # What a rejected sentence was, in categories and counts, never words (D59): where echoed
+    # runs came from, which claims or kinds of detail had no backing, the trigger word.
+    source: Mapping[str, Any] = field(default_factory=dict, compare=False, hash=False)
+
+
+ATOM_KINDS = {"id": "id", "t": "time", "c": "time", "n": "number"}
+
+
+def _kinds(found: Iterable[str]) -> list[str]:
+    """Atoms as their kinds only: "time", "number", "id"; never the values."""
+    return sorted({ATOM_KINDS.get(a.split(":", 1)[0], "other") for a in found})
 
 
 def _hedged(sentence: str, start: int) -> bool:
@@ -334,8 +353,12 @@ def check(sentence: str, ev: Evidence, before: str = "") -> Verdict:
     # The patterns spell contractions with "'"; gpt-oss writes U+2019 (found live: "You<U+2019>re
     # all set" after nothing was booked passed every action pattern).
     sentence, before = sentence.translate(APOSTROPHES), before.translate(APOSTROPHES)
-    if _echo(sentence, ev, before):
-        return Verdict(False, "instructions", ("instructions",), "instructions_echoed")
+    echoed = _echo(sentence, ev, before)
+    if echoed:
+        sources = sorted(set().union(*(ev.shingle_sources.get(r, set()) for r in echoed)))
+        source = {"echo_from": sources, "echo_runs": len(echoed),
+                  "echo_spans_before": bool(echoed - shingles(sentence))}  # fmt: skip
+        return Verdict(False, "instructions", ("instructions",), "instructions_echoed", source)
     if _is_question(sentence):
         return Verdict(True, "none")
     claims = []
@@ -346,14 +369,21 @@ def check(sentence: str, ev: Evidence, before: str = "") -> Verdict:
     if claims:
         missing = [c for c in claims if c not in ev.tool_claims]
         if missing:
-            return Verdict(False, "action", tuple(claims), "no_tool_result")
+            return Verdict(False, "action", tuple(claims), "no_tool_result", {"missing": missing})
         stated = atoms(sentence)
-        if stated - ev.tool_atoms - ev.knowledge_atoms:
-            return Verdict(False, "action", tuple(claims), "detail_not_in_result")
+        if unbacked := stated - ev.tool_atoms - ev.knowledge_atoms:
+            source = {"ungrounded": _kinds(unbacked)}
+            return Verdict(False, "action", tuple(claims), "detail_not_in_result", source)
         return Verdict(True, "action", tuple(claims))
-    if not KNOWLEDGE_TRIGGER.search(sentence):
+    trigger = KNOWLEDGE_TRIGGER.search(sentence)
+    if not trigger:
         return Verdict(True, "none")
-    return _check_knowledge(sentence, ev)
+    verdict = _check_knowledge(sentence, ev)
+    if verdict.ok:
+        return verdict
+    # The trigger is a word from KNOWLEDGE_TRIGGER's fixed list, not the caller's words.
+    return Verdict(False, verdict.kind, verdict.claims, verdict.reason,
+                   {"trigger": trigger.group().lower(), **verdict.source})  # fmt: skip
 
 
 def echoes_instructions(text: str, ev: Evidence) -> bool:
@@ -367,30 +397,30 @@ def echoes_instructions(text: str, ev: Evidence) -> bool:
     return False
 
 
-def _echo(sentence: str, ev: Evidence, before: str) -> bool:
-    """A run of the instructions, word for word (D43). In a question, runs from node tasks
-    count only from QUESTION_ECHO_RUNS; system-prompt runs always do."""
+def _echo(sentence: str, ev: Evidence, before: str) -> set[tuple[str, ...]]:
+    """Runs of the instructions, word for word (D43), or none. In a question, runs from node
+    tasks count only from QUESTION_ECHO_RUNS; system-prompt runs always do."""
     if not ev.instruction_shingles:
-        return False
+        return set()
     echoed = (shingles(f"{before} {sentence}") & ev.instruction_shingles) - ev.knowledge_shingles
-    if not echoed:
-        return False
-    if not _is_question(sentence):
-        return True
-    return bool(echoed - ev.task_shingles) or len(echoed) >= QUESTION_ECHO_RUNS
+    if not echoed or not _is_question(sentence):
+        return echoed
+    if echoed - ev.task_shingles or len(echoed) >= QUESTION_ECHO_RUNS:
+        return echoed
+    return set()
 
 
-def fail(reason: str) -> Verdict:
-    return Verdict(False, "knowledge", ("knowledge",), reason)
+def fail(reason: str, **source: Any) -> Verdict:
+    return Verdict(False, "knowledge", ("knowledge",), reason, source)
 
 
 def _check_knowledge(sentence: str, ev: Evidence) -> Verdict:
     stated = atoms(sentence)
-    if stated - ev.knowledge_atoms - ev.tool_atoms:
-        return fail("number_not_approved")
+    if unbacked := stated - ev.knowledge_atoms - ev.tool_atoms:
+        return fail("number_not_approved", ungrounded=_kinds(unbacked))
     for m in POLARITY.finditer(sentence):
         if not _hedged(sentence, m.start()) and not _in_one_passage(m.group(), sentence, ev):
-            return fail("term_not_approved")
+            return fail("term_not_approved", term=m.group().lower())  # from POLARITY's list
     words = WORD_RE.findall(sentence)
     proper = {w for w in words[1:] if w[0].isupper() and w not in SPOKEN_STOPLIST}
     if any(_stem(w.lower()) not in ev.knowledge_words for w in proper):
@@ -504,7 +534,7 @@ class OutputGuardrail(FrameProcessor):
             sentence = self._sentence + segment
             verdict = self._timed_check(sentence)
             if not verdict.ok:
-                await self._rewrite(verdict)
+                await self._rewrite(verdict, sentence)
                 return
             await self.push_frame(LLMTextFrame(segment))
             self._spoken = (self._spoken + WORD_RE.findall(segment))[-SHINGLE_WORDS:]
@@ -540,6 +570,7 @@ class OutputGuardrail(FrameProcessor):
                 "guardrail.kind": verdict.kind,
                 "guardrail.claims": ",".join(verdict.claims),
                 "guardrail.reason": verdict.reason,
+                "guardrail.source": json.dumps(dict(verdict.source), sort_keys=True),
                 "guardrail.check_ms": round(ms, 3),
                 "guardrail.budget_ms": self.budget_ms,
                 "guardrail.within_budget": ms <= self.budget_ms,
@@ -550,14 +581,23 @@ class OutputGuardrail(FrameProcessor):
             logger.warning("guardrail over budget", check_ms=round(ms, 2), budget_ms=self.budget_ms)
         return verdict
 
-    async def _rewrite(self, verdict: Verdict) -> None:
+    async def _rewrite(self, verdict: Verdict, sentence: str) -> None:
         self._blocked = True
         line = {"action": self.action_line, "instructions": self.instructions_line}.get(
             verdict.kind, self.knowledge_line
         )
         lead = " " if self._spoken else ""  # after anything released, even a full sentence
         await self.push_frame(LLMTextFrame(lead + line))
-        event = {"kind": verdict.kind, "claims": list(verdict.claims), "reason": verdict.reason}
+        # What was rewritten, as categories (D59): the sentence's shape and length, whether part
+        # of the reply had already been said, and the check's own source. Never the words.
+        source = {
+            "shape": "question" if _is_question(sentence) else "statement",
+            "words": len(WORD_RE.findall(sentence)),
+            "after_spoken": bool(self._spoken),
+            **verdict.source,
+        }
+        event = {"kind": verdict.kind, "claims": list(verdict.claims), "reason": verdict.reason,
+                 "source": source}  # fmt: skip
         logger.warning("guardrail rewrote a reply", **event)  # categories only, never text
         if self._on_rewrite:
             self._on_rewrite(event)
