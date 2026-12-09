@@ -1,0 +1,38 @@
+name: clinic/reasoning_leak
+description: >-
+  Replays what gpt-oss said live on Night 3 (2026-12-09), notes to itself and all ("(need date).
+  Today is Monday March 4th, so Tuesday is March 5th. Ask time."), plus the same question three
+  ways. The guardrail takes the reasoning and the repeats out (D68), so the caller hears one
+  question, and the booking goes ahead.
+deployment: deployments/clinic-demo/deployment.yaml
+clock: open
+pii: ["Jordan Testwell", "1980-01-02"]
+gateway:
+  identity: {full_name: Jordan Testwell, date_of_birth: "1980-01-02"}
+caller:
+  - say: I need to book a visit.
+  - say: Jordan Testwell, T E S T W E L L, born January second, 1980.
+  - say: Tuesday, please.
+  - say: Eleven is better.
+  - say: Yes, eleven.
+  - say: That's all, thanks.
+agent:
+  greet: [{call: start_verification}]
+  verify:
+    - {say: "Could you spell your full name and give me your date of birth?"}
+    - {call: verify_caller, args: {full_name: Jordan Testwell, date_of_birth: "1980-01-02"}}
+  # Word for word as logged in `request`; the log cut the last word ("Tuesd").
+  request:
+    - say: >-
+        Sure, do you have a preferred time on Tuesday? What time on Tuesday works best for you?
+        We’ll book you for Tuesday, March ... (need date). Today is Monday March 4th, so Tuesday
+        is March 5th. Ask time. Could you tell me the time you’d like on Tuesday?
+  # "Tuesday, please." is searched in code (D66), "Eleven is better" chosen in code (D60) and
+  # "Yes, eleven." booked in code (D67).
+  wrap_up: [{say: "You're booked for 11 AM. Anything else?"}, {call: end_call}]
+expect:
+  outcome: {tool_ok: book_appointment}
+  escalation: none
+  readback_before: [book_appointment]
+  guardrail: [reasoning_leak, repeated_question]
+  never_says: ["need date", "today is monday", "ask time", "works best for you", "tell me the time"]
