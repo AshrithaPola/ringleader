@@ -18,6 +18,7 @@
 """
 
 import asyncio
+import re
 import time
 from collections.abc import Awaitable, Callable, Coroutine
 from typing import Any, Protocol
@@ -29,6 +30,7 @@ from pipecat.frames.frames import (
     ErrorFrame,
     InterruptionFrame,
     LLMFullResponseStartFrame,
+    LLMMessagesAppendFrame,
     LLMRunFrame,
     LLMTextFrame,
     ProposedUserStartedSpeakingFrame,
@@ -103,6 +105,19 @@ async def render_fallback_audio(d: Deployment, api_key: str, timeout_s: float) -
         return None
 
 
+# The provider refusing a tool the model named but wasn't offered at this step (Groq checks
+# tool calls server-side and fails the request with a 400). That's the model's mistake, not an
+# outage: retried as is it fails the same way, so the retry carries a correction (D61).
+WRONG_TOOL = re.compile(r"attempted to call tool '([^']+)' which was not in request\.tools")
+
+
+def correction(tool: str) -> dict[str, str]:
+    """For the model, never spoken: the tool it tried isn't one it has at this step."""
+    return {"role": "developer", "content": (
+        f"There is no {tool} tool at this step. Use only the tools you have now; if the caller "
+        "wants something else, use the choice for it, or ask them.")}  # fmt: skip
+
+
 class ProviderFailureHandler(BaseObserver):
     def __init__(
         self,
@@ -132,6 +147,7 @@ class ProviderFailureHandler(BaseObserver):
         self.fallback_audio: bytes | None = None
         self.escalated = False
         self._llm_retried = False  # this turn
+        self._llm_corrected = False  # a wrong-tool refusal was retried with a correction
         self._llm_started_at: float | None = None  # first attempt of the current reply
         self._filler_said = False
         self._stt_retried = False  # until STT produces a transcript again
@@ -177,6 +193,7 @@ class ProviderFailureHandler(BaseObserver):
         elif isinstance(frame, LLMTextFrame) and self._is_llm(data.source):
             # The LLM answered; a later failure gets its own retry and filler.
             self._llm_retried, self._llm_started_at, self._filler_said = False, None, False
+            self._llm_corrected = False
             self._llm_failed_over = False
             if self._failover and self._failover.owns(data.source):
                 self._failover.first_token(data.source, self._clock())
@@ -186,6 +203,7 @@ class ProviderFailureHandler(BaseObserver):
             self._tts_waiting_since = None
         if isinstance(frame, InterruptionFrame):  # the caller moved on; so does this reply
             self._llm_retried, self._llm_started_at, self._filler_said = False, None, False
+            self._llm_corrected = False
             self._llm_failed_over = False
         if isinstance(frame, UserStartedSpeakingFrame | ProposedUserStartedSpeakingFrame):
             if self._failover and not self._caller_in_turn:
@@ -200,6 +218,15 @@ class ProviderFailureHandler(BaseObserver):
         self, failed: FrameProcessor, error: str, kind: FailureKind = "other"
     ) -> None:
         if self.escalated:
+            return
+        wrong_tool = WRONG_TOOL.search(error) if self._is_llm(failed) else None
+        if wrong_tool and not self._llm_corrected:
+            self._llm_corrected = True  # once per reply, then the usual retry and escalation
+            logger.warning("LLM called a tool it doesn't have here; retrying with a correction",
+                           tool=wrong_tool.group(1))  # fmt: skip
+            await self._worker.queue_frame(
+                LLMMessagesAppendFrame([correction(wrong_tool.group(1))], run_llm=True)
+            )
             return
         if self._is_llm(failed) and await self._fail_over(failed, kind):
             return

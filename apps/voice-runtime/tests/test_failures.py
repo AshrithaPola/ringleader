@@ -8,6 +8,7 @@ from pipecat.frames.frames import (
     ErrorFrame,
     Frame,
     LLMFullResponseStartFrame,
+    LLMMessagesAppendFrame,
     LLMRunFrame,
     LLMTextFrame,
     TranscriptionFrame,
@@ -400,3 +401,50 @@ def test_llm_attempt_gets_the_whole_budget_and_no_sdk_retries() -> None:
         )
         assert llm._client.timeout == d.latency_budget.provider_timeout_ms / 1000
         assert llm._client.max_retries == 0
+
+
+# -- a tool the model wasn't offered is its mistake, not an outage (D61) -----------------------
+
+GROQ_WRONG_TOOL = (
+    "Error during completion: Tool call validation failed: tool call validation failed: "
+    "attempted to call tool 'choose_slot' which was not in request.tools"
+)
+
+
+class QueueWorker:
+    def __init__(self) -> None:
+        self.queued: list[Frame] = []
+
+    async def queue_frame(self, frame: Frame) -> None:
+        self.queued.append(frame)
+
+    async def queue_frames(self, frames: list[Frame]) -> None:
+        self.queued.extend(frames)
+
+
+def test_a_wrong_tool_refusal_is_retried_with_a_correction_not_escalated(
+    clinic: Deployment,
+) -> None:
+    # Found live: at the read-back the caller named another time, the model called
+    # choose_slot (not offered there), Groq refused it twice and the call ended.
+    handler, *_ = _handler(clinic)
+    worker = QueueWorker()
+    handler._worker = worker  # type: ignore[assignment]
+    llm = handler._llm
+    asyncio.run(handler.on_failure(llm, GROQ_WRONG_TOOL))
+    assert not handler.escalated
+    [frame] = worker.queued
+    assert isinstance(frame, LLMMessagesAppendFrame) and frame.run_llm
+    note = frame.messages[0]
+    assert note["role"] == "developer" and "no choose_slot tool at this step" in note["content"]
+    # Twice in one reply: the usual single retry (with the filler), then escalation.
+    asyncio.run(handler.on_failure(llm, GROQ_WRONG_TOOL))
+    assert not handler.escalated and isinstance(worker.queued[-1], LLMRunFrame)
+
+
+def test_other_llm_errors_get_no_correction(clinic: Deployment) -> None:
+    handler, *_ = _handler(clinic)
+    worker = QueueWorker()
+    handler._worker = worker  # type: ignore[assignment]
+    asyncio.run(handler.on_failure(handler._llm, "Error during completion: 503"))
+    assert not any(isinstance(f, LLMMessagesAppendFrame) for f in worker.queued)
