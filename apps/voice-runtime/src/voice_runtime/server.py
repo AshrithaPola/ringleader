@@ -21,6 +21,7 @@ import uvicorn
 from dotenv import load_dotenv
 from fastapi import FastAPI, Request, Response
 from fastapi.responses import JSONResponse
+from loguru import logger
 from pipecat.transports.base_transport import BaseTransport
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from twilio.http.async_http_client import AsyncTwilioHttpClient
@@ -99,6 +100,11 @@ def create_app(
     dsn = env.get("DATABASE_URL", "").strip()
     store = PostgresWarmStore(dsn) if dsn else None  # memory otherwise (lost on restart)
     warm = WarmTransfers(client, twilio, deployment, store) if twilio else None
+    if twilio and twilio.unsigned_dev_fallback:
+        logger.warning(
+            "TWILIO_UNSIGNED_DEV_FALLBACK is on (development only, D73): an unsigned "
+            "/twilio/voice is accepted if the Twilio REST API confirms the call"
+        )
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
@@ -174,7 +180,14 @@ def create_app(
             )
 
         app.include_router(
-            twilio_router(deployment, settings, on_stream, warm, accepting=lambda: calls.accepting)
+            twilio_router(
+                deployment,
+                settings,
+                on_stream,
+                warm,
+                accepting=lambda: calls.accepting,
+                lookup_call=lambda sid: client.calls(sid).fetch_async(),
+            )
         )
 
     if browser:
