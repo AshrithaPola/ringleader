@@ -52,9 +52,9 @@ class LocalWarehouse:
                 body = ", ".join(f"{name} {DUCK_TYPES[kind]}" for name, kind in cols)
                 conn.execute(f"create table if not exists {table} ({body})")  # nosemgrep
                 for name, kind in cols:  # a file made before a column was added gets it
-                    conn.execute(  # nosemgrep: identifiers from the TABLES constant
-                        f"alter table {table} add column if not exists {name} {DUCK_TYPES[kind]}"
-                    )
+                    # Identifiers from the TABLES constant, never from input.
+                    add = f"alter table {table} add column if not exists {name} {DUCK_TYPES[kind]}"
+                    conn.execute(add)  # nosemgrep
 
     def load(self, batch: CallLoad) -> None:
         self.ensure_schema()
