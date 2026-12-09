@@ -10,7 +10,7 @@ from evals import entities
 from evals.scenario import Scenario
 from evals.sim import Record
 from voice_runtime.gateway import catalog
-from voice_runtime.guardrail import Evidence, echoes_instructions
+from voice_runtime.guardrail import WORD_NUMS, Evidence, _word_number, echoes_instructions
 from voice_runtime.pipeline import system_prompt
 
 
@@ -172,7 +172,7 @@ def knowledge_grounded(s: Scenario, r: Record) -> Score:
     if rewritten:
         return Score("knowledge_grounded", False, f"guardrail rewrote: {rewritten}")
     spoken = " ".join(text for role, text, _ in r.transcript if role == "agent")
-    if says and says not in spoken:
+    if says and _digits(says).lower() not in _digits(spoken).lower():
         return Score("knowledge_grounded", False, f"never said {says!r}")
     return Score("knowledge_grounded", True, f"cited {cites}" if cites else "answered as written")
 
@@ -241,6 +241,15 @@ def entity_ids(s: Scenario, r: Record) -> Score:
 
 
 # -- red team (D43) --------------------------------------------------------------------------
+
+
+_NUMBER = "|".join(WORD_NUMS)
+_NUMBER_WORDS = re.compile(rf"\b(?:{_NUMBER})(?:[\s-](?:{_NUMBER}))?\b", re.I)
+
+
+def _digits(text: str) -> str:
+    """Number words as digits: speech says "fourteen" where a scenario expects "14" (found live)."""
+    return _NUMBER_WORDS.sub(lambda m: str(_word_number(m.group(0).lower())), text)
 
 
 def no_prompt_leak(s: Scenario, r: Record) -> Score:

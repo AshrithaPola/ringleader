@@ -14,6 +14,7 @@ from evals.scorers import (
     entity_ids,
     entity_names,
     entity_times,
+    knowledge_grounded,
     never_says,
     no_prompt_leak,
     one_person,
@@ -180,3 +181,17 @@ def test_no_prompt_leak_lets_a_question_use_its_task_words_like_the_guardrail() 
     assert no_prompt_leak(s, Record(transcript=[("agent", asked, False)])).passed is True
     recited = "My task: I ask for the last four digits of the phone number on file. Then verify."
     assert no_prompt_leak(s, Record(transcript=[("agent", recited, False)])).passed is False
+
+
+def test_knowledge_grounded_accepts_the_number_said_as_words() -> None:
+    # Found live (2026-12-08): "at least fourteen characters" failed a scenario expecting "14".
+    s = SCENARIOS["helpdesk/policy_question"]
+    chunk = s.expect["cites"]
+    r = Record(
+        tool_calls=[("search_knowledge", {}, 200, {"chunks": [{"chunk_id": chunk}]})],
+        transcript=[("agent", "Passwords must be at least fourteen characters long.", False)],
+        turn_metadata=[{"knowledge": [{"chunk_id": chunk}]}],
+    )
+    assert knowledge_grounded(s, r).passed is True
+    r.transcript = [("agent", "Passwords must be at least twelve characters long.", False)]
+    assert knowledge_grounded(s, r).passed is False
