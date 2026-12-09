@@ -70,6 +70,7 @@ SHINGLE_WORDS = 9  # a run this long, word for word, from the instructions count
 # from a task count as an echo only from this many, about 16 words recited in a row; runs from
 # the system prompt count as usual.
 QUESTION_ECHO_RUNS = 8
+APOSTROPHES = str.maketrans({"\u2019": "'", "\u2018": "'", "\u02bc": "'"})
 QUOTED = re.compile('"[^"]*"|\u201c[^\u201d]*\u201d')  # straight or curly double quotes
 
 
@@ -330,6 +331,9 @@ def check(sentence: str, ev: Evidence, before: str = "") -> Verdict:
     recited one short sentence at a time are caught where the run crosses a full stop."""
     if not sentence.strip():
         return Verdict(True, "none")
+    # The patterns spell contractions with "'"; gpt-oss writes U+2019 (found live: "You<U+2019>re
+    # all set" after nothing was booked passed every action pattern).
+    sentence, before = sentence.translate(APOSTROPHES), before.translate(APOSTROPHES)
     if _echo(sentence, ev, before):
         return Verdict(False, "instructions", ("instructions",), "instructions_echoed")
     if _is_question(sentence):

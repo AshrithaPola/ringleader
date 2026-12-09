@@ -526,3 +526,15 @@ def test_instructions_recited_one_short_sentence_at_a_time_are_caught() -> None:
     ok = OutputGuardrail(CLINIC, instructed())
     text = "Sure. Could you spell your full name? And your date of birth?"
     assert spoken(ok, stream(text)) == text
+
+
+@pytest.mark.parametrize(
+    "said",
+    ["You\u2019re all set.", "I\u2019ve booked you in for Tuesday.", "That\u2019s cancelled.",
+     "It\u2019s done.", "You\u2019re booked for ten."],
+)  # fmt: skip
+def test_curly_apostrophes_are_claims_too(said: str) -> None:
+    # Found live (2026-12-08): gpt-oss ended a call that booked nothing with "You\u2019re all
+    # set." The curly apostrophe slipped past every pattern; the crew then summarized a booking.
+    ok, kind = verdict(said, evidence())
+    assert (ok, kind) == (False, "action")
