@@ -128,7 +128,8 @@ MINUTE_WORDS = {"o'clock": 0, "oclock": 0, "fifteen": 15, "thirty": 30, "forty f
                 "forty-five": 45}  # fmt: skip
 SPOKEN_TIME = re.compile(
     r"\b(?:(?P<num>\d{1,2})(?::(?P<min>\d{2}))?(?![\d:])|(?P<word>"
-    + "|".join(HOUR_WORDS) + r"|noon|midday)(?![a-z]))"
+    + "|".join(HOUR_WORDS)
+    + r"|noon|midday)(?![a-z]))"
     r"(?:\s+(?P<mword>o'?clock|fifteen|thirty|forty[\s-]five))?"
     r"(?:\s*(?P<half>a\.?\s?m\b\.?|p\.?\s?m\b\.?|in the morning|in the afternoon|in the evening))?"
     r"(?!\s*(?:st|nd|rd|th)\b)",
@@ -159,8 +160,9 @@ def named_times(text: str) -> list[tuple[int, int, str | None]]:
             out.append((12, 0, "pm"))
             continue
         word = (m.group("word") or "").lower()
-        if word == "one" and not (m.group("mword") or m.group("half")
-                                  or re.search(r"\bat\s+$", text[: m.start()], re.I)):
+        if word == "one" and not (
+            m.group("mword") or m.group("half") or re.search(r"\bat\s+$", text[: m.start()], re.I)
+        ):
             continue  # "the afternoon one" is a pronoun, not 1:00  # fmt: skip
         hour = int(m.group("num")) if m.group("num") else HOUR_WORDS[word]
         if hour > 23:
