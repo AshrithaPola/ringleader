@@ -773,6 +773,12 @@
           "minLength": 10,
           "maxLength": 300,
           "description": "Said instead of a reply that repeats the agent's own instructions (its system prompt or a node's task) word for word, D43."
+        },
+        "time_line": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 300,
+          "description": "Said instead of a reply naming a date or time that wasn't offered in this call, in a node with offered_times_only (D63)."
         }
       }
     },
@@ -911,6 +917,51 @@
           },
           "uniqueItems": true,
           "description": "Tools that only run once this node's readback has been said and the caller's latest reply since is a clear yes (enforced in code)."
+        },
+        "day_search": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "tool",
+            "offers",
+            "args"
+          ],
+          "description": "When the caller names a day (\"Tuesday\", \"tomorrow\", \"March 5th\"), in this node or in the reply that led here, the runtime calls this search tool itself, adds the results to the offers list and says the first times found, before the LLM runs. A reply that also names one of the found times makes the node's by_time choice. The LLM never has to ask for a more exact time before a search exists.",
+          "properties": {
+            "tool": {
+              "$ref": "#/$defs/ToolName"
+            },
+            "offers": {
+              "$ref": "#/$defs/NodeName",
+              "description": "The flow.offers list the results land in (it needs `when`)."
+            },
+            "args": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_]{1,63}$"
+              },
+              "additionalProperties": {
+                "enum": [
+                  "day",
+                  "part_of_day"
+                ]
+              },
+              "description": "The tool's request fields and what the code fills them with: the named day (ISO date) or the part of the day the caller named (morning, afternoon, evening; left out if none)."
+            },
+            "max_offered": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 5,
+              "default": 3,
+              "description": "How many of the found times are said."
+            }
+          }
+        },
+        "offered_times_only": {
+          "type": "boolean",
+          "default": false,
+          "description": "In this node every date or time the agent says must belong to an item offered in this call (an offers list with `when`) or a day searched in it; anything else is replaced with guardrail.time_line before speech (D63)."
         }
       }
     },
@@ -976,6 +1027,11 @@
             "$ref": "#/$defs/FlowOfferSource"
           },
           "description": "Tool results the items come from."
+        },
+        "when": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]{1,63}$",
+          "description": "The items' date-time field (e.g. starts_at): what day_search says and what offered_times_only allows."
         }
       }
     },

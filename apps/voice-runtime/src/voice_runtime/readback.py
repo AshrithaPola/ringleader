@@ -10,7 +10,7 @@ back without choosing it, and verified with a misheard surname over the caller's
 
 import re
 from collections.abc import Iterable, Mapping
-from datetime import datetime
+from datetime import date, datetime
 from difflib import SequenceMatcher
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -44,11 +44,30 @@ def render(template: str, chosen: Mapping[str, Mapping[str, Any]], tz: str) -> s
         when = datetime.fromisoformat(str(value)).astimezone(ZoneInfo(tz))
         if m.group(3) == "time":
             return spoken_time(f"{when:%H:%M}")
-        day = when.day
-        suffix = "th" if 11 <= day <= 13 else {1: "st", 2: "nd", 3: "rd"}.get(day % 10, "th")
-        return f"{DAY_NAMES[when.weekday()]}, {when:%B} {day}{suffix}"
+        return spoken_day(when)
 
     return FIELD.sub(fill, template)
+
+
+def spoken_day(when: date) -> str:
+    """A day as the read-back and the runtime's offers say it: "Tuesday, March 5th"."""
+    suffix = "th" if 11 <= when.day <= 13 else {1: "st", 2: "nd", 3: "rd"}.get(when.day % 10, "th")
+    return f"{DAY_NAMES[when.weekday()]}, {when:%B} {when.day}{suffix}"
+
+
+def offer_line(items: Iterable[Mapping[str, Any]], field: str, tz: str) -> str:
+    """The runtime's own offer of found times (D63), from the items' `field`, grouped by day:
+    "On Tuesday, March 5th, I have 10:00 AM, 11:00 AM or 2:00 PM. Which works best for you?" """
+    days: dict[date, list[str]] = {}
+    for item in items:
+        when = datetime.fromisoformat(str(item[field])).astimezone(ZoneInfo(tz))
+        days.setdefault(when.date(), []).append(spoken_time(f"{when:%H:%M}"))
+    parts = []
+    for i, (day, times) in enumerate(sorted(days.items())):
+        listed = times[0] if len(times) == 1 else f"{', '.join(times[:-1])} or {times[-1]}"
+        parts.append(f"{'On' if i == 0 else 'on'} {spoken_day(day)}, {'I have ' if i == 0 else ''}"
+                     f"{listed}")  # fmt: skip
+    return "; ".join(parts) + ". Which works best for you?"
 
 
 YES = re.compile(
@@ -176,15 +195,31 @@ def named_times(text: str) -> list[tuple[int, int, str | None]]:
     return out
 
 
+# Parts of the day as the gateway's search defines them (morning before 12:00, afternoon until
+# 17:00, evening after), in local hours.
+PARTS = {"morning": (0, 12), "afternoon": (12, 17), "evening": (17, 24)}
+PART_OF_DAY = re.compile(r"\b(morning|afternoon|evening)\b", re.I)
+
+
+def _part_of_day(text: str) -> str | None:
+    """The one part of the day a reply names and doesn't take back, or None."""
+    named = {m.group(1).lower() for m in PART_OF_DAY.finditer(text)
+             if not NOT_THIS.search(CLAUSE_END.split(text[: m.start()])[-1])}  # fmt: skip
+    return named.pop() if len(named) == 1 else None
+
+
 def match_time(
     text: str, items: Mapping[str, Mapping[str, Any]], field: str, tz: str
 ) -> str | None:
     """The one offered item whose local time (and weekday, if one is named) the caller names,
-    or None: nothing named, a question or a search for something else, or more than one fits."""
+    or None: nothing named, a question or a search for something else, or more than one fits.
+    With no time named, a part of the day ("the afternoon one") picks the only offered item in
+    it (D63)."""
     if STILL_LOOKING.search(text):
         return None
     times = named_times(text)
-    if not times:
+    part = None if times else _part_of_day(text)
+    if not times and part is None:
         return None
     days = {i for i, name in enumerate(DAY_NAMES) if re.search(rf"\b{name}\b", text, re.I)}
     found = set()
@@ -194,6 +229,10 @@ def match_time(
             continue
         when = datetime.fromisoformat(str(value)).astimezone(ZoneInfo(tz))
         if days and when.weekday() not in days:
+            continue
+        if part is not None:  # "the afternoon one": the only offered item in that part of day
+            if PARTS[part][0] <= when.hour < PARTS[part][1]:
+                found.add(item_id)
             continue
         for hour, minute, half in times:
             if minute != when.minute:

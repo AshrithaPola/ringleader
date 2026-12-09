@@ -17,6 +17,9 @@ gateway (D23), not only in prompts:
 - A node's `readback` is said by the runtime from the chosen items (the gateway's data), and
   its `confirm` tools run only after the caller's reply to it is a clear yes (readback.py).
 - A verification tool's name fields take the caller's spelling over what the LLM heard.
+- A node's `day_search` runs the search itself once the caller names a day, and the runtime
+  says the times found (D63); with `offered_times_only`, the guardrail lets the model say only
+  dates and times this call offered.
 """
 
 import asyncio
@@ -42,8 +45,16 @@ from voice_runtime.hours import is_open
 from voice_runtime.knowledge import Embedder, local_embedder
 from voice_runtime.observability import PREFETCH, TRANSFERS, TURN_LATENCY
 from voice_runtime.pipeline import system_prompt
-from voice_runtime.readback import confirmed, match_time, prefer_spelling, render
+from voice_runtime.readback import (
+    confirmed,
+    match_time,
+    offer_line,
+    prefer_spelling,
+    render,
+    spoken_day,
+)
 from voice_runtime.redaction import PLACEHOLDERS, redactor_for
+from voice_runtime.spoken_dates import named_day
 from voice_runtime.tools import call_tool, llm_parameters, name_fields
 from voice_runtime.tracing import tracer
 
@@ -495,17 +506,35 @@ class ConfigFlow(BaseFlow):
             picked={},  # pick argument -> id, chosen by the caller from an offers list
             chosen={},  # offers list -> the item chosen from it (for read-backs)
             readback=None,  # {"node", "replies_before"}: the read-back said, awaiting a yes
+            node_replies=0,  # caller replies before the latest node was built (day_search)
         )
+
+    def on_node_entered(self, name: str) -> None:
+        super().on_node_entered(name)
+        spec = self.flow.nodes.get(name)
+        # Only offered dates and times may be said here (D63); elsewhere the usual checks.
+        self.evidence.offered_times_only = bool(spec and spec.offered_times_only)
 
     def initial_node(self) -> NodeConfig:
         return self.node(self.flow.start, None)
 
-    def node(self, name: str, fm: FlowManager | None, note: str | None = None) -> NodeConfig:
+    def node(
+        self,
+        name: str,
+        fm: FlowManager | None,
+        note: str | None = None,
+        choice: tuple[Any, Mapping[str, str]] | None = None,
+    ) -> NodeConfig:
+        """Build a node. `choice`: the (choice, ids) that leads here, recorded after the node's
+        own choices are forgotten, so a choice back into its own node keeps its pick."""
         spec = self.flow.nodes[name]
         if spec.requires_verified:
             self._require_verified(fm)
         if fm is not None:
-            self._forget_choices(spec, fm)
+            self._forget_choices(name, spec, fm)
+            if choice is not None:
+                self._record_choice(*choice, fm)
+            fm.state["node_replies"] = len(_caller_replies(fm))
         if spec.end_call:
             node = self.end()
             node["name"] = name
@@ -528,9 +557,13 @@ class ConfigFlow(BaseFlow):
         task = f"{note.strip()} {spec.task}" if note else spec.task
         return self._node(name, task, functions, **extra)
 
-    def _forget_choices(self, spec: FlowNode, fm: FlowManager) -> None:
-        """Entering a node undoes what its choices would set: the caller is choosing again."""
+    def _forget_choices(self, name: str, spec: FlowNode, fm: FlowManager) -> None:
+        """Entering a node undoes what its choices would set: the caller is choosing again. A
+        choice back into the same node (another offered time during a read-back) is a change
+        of what was chosen, not a new choice, so entering keeps it."""
         for choice in spec.choices or []:
+            if choice.to == name:
+                continue
             for arg, offer in (choice.pick or {}).items():
                 fm.state["picked"].pop(arg, None)
                 fm.state["chosen"].pop(offer, None)
@@ -553,6 +586,8 @@ class ConfigFlow(BaseFlow):
                 for item in items:
                     if isinstance(item, dict) and item.get(offer.id):
                         known[str(item[offer.id])] = item
+                        if offer.when and item.get(offer.when):
+                            self.evidence.add_offered_time(str(item[offer.when]))
 
     def _tool(self, node_name: str, tool: str) -> FlowsFunctionSchema:
         spec = self.flow.nodes[node_name]
@@ -636,18 +671,94 @@ class ConfigFlow(BaseFlow):
                     # The LLM can only choose what the gateway offered in this call.
                     message = f"Only one of the {offer} offered in this call can be chosen."
                     return _result(error=message), None
-            return None, self._apply_choice(choice, {a: str(args[a]) for a in picks}, fm)
+            ids = {a: str(args[a]) for a in picks}
+            # The caller named a day in the reply that led here ("Tuesday, please"): search for
+            # it now, in code, rather than the model asking for a more exact time first (D63).
+            reply = _replies_here(fm)
+            if reply and self.flow.nodes[choice.to].day_search:
+                self._record_choice(choice, ids, fm)
+                found = await self._search_day(choice.to, fm, reply)
+                if found is not None:
+                    return None, found
+            return None, self._apply_choice(choice, ids, fm)
 
         return self._fn(choice.name, choice.description, properties, list(picks), handle)
 
     def _apply_choice(self, choice: Any, ids: Mapping[str, str], fm: FlowManager) -> NodeConfig:
         """Record what was chosen ({argument: offered id}) and build the choice's next node."""
+        return self.node(choice.to, fm, choice=(choice, ids))
+
+    def _record_choice(self, choice: Any, ids: Mapping[str, str], fm: FlowManager) -> None:
         for arg, offer in (choice.pick or {}).items():
             fm.state["picked"][arg] = ids[arg]
             fm.state["chosen"][offer] = fm.state["offers"][offer][ids[arg]]
         if choice.label:
             fm.state["request_label"] = choice.label
-        return self.node(choice.to, fm)
+
+    async def shortcut(self, fm: FlowManager, reply: str) -> NodeConfig | None:
+        """What the caller's reply settles in code, before the LLM runs (ChoiceShortcut): an
+        offered time it names (D60), else the day it names, searched now (D63). None: the LLM
+        goes on as usual."""
+        chosen = self.named_choice(fm, reply)
+        if chosen is not None:
+            return chosen
+        name = str(fm.current_node or "")
+        if name in self.flow.nodes and self.flow.nodes[name].day_search:
+            return await self._search_day(name, fm, reply)
+        return None
+
+    async def _search_day(self, name: str, fm: FlowManager, reply: str) -> NodeConfig | None:
+        """The node's `day_search` for the day the caller named (D63): the found times join the
+        offers list; one the reply also names is chosen (by_time, so straight to the read-back);
+        otherwise the node is entered with the runtime saying the first few. None if the reply
+        names no day or the search failed (the LLM handles it, and can search itself)."""
+        spec = self.flow.nodes[name]
+        search = spec.day_search
+        tz = self.d.business_hours.timezone
+        asked = named_day(reply, self._now().astimezone(ZoneInfo(tz)).date())
+        if search is None or asked is None:
+            return None
+        day, part = asked
+        body = {field: day.isoformat() if source == "day" else part
+                for field, source in search.args.items() if source == "day" or part}  # fmt: skip
+        logger.info("searching the day the caller named", node=name, part_of_day=part)
+        result = await call_tool(self.client, search.tool, body)
+        self.evidence.record_tool(search.tool, result)
+        self._remember(search.tool, result, fm)
+        if "error" in result:
+            return None
+        self.evidence.add_searched_day(day)
+        offer = self._offer(search.offers)
+        when = offer.when or ""
+        found: dict[str, Any] = {}
+        for source in offer.from_:
+            items = result.get(source.field) if source.tool == search.tool else None
+            for item in items if isinstance(items, list) else []:
+                if isinstance(item, dict) and item.get(offer.id) and item.get(when):
+                    found[str(item[offer.id])] = item
+        for choice in spec.choices or []:  # "Tuesday at ten": choose it, then the read-back
+            if choice.by_time and list((choice.pick or {}).values()) == [search.offers]:
+                ((arg, _offers),) = (choice.pick or {}).items()
+                item_id = match_time(reply, found, choice.by_time, tz)
+                if item_id is not None:
+                    logger.info("choice made from the caller's words", choice=choice.name)
+                    return self._apply_choice(choice, {arg: item_id}, fm)
+        what = spoken_day(day) + (f" ({part})" if part else "")
+        if not found:
+            note = (f"{search.tool} found nothing open on {what}. Tell the caller, and ask "
+                    "which other day would suit them.")  # fmt: skip
+            return self.node(name, fm, note)
+        ordered = sorted(found.values(), key=lambda item: str(item[when]))
+        said = ordered[: search.max_offered or 3]
+        line = offer_line(said, when, tz)
+        listed = [{offer.id: item[offer.id], when: item[when]} for item in ordered]
+        note = (f"The system searched {what} and just offered the caller the first "
+                f"{len(said)} of these {search.offers} (don't repeat them unless asked): "
+                f"{listed}. Wait for the caller to choose.")  # fmt: skip
+        node = self.node(name, fm, note)
+        node["pre_actions"] = [{"type": "tts_say", "text": line}]
+        node["respond_immediately"] = False
+        return node
 
     def named_choice(self, fm: FlowManager, reply: str) -> NodeConfig | None:
         """The current node's `by_time` choice, made in code when the caller's reply names a
@@ -660,6 +771,8 @@ class ConfigFlow(BaseFlow):
             ((arg, offer),) = (choice.pick or {}).items()
             items = fm.state["offers"].get(offer) or {}
             item_id = match_time(reply, items, choice.by_time, self.d.business_hours.timezone)
+            if item_id is not None and item_id == fm.state["picked"].get(arg):
+                continue  # "Yes, eleven" to the eleven o'clock's read-back: the LLM books it
             if item_id is not None:
                 logger.info("choice made from the caller's words", choice=choice.name)
                 return self._apply_choice(choice, {arg: item_id}, fm)
@@ -686,6 +799,12 @@ class ConfigFlow(BaseFlow):
 def _key(tool: str, body: Mapping[str, Any]) -> tuple[str, str]:
     """A verification attempt's details, to know whether this exact try already failed."""
     return tool, repr(sorted((k, str(v).lower()) for k, v in body.items()))
+
+
+def _replies_here(fm: FlowManager) -> str | None:
+    """The caller's latest reply, if it came after the current node was entered."""
+    replies = _caller_replies(fm)
+    return replies[-1] if len(replies) > fm.state.get("node_replies", len(replies)) else None
 
 
 def _caller_replies(fm: FlowManager) -> list[str]:

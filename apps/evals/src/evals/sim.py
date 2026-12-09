@@ -150,10 +150,25 @@ class SimGateway:
             chosen = next((x for x in self.slots if x["slot_id"] == body.get("slot_id")), None)
             starts = (chosen or self.slots[0])["starts_at"]
             return 200, {"appointment": {**self.appointment, "starts_at": starts}}
+        if tool == "search_open_slots":
+            return 200, {"slots": self.open_slots(body)}
         if tool == "find_patient_appointments" and self.subject is not self.identity:
             at = self.subject.get("appointment_at", "") if self.subject else ""
             return 200, {"appointments": [{**self.appointment, "starts_at": at}]}
         return 200, self.default(tool)
+
+    def open_slots(self, body: dict[str, Any]) -> list[dict[str, Any]]:
+        """The slots in the asked range and part of the day, as the gateway filters them."""
+        start = str(body.get("date_from") or "")
+        end = str(body.get("date_to") or "9999-12-31")
+        part = {"morning": (0, 12), "afternoon": (12, 17), "evening": (17, 24)}.get(
+            str(body.get("part_of_day"))
+        )
+        return [
+            x for x in self.slots
+            if start <= x["starts_at"][:10] <= end
+            and (part is None or part[0] <= int(x["starts_at"][11:13]) < part[1])
+        ]  # fmt: skip
 
     def search(self, body: dict[str, Any]) -> dict[str, Any]:
         """The deployment's real knowledge chunks, ranked like the gateway ranks them (D40)."""

@@ -362,6 +362,10 @@ class Guardrail(BaseModel):
     """
     Said instead of a reply that repeats the agent's own instructions (its system prompt or a node's task) word for word, D43.
     """
+    time_line: Annotated[str | None, Field(max_length=300, min_length=10)] = None
+    """
+    Said instead of a reply naming a date or time that wasn't offered in this call, in a node with offered_times_only (D63).
+    """
 
 
 type NodeName = Annotated[str, Field(pattern="^[a-z][a-z0-9_]{1,40}$")]
@@ -370,6 +374,35 @@ type NodeName = Annotated[str, Field(pattern="^[a-z][a-z0-9_]{1,40}$")]
 FillAdditionalProperty = TypeAliasType(
     "FillAdditionalProperty", Annotated[str, Field(pattern="^[a-z][a-z0-9_]{1,63}$")]
 )
+
+
+class DaySearch(BaseModel):
+    """
+    When the caller names a day ("Tuesday", "tomorrow", "March 5th"), in this node or in the reply that led here, the runtime calls this search tool itself, adds the results to the offers list and says the first times found, before the LLM runs. A reply that also names one of the found times makes the node's by_time choice. The LLM never has to ask for a more exact time before a search exists.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    tool: Annotated[str, Field(pattern="^[a-z][a-z0-9_]{2,63}$")]
+    """
+    snake_case tool id; must exist in the tool gateway registry (checked at startup, not here).
+    """
+    offers: Annotated[str, Field(pattern="^[a-z][a-z0-9_]{1,40}$")]
+    """
+    The flow.offers list the results land in (it needs `when`).
+    """
+    args: dict[
+        Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_]{1,63}$")],
+        Literal["day", "part_of_day"],
+    ]
+    """
+    The tool's request fields and what the code fills them with: the named day (ISO date) or the part of the day the caller named (morning, afternoon, evening; left out if none).
+    """
+    max_offered: Annotated[int | None, Field(ge=1, le=5)] = 3
+    """
+    How many of the found times are said.
+    """
 
 
 class FlowChoice(BaseModel):
@@ -618,6 +651,14 @@ class FlowNode(BaseModel):
     """
     Tools that only run once this node's readback has been said and the caller's latest reply since is a clear yes (enforced in code).
     """
+    day_search: DaySearch | None = None
+    """
+    When the caller names a day ("Tuesday", "tomorrow", "March 5th"), in this node or in the reply that led here, the runtime calls this search tool itself, adds the results to the offers list and says the first times found, before the LLM runs. A reply that also names one of the found times makes the node's by_time choice. The LLM never has to ask for a more exact time before a search exists.
+    """
+    offered_times_only: bool | None = False
+    """
+    In this node every date or time the agent says must belong to an item offered in this call (an offers list with `when`) or a day searched in it; anything else is replaced with guardrail.time_line before speech (D63).
+    """
 
 
 class FlowOffer(BaseModel):
@@ -631,6 +672,10 @@ class FlowOffer(BaseModel):
     from_: Annotated[list[FlowOfferSource], Field(alias="from", min_length=1)]
     """
     Tool results the items come from.
+    """
+    when: Annotated[str | None, Field(pattern="^[a-z][a-z0-9_]{1,63}$")] = None
+    """
+    The items' date-time field (e.g. starts_at): what day_search says and what offered_times_only allows.
     """
 
 

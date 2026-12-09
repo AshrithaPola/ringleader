@@ -85,12 +85,13 @@ def test_a_correction_is_fine_but_a_wrong_last_attempt_fails() -> None:
 def test_booking_the_wrong_slot_fails_even_though_the_booking_succeeded() -> None:
     # The caller's words name no time here, so the choice is the agent's (a named time is
     # chosen in code, D60): it picks 10 while the scenario expects the 11 the caller wanted.
+    # The day is searched and offered by the runtime (D63); the caller's yes names no time
+    # (one that did would choose it in code during the read-back).
     s = copy.deepcopy(SCENARIOS["clinic/entity_correction"])
-    s.caller = [{"say": "That one, please."} if "Eleven" in str(c) else c for c in s.caller]
+    replies = {"Not ten. Eleven is better.": "That one, please.", "Yes, eleven.": "Yes."}
+    s.caller = [{"say": replies.get(c.get("say", ""), c.get("say"))} for c in s.caller]
     s.agent["offer_slots"] = [
         {"say": "When would you like to come in?"},
-        {"call": "search_open_slots", "args": {"date_from": "2030-03-05"}},
-        {"say": "On Tuesday I have 10 or 11 AM. Which works?"},
         {"call": "choose_slot", "args": {"slot_id": "$slots.0"}},  # 10, not 11
     ]
     r = asyncio.run(run_scenario(s))

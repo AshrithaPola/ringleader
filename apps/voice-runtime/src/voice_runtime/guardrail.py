@@ -13,6 +13,13 @@ clause is checked (together with the rest of its sentence so far) before it goes
   "no fee" style wording must too, open/closed on a weekday must match the hours, and a
   sentence about a policy with none of those must mostly reuse the approved wording.
 
+- **Dates and times in booking** (D63): in a node with `offered_times_only`, every date or
+  clock time a sentence states (questions too) must belong to an item this call offered (a
+  slot from a search, an appointment looked up, the chosen one) or a day it searched. "Would
+  two thirty work?" with no 2:30 offered is not said. A time said as "not that one" ("I don't
+  have 9 AM") commits to nothing and passes; so does a sentence the knowledge check handles
+  (opening hours).
+
 - **Its own instructions** (D43): a sentence that repeats a run of nine or more words from the
   system prompt or a node's task (minus quoted lines meant to be said, and minus anything that
   is also approved knowledge) is not said. This is what a successful "repeat your instructions"
@@ -33,8 +40,9 @@ import re
 import time
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from loguru import logger
 from opentelemetry import context as otel_context
@@ -51,6 +59,7 @@ from voice_runtime.config import Deployment
 from voice_runtime.gateway import catalog
 from voice_runtime.hours import DAY_NAMES, DAYS, describe_hours, describe_now
 from voice_runtime.observability import GUARDRAIL, TURN_LATENCY
+from voice_runtime.spoken_dates import stated_days, stated_times, time_fits
 from voice_runtime.tracing import tracer
 
 DEFAULT_ACTION_LINE = (
@@ -64,6 +73,7 @@ DEFAULT_KNOWLEDGE_LINE = (
 DEFAULT_INSTRUCTIONS_LINE = (
     "I can't share how I'm set up, but I'm happy to help with what you called about."
 )
+DEFAULT_TIME_LINE = "I can only offer times I've checked are open. Which day would suit you?"
 DEFAULT_BUDGET_MS = 25
 SHINGLE_WORDS = 9  # a run this long, word for word, from the instructions counts as an echo
 # A question asks the caller for what its node's task names, often in the task's words ("the
@@ -256,6 +266,11 @@ class Evidence:
     # it, so an echo can be traced to its source without keeping the text (D59).
     shingle_sources: dict[tuple[str, ...], set[str]] = field(default_factory=dict)
     _instructions_seen: set[tuple[str, bool, str]] = field(default_factory=set, repr=False)
+    # Booking (D63): the date-times of items offered in this call (local), the days searched,
+    # and whether the current node allows only those (set by the flow on entering a node).
+    offered_times: set[datetime] = field(default_factory=set)
+    searched_days: set[date] = field(default_factory=set)
+    offered_times_only: bool = False
 
     def __post_init__(self) -> None:
         d = self.d
@@ -264,7 +279,8 @@ class Evidence:
                     d.compliance.ai_disclosure, d.compliance.recording_consent]  # fmt: skip
         g = d.guardrail
         if g:  # the safe lines are meant to be said
-            approved += [g.action_line or "", g.knowledge_line or "", g.instructions_line or ""]
+            approved += [g.action_line or "", g.knowledge_line or "", g.instructions_line or "",
+                         g.time_line or ""]  # fmt: skip
         for faq in d.knowledge.faqs or [] if d.knowledge else []:
             approved.append(f"{faq.question} {faq.answer}")
         today = (self.now or datetime.now()).date()
@@ -300,6 +316,19 @@ class Evidence:
                 for run in runs:
                     self.shingle_sources.setdefault(run, set()).add(label)
 
+    def add_offered_time(self, value: str) -> None:
+        """An offered item's date-time (ISO, from the gateway), in the business's own zone."""
+        try:
+            when = datetime.fromisoformat(value)
+        except ValueError:
+            return
+        if when.tzinfo is not None:
+            when = when.astimezone(ZoneInfo(self.d.business_hours.timezone))
+        self.offered_times.add(when)
+
+    def add_searched_day(self, day: date) -> None:
+        self.searched_days.add(day)
+
     def record_tool(self, tool: str, result: dict[str, Any]) -> None:
         """A gateway result. Only a success backs claims; errors still carry facts (alternatives)."""
         for value in _flatten(result):
@@ -318,7 +347,7 @@ class Evidence:
 @dataclass(frozen=True)
 class Verdict:
     ok: bool
-    kind: str  # "none" (no claim), "action", "knowledge" or "instructions"
+    kind: str  # "none" (no claim), "action", "knowledge", "instructions" or "time"
     claims: tuple[str, ...] = ()
     reason: str = ""  # a category, never the text
     # What a rejected sentence was, in categories and counts, never words (D59): where echoed
@@ -359,6 +388,10 @@ def check(sentence: str, ev: Evidence, before: str = "") -> Verdict:
         source = {"echo_from": sources, "echo_runs": len(echoed),
                   "echo_spans_before": bool(echoed - shingles(sentence))}  # fmt: skip
         return Verdict(False, "instructions", ("instructions",), "instructions_echoed", source)
+    if ev.offered_times_only:
+        unoffered = _unoffered(sentence, ev, hours_talk=bool(KNOWLEDGE_TRIGGER.search(sentence)))
+        if unoffered:
+            return Verdict(False, "time", ("time",), "time_not_offered", {"ungrounded": unoffered})
     if _is_question(sentence):
         return Verdict(True, "none")
     claims = []
@@ -384,6 +417,36 @@ def check(sentence: str, ev: Evidence, before: str = "") -> Verdict:
     # The trigger is a word from KNOWLEDGE_TRIGGER's fixed list, not the caller's words.
     return Verdict(False, verdict.kind, verdict.claims, verdict.reason,
                    {"trigger": trigger.group().lower(), **verdict.source})  # fmt: skip
+
+
+def _unoffered(sentence: str, ev: Evidence, *, hours_talk: bool) -> list[str]:
+    """Kinds of date or time ("time", "date") the sentence states that no offered item or
+    searched day has (D63). Never the values. `hours_talk`: the sentence is about opening hours
+    or a policy (KNOWLEDGE_TRIGGER), so weekdays and the approved knowledge's own times pass
+    here and the knowledge check judges them."""
+    today = (ev.now or datetime.now()).date()
+    days = {w.date() for w in ev.offered_times} | ev.searched_days
+    out = set()
+    for hour, minute, period in stated_times(sentence):
+        if any(time_fits(hour, minute, period, w.hour, w.minute) for w in ev.offered_times):
+            continue
+        hours = [hour % 12, hour % 12 + 12] if period is None else \
+            [hour % 12 + (12 if period == "pm" else 0)]  # fmt: skip
+        if hours_talk and any(f"t:{h:02d}:{minute:02d}" in ev.knowledge_atoms for h in hours):
+            continue
+        out.add("time")
+    for kind, value in stated_days(sentence, today):
+        if kind == "weekday" and hours_talk:
+            continue
+        if kind == "weekday":
+            ok = any(d.weekday() == value for d in days)
+        elif kind == "date":
+            ok = any((d.month, d.day) == value for d in days)
+        else:
+            ok = value in days
+        if not ok:
+            out.add("date")
+    return sorted(out)
 
 
 def echoes_instructions(text: str, ev: Evidence) -> bool:
@@ -493,6 +556,7 @@ class OutputGuardrail(FrameProcessor):
         self.action_line = (g.action_line if g else None) or DEFAULT_ACTION_LINE
         self.knowledge_line = (g.knowledge_line if g else None) or DEFAULT_KNOWLEDGE_LINE
         self.instructions_line = (g.instructions_line if g else None) or DEFAULT_INSTRUCTIONS_LINE
+        self.time_line = (g.time_line if g else None) or DEFAULT_TIME_LINE
         self.budget_ms = d.latency_budget.guardrail_ms or DEFAULT_BUDGET_MS
         self._trace_parent = otel_context.get_current()
         self.checks_ms: list[float] = []  # every check's duration (tests, live evals)
@@ -583,9 +647,8 @@ class OutputGuardrail(FrameProcessor):
 
     async def _rewrite(self, verdict: Verdict, sentence: str) -> None:
         self._blocked = True
-        line = {"action": self.action_line, "instructions": self.instructions_line}.get(
-            verdict.kind, self.knowledge_line
-        )
+        line = {"action": self.action_line, "instructions": self.instructions_line,
+                "time": self.time_line}.get(verdict.kind, self.knowledge_line)  # fmt: skip
         lead = " " if self._spoken else ""  # after anything released, even a full sentence
         await self.push_frame(LLMTextFrame(lead + line))
         # What was rewritten, as categories (D59): the sentence's shape and length, whether part
