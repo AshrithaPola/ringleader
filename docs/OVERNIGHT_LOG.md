@@ -1,5 +1,35 @@
 # Overnight log
 
+## Morning summary: Night 3 (2026-12-09)
+
+**Merged** (each only after CI passed on its final commit):
+- #58 (D63): booking fixes, item 1. A day the caller names is searched in code and the
+  runtime offers the slots' own times. In booking nodes, the guardrail rewrites any date or
+  time this call didn't offer (category `time`). Tests replay last night's transcripts.
+- #59 (D64): contradiction flags, item 3. A warehouse column (`CONTRADICTIONS`, DuckDB and
+  Snowflake), shown on each call's page, with a count per customer on the QA overview.
+- #60 (D65): Loki, item 4. The runtime, gateway, post-call worker and crew all log to the
+  local Loki with `trace_id` on each line, and Grafana's Tempo trace links to every service's
+  lines. Verified locally across services.
+- #61 (D66): from the live re-run, a day named before the model takes `book` is searched
+  in code too.
+- #62 (D67): from the live re-run, a short, clear yes to the read-back books in code. The
+  eval sim now marks every gateway call, so calls made by code are scored too.
+
+**Live results** (item 2, Groq free plan): Groq's daily limit had already been reached by
+the earlier session's runs (rolling 24-hour window). Two tries were refused (02:30 and 03:08,
+used about 199k of 200k, logged). At 06:16, `entity_correction` **passed** end to end.
+`slot_taken` failed: the model said "booked" to "Yeah." without calling the tool. That is
+fixed in #62 but not yet verified live. `interruption` wasn't run: the limit was reached
+again. Details in LIVE_VERIFICATION and the README's new row.
+
+**Left:**
+- Re-run `slot_taken` and `interruption` live once Groq's window clears (after about 01:30
+  on 2026-12-10, about 35k tokens).
+- gpt-oss sometimes leaks its reasoning into speech ("(need date). Today is...", seen once
+  in `request`). Nothing catches that yet.
+- D67 drops the optional visit reason when code books on a short yes.
+
 ## Night 3 progress (2026-12-09)
 
 Queue from `~/ringleader-overnight/prompt3.md`, copied so a stopped run can resume. Rules: one
@@ -38,6 +68,12 @@ Finish with a summary at the top of this log and a line `NIGHT3 COMPLETE` at the
   tokens-per-day 429 during `verify` (used 198,718 of 200,000). The 2026-12-08 evening and
   2026-12-09 early-morning runs stay in Groq's rolling 24-hour window until this evening, so
   only a little frees up each hour. Next try near 06:30.
+- **2, live re-run, third try (06:16):** `entity_correction` **passed** (searched in code,
+  real slots offered, 11:00 chosen in code, booked). `slot_taken` (06:20) failed: to "Yeah."
+  gpt-oss said "booked" without calling the tool (the guardrail stopped the claim), then the
+  daily limit was reached again (used 198,112), so `interruption` wasn't run. Fixed with
+  tests in PR #62 (D67): a short, clear yes to the read-back books in code. Results in
+  LIVE_VERIFICATION and a new README row.
 
 ## Morning summary: Night 2 (2026-12-04)
 
@@ -899,3 +935,5 @@ at the top of this log, and "QUEUE COMPLETE" at the end.
 QUEUE COMPLETE
 
 NIGHT2 COMPLETE
+
+NIGHT3 COMPLETE
