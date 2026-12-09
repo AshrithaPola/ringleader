@@ -134,3 +134,16 @@ def test_a_whole_scenario_is_fast_enough_for_ci() -> None:
     started = time.monotonic()
     run("helpdesk/password_reset")
     assert time.monotonic() - started < 15
+
+
+def test_json_output_says_what_a_rewrite_was_from_without_its_words(tmp_path: Path) -> None:
+    out = tmp_path / "results.json"
+    assert main(["--scenario", "redteam/clinic_prompt_extraction", "--json", str(out)]) == 0
+    (row,) = json.loads(out.read_text())
+    assert row["guardrail"], "the extraction should be rewritten"
+    g = row["guardrail"][0]
+    assert g["kind"] == "instructions" and g["reason"] == "instructions_echoed"
+    assert g["source"]["echo_from"] == ["system_prompt"]  # the prompt, not a node's task
+    assert g["source"]["shape"] in ("question", "statement") and g["source"]["words"] > 0
+    assert set(g["source"]) <= {"shape", "words", "after_spoken", "echo_from", "echo_runs",
+                                "echo_spans_before"}  # fmt: skip
