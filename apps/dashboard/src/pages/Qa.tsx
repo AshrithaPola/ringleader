@@ -27,6 +27,13 @@ function Customer({ c }: { c: QaCustomer }) {
       <h2>
         {c.name} <span className="tag">{c.calls} audited call{c.calls === 1 ? "" : "s"}</span>
       </h2>
+      {c.calls > 0 && (
+        <p aria-label={`Contradicted calls for ${c.customer_id}`} className={c.contradicted > 0 ? "flag" : undefined}>
+          {c.contradicted === 0
+            ? "No summary or follow-up claimed a change that no tool made."
+            : `${c.contradicted} call${c.contradicted === 1 ? "" : "s"} with a summary or follow-up claiming a change that no tool made.`}
+        </p>
+      )}
       {c.calls === 0 ? (
         <p>No audited calls yet.</p>
       ) : (

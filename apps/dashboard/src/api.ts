@@ -99,6 +99,8 @@ export interface CallAnalysis {
     llm_model: string;
     cost_usd: number;
     usage_source: "provider" | "estimate";
+    /** The summary or follow-up claiming a change no successful tool made (D56, D64). */
+    contradictions: string[];
   };
   qa: { score: number | null; checks_applicable: number; checks_failed: number; checks: CheckResult[] };
   followup: { channel: "sms" | "email"; subject: string | null; body: string; status: string } | null;
@@ -117,6 +119,8 @@ export interface QaCustomer {
   customer_id: string;
   name: string;
   calls: number;
+  /** Audited calls whose summary or follow-up claims a change no successful tool made. */
+  contradicted: number;
   checks: QaItem[];
 }
 
