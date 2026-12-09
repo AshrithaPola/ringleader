@@ -2213,3 +2213,35 @@ one" reads back 2 PM, "Yes. Two PM." books it), slot_taken (alternatives only, t
 nothing found; a failed search; the guardrail's rewrites and passes, the event's categories,
 and the flow setting the rule per node. Fake evals: 25/25 with the booking scripts updated to
 the new path (the scripted model no longer searches or chooses).
+
+
+## D64. Contradiction flags are a warehouse column, on the call page and counted on QA
+
+**Context.** D56 checks the crew's summary and follow-up draft against the call's tool log in
+code and stores the result (`grounding.contradictions`), but only inside the JSON in Postgres
+and in a worker log line. Nobody reviewing calls could see that a summary said "booked" when
+no booking succeeded, which is exactly the kind of call to look at first.
+
+**Decision.** `CURATED.CALL_SUMMARIES` gets a `CONTRADICTIONS` column: the flags as a JSON
+list of strings ("summary.outcome says booked, but no tool that backs it succeeded"), field
+and claim names only, never call text, and `[]` for a clean call. The warehouse API returns
+them with each call's summary and, per customer on the QA overview, a `contradicted` count
+of analysed calls with any flag. The dashboard shows the flags at the top of a call's
+summary (and a count in its facts) and the count under each customer on the QA page.
+Existing tables get the column added: the local DuckDB sink runs `alter table ... add column
+if not exists` for every column on startup, and `infra/snowflake/01_tables.sql` has the same
+line for an account set up earlier. The Snowflake sink's startup check now selects every
+column, so a table missing one fails there instead of halfway through a load. Rows stored
+before the column existed read as no flags.
+
+**Trade-offs.** A JSON list in a text column rather than a child table, because there are
+rarely more than one or two flags and they are read with the summary; counting by
+`!= '[]'` is enough for the overview. Snowflake could hold it as a VARIANT; text keeps both
+sinks on one column type.
+
+**Tested.** `test_warehouse.py` (the column is written and read back, counted per customer, a
+file made before the column gets it and old rows read as none, the Snowflake DDL and its
+startup check), `test_api.py` (flags with the call, the count on the overview, an empty
+warehouse), `test_activities.py` (the stored grounding reaches the warehouse through the real
+workflow), and the dashboard tests (flags shown on a call, none for a clean one, the count on
+the QA page).
