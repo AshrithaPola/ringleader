@@ -2498,3 +2498,32 @@ stay in unit tests. The gate grows from 25 to 29 runs (a few seconds).
 guardrail, and with its check switched off the scripted line is heard and nothing is
 recorded (both scorers fail), so the defence is what makes it pass. The scorer needs every
 kind expected. `make evals`: 29 runs, 0 failures.
+
+## D72. Tonight's live re-run is one make target with a token cap
+
+**Context.** Three booking scenarios are left to verify live (slot_taken, interruption,
+entity_correction) on code since #62–#68. Twice now, live runs ran into Groq's daily limit:
+a `make talk` server on the same key and Groq's own count (higher than the runs' usage)
+spent the day without anyone noticing. The runner took one scenario glob and had no cap.
+
+**Decision.** `make live-tonight`:
+- Stops `make talk` if it's running (`pkill -f "[v]oice_runtime.server --browser"`; the
+  bracket keeps the pattern from matching the recipe's own shell).
+- Prints the plan (dry run).
+- Runs the three scenarios live with `--max-tokens` (default 70,000, `MAX_TOKENS=` to change).
+  Before each call, the runner adds that scenario's estimate to the tokens already spent and
+  skips the call if the sum would pass the cap. The estimate errs high (about 65% actual, D54).
+- Prints the `reasoning_leak` and `repeated_question` events from the run's JSON
+  (`python -m evals.events`), with 0 for a kind never seen. It exits with the run's own
+  status.
+
+`--scenario` now takes comma-separated globs, in the order given.
+
+**Trade-off.** The cap works on estimates before each call, not mid-call: a call that runs
+long isn't cut off. The default leaves room for all three (about 66k estimated) and stays far
+under the 200k day.
+
+**Tested.** `test_live_tonight.py`: comma-separated scenarios run in order without repeats,
+an unknown one is an error, the cap's arithmetic, the default cap fits the three estimates
+and stays under 150k, the recipe's order and flags, and the events report (per kind, 0 for
+kinds never seen, a missing file). Not run live.

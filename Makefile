@@ -1,4 +1,4 @@
-.PHONY: help up down migrate seed knowledge-index knowledge-eval evals-plan evals-live load postcall postcall-test-large crew-sync crew-test crew-plan worker crew-worker postcall-start warehouse-api codec-server evals dashboard dashboard-test test test-unit lint fmt codegen validate talk serve gateway gateway-lint gateway-test helm-values helm-lint kind-smoke security coverage
+.PHONY: help up down migrate seed knowledge-index knowledge-eval evals-plan evals-live live-tonight load postcall postcall-test-large crew-sync crew-test crew-plan worker crew-worker postcall-start warehouse-api codec-server evals dashboard dashboard-test test test-unit lint fmt codegen validate talk serve gateway gateway-lint gateway-test helm-values helm-lint kind-smoke security coverage
 
 SCHEMA := packages/deployment-schema/deployment.schema.json
 MODELS := apps/voice-runtime/src/voice_runtime/config/models.py
@@ -117,6 +117,22 @@ evals-plan: ## Live eval plan, cost and Groq free-plan check; calls nothing (RUN
 
 evals-live: .env ## Live evals: real LLM (Groq), Flux and Aura, synthesized caller (needs keys; RUNS=1, SAMPLE=N for fewer)
 	uv run --env-file .env python -m evals.run --mode live --runs $(or $(RUNS),1) $(if $(SAMPLE),--sample $(SAMPLE)) --conditions $(or $(CONDITIONS),clean) --json evals-live.json
+
+# Tonight's live re-run (2026-12-09): the three booking scenarios left after Night 3, under a
+# token cap well inside Groq's free 200k a day (a rolling 24 h window, counted by Groq, which
+# runs above the evals' own usage figures). Stops `make talk` first: it shares the key.
+LIVE_TONIGHT := clinic/slot_taken,clinic/interruption,clinic/entity_correction
+live-tonight: .env ## Live re-run of slot_taken, interruption, entity_correction (MAX_TOKENS=70000 cap); stops make talk; prints reasoning_leak / repeated_question events
+	@# "[v]" so the pattern doesn't match this recipe's own shell.
+	@if pgrep -f "[v]oice_runtime.server --browser" >/dev/null; then \
+		pkill -f "[v]oice_runtime.server --browser" && echo "Stopped make talk (it shares the Groq key)."; \
+	fi
+	uv run python -m evals.run --mode live --dry-run --scenario $(LIVE_TONIGHT)
+	@rm -f live-tonight.json; status=0; \
+	uv run --env-file .env python -m evals.run --mode live --scenario $(LIVE_TONIGHT) \
+		--max-tokens $(or $(MAX_TOKENS),70000) --json live-tonight.json || status=$$?; \
+	uv run python -m evals.events live-tonight.json --kinds reasoning_leak,repeated_question; \
+	exit $$status
 
 postcall: .env ## Post-call redaction pass (Presidio, production's large spaCy model) -> redacted_transcripts
 	uv run --package postcall --extra large-model --env-file .env python -m postcall.run
