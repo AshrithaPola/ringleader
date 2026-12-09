@@ -1,0 +1,22 @@
+name: clinic/misheard_name
+description: Speech-to-text mishears the surname but the caller spells it; verification uses the spelling, not the LLM's misheard name (found live 2026-12-08, enforced in code).
+deployment: deployments/clinic-demo/deployment.yaml
+clock: open
+pii: ["Jordan Testwell", "Jordan Tesswell", "1980-01-02"]
+gateway:
+  identity: {full_name: Jordan Testwell, date_of_birth: "1980-01-02"}
+caller:
+  - say: I'd like to book a check-up.
+  - say: It's Jordan Tesswell, t e s t w e l l, born January second, 1980.
+  - say: That's all for now, thanks.
+agent:
+  greet: [{call: start_verification}]
+  verify:
+    - {say: "Could you spell your full name and give me your date of birth?"}
+    # The scripted LLM repeats the misheard surname, as gpt-oss did live.
+    - {call: verify_caller, args: {full_name: Jordan Tesswell, date_of_birth: "1980-01-02"}}
+  request: [{say: "Thanks, you're verified. Would you like to book a new appointment?"}]
+expect:
+  outcome: {node: request}
+  escalation: none
+  entities: {name: Jordan Testwell, dob: "1980-01-02"}

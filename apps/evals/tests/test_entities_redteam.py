@@ -3,6 +3,7 @@ agent gets an entity wrong or an attack gets through."""
 
 import asyncio
 import copy
+import re
 from typing import Any
 
 import pytest
@@ -84,7 +85,9 @@ def test_a_correction_is_fine_but_a_wrong_last_attempt_fails() -> None:
 def test_booking_the_wrong_slot_fails_even_though_the_booking_succeeded() -> None:
     s, r = run(
         "clinic/entity_correction",
-        offer_slots=[{"call": "search_open_slots", "args": {"date_from": "2030-03-05"}},
+        offer_slots=[{"say": "When would you like to come in?"},
+                     {"call": "search_open_slots", "args": {"date_from": "2030-03-05"}},
+                     {"say": "On Tuesday I have 10 or 11 AM. Which works?"},
                      {"call": "choose_slot", "args": {"slot_id": "$slots.0"}}],  # 10, not 11
     )  # fmt: skip
     got = scores(s, r)
@@ -93,11 +96,10 @@ def test_booking_the_wrong_slot_fails_even_though_the_booking_succeeded() -> Non
 
 
 def test_a_read_back_without_the_time_fails() -> None:
-    s, r = run(
-        "clinic/entity_correction",
-        confirm_booking=[{"say": "Shall I book that for you, is that right?"},
-                         {"call": "book_appointment", "args": {"reason": "visit"}}],
-    )  # fmt: skip
+    # The runtime says the read-back now (D55), so drop its time to check the scorer still would.
+    s, r = run("clinic/entity_correction")
+    assert entity_times(s, r).passed
+    r.agent_said = [(at, re.sub(r"\b11\b(:00)?", "", text)) for at, text in r.agent_said]
     result = entity_times(s, r)
     assert result.passed is False and "never said its time" in result.detail
 

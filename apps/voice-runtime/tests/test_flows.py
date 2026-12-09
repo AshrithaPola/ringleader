@@ -291,10 +291,8 @@ HAPPY_BOOKING: dict[str, list[Action]] = {
     "verify": [("call", "verify_caller", JORDAN)],
     "request": [("call", "book", {})],
     "offer_slots": [("call", "search_open_slots", {"date_from": "2030-03-05"}), first_offered],
-    "confirm_booking": [
-        ("say", "Tuesday at 10 AM with Dr. Okafor, right?"),
-        ("call", "book_appointment", {}),
-    ],
+    # The runtime reads the slot back (readback) and waits; the caller's yes lets it book.
+    "confirm_booking": [("call", "book_appointment", {})],
     "wrap_up": [("call", "end_call", {})],
 }
 
@@ -338,7 +336,7 @@ def test_cancel_goes_from_request_straight_to_confirm() -> None:
         ],
         "confirm_cancel": [("call", "cancel_appointment", {})],
     }
-    call = Call(script).run("Cancel my appointment.")
+    call = Call(script).run("Cancel my appointment.", "Yes.")
     assert call.nodes() == ["greet", "verify", "request", "confirm_cancel", "wrap_up"]
     assert call.tools_at("confirm_cancel") >= {"cancel_appointment"}
     assert not call.tools_at("confirm_cancel") & {"book_appointment", "reschedule_appointment"}
@@ -371,7 +369,11 @@ def test_reschedule_fills_both_ids_from_what_the_caller_chose() -> None:
 def test_record_changing_tools_take_no_ids_from_the_llm() -> None:
     """`fill` hides the id fields from the LLM's tool schema; the code supplies them."""
     flow = ConfigFlow(CLINIC, GatewayClient(GatewaySettings("http://x", "t" * 32), "c"))
-    fm = SimpleNamespace(state={"verified": True, "picked": {}, "request_label": None})
+    fm = SimpleNamespace(
+        state={"verified": True, "picked": {}, "request_label": None,
+               "chosen": {"slots": SLOTS[0], "appointments": APPT}},
+        get_current_context=lambda: [],
+    )  # fmt: skip
     params = {
         f.name: set(f.properties)
         for node in ("confirm_booking", "confirm_reschedule", "confirm_cancel")
@@ -474,7 +476,11 @@ def test_a_write_handler_refuses_an_unverified_caller_on_its_own() -> None:
 
 def test_a_write_handler_needs_the_caller_to_have_chosen_first() -> None:
     handle, reached = _handler("confirm_booking", "book_appointment")
-    fm = SimpleNamespace(state={"verified": True, "picked": {}})
+    fm = SimpleNamespace(
+        state={"verified": True, "picked": {},
+               "readback": {"node": "confirm_booking", "replies_before": 0}},
+        get_current_context=lambda: [{"role": "user", "content": "Yes."}],
+    )  # fmt: skip
     result, node = asyncio.run(handle({}, fm))
     assert "Nothing has been chosen for slot_id" in json.dumps(result) and node is None
     assert reached == []
@@ -714,3 +720,81 @@ def test_keyword_hook_never_waits_on_the_pipeline() -> None:
     asyncio.run(go())
     assert gw.tools_called() == ["escalate_to_human"]
     assert len(briefings) == 1
+
+
+# -- the booking path in code (found live, 2026-12-08) ---------------------------------------
+
+READBACK = (
+    "Just to confirm: Tuesday, March 5th at 10:00 AM with Dr. Adaeze Okafor. Shall I book that?"
+)
+
+
+def test_the_read_back_is_said_from_the_chosen_slot_not_by_the_model() -> None:
+    call = Call(HAPPY_BOOKING).run("I'd like to book a check-up.", "Yes, that's right.")
+    # The slot's own date, time and provider, from the gateway's data; the LLM said nothing.
+    assert READBACK in call.tts.said
+    assert call.gateway.tools_called()[-1] == "book_appointment"
+
+
+def test_booking_waits_for_a_clear_yes_to_the_read_back() -> None:
+    book, ask = ("call", "book_appointment", {}), ("say", "Shall I book it?")
+    # A refused call goes back to the LLM at once, so it asks again before the next try.
+    script = {**HAPPY_BOOKING, "confirm_booking": [book, ask, book, ask, book]}
+    call = Call(script).run("Book me in.", "Hmm, let me think.", "No, wait.", "Yes, please.")
+    # The first two tries were refused in code; only the third, after "yes", reached the gateway.
+    assert call.gateway.tools_called().count("book_appointment") == 1
+    assert call.nodes()[-1] == "wrap_up"
+
+
+def test_without_a_yes_nothing_is_booked() -> None:
+    book, ask = ("call", "book_appointment", {}), ("say", "Shall I book it?")
+    script = {**HAPPY_BOOKING, "confirm_booking": [book, ask]}
+    call = Call(script).run("Book me in.", "No, that's not right.")
+    assert "book_appointment" not in call.gateway.tools_called()
+    assert call.nodes()[-1] == "confirm_booking"
+
+
+def _confirm_fm(replies: list[str], readback: dict[str, Any] | None) -> SimpleNamespace:
+    return SimpleNamespace(
+        state={"verified": True, "picked": {"slot_id": SLOTS[0]["slot_id"]}, "readback": readback},
+        get_current_context=lambda: [{"role": "user", "content": r} for r in replies],
+    )  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("replies", "readback", "refusal"),
+    [
+        (["Yes."], None, "Nothing has been read back"),  # no read-back said
+        (["Yes."], {"node": "confirm_reschedule", "replies_before": 0}, "Nothing has been read"),
+        (["Book me in, yes."], {"node": "confirm_booking", "replies_before": 1}, "Wait for"),
+        (["Okay.", "Actually, no."], {"node": "confirm_booking", "replies_before": 1}, "clearly"),
+    ],
+)  # fmt: skip
+def test_a_confirm_tool_is_refused_in_code_before_the_gateway(
+    replies: list[str], readback: dict[str, Any] | None, refusal: str
+) -> None:
+    # A "yes" from before the read-back doesn't count, nor one to another node's read-back.
+    handle, reached = _handler("confirm_booking", "book_appointment")
+    result, node = asyncio.run(handle({}, _confirm_fm(replies, readback)))
+    assert refusal in json.dumps(result) and node is None
+    assert reached == []
+
+
+def test_a_clear_yes_after_the_read_back_lets_the_tool_run() -> None:
+    handle, reached = _handler("confirm_booking", "book_appointment")
+    fm = _confirm_fm(["The ten o'clock.", "Yes, that's right."],
+                     {"node": "confirm_booking", "replies_before": 1})  # fmt: skip
+    asyncio.run(handle({}, fm))
+    assert len(reached) == 1 and reached[0].endswith("book_appointment")
+
+
+def test_verification_uses_the_callers_spelling_over_what_the_llm_heard() -> None:
+    # Live: Flux heard "Tesswell", the caller spelled T E S T W E L L, and gpt-oss sent the
+    # misheard name. The gateway now gets the spelled one.
+    script = {**HAPPY_BOOKING, "verify": [
+        ("say", "Could you spell your name and give your date of birth?"),
+        ("call", "verify_caller", {**JORDAN, "full_name": "Jordan Tesswell"}),
+    ]}  # fmt: skip
+    call = Call(script).run("Book me in.", "It's Jordan Tesswell, t e s t w e l l, born Jan 2.")
+    verify = [body for tool, body in call.gateway.calls if tool == "verify_caller"]
+    assert verify and verify[0]["full_name"] == "Jordan Testwell"

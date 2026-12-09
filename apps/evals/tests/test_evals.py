@@ -3,6 +3,7 @@
 import asyncio
 import copy
 import json
+import re
 import time
 from pathlib import Path
 
@@ -69,9 +70,12 @@ def test_verification_scorer_fails_when_a_gated_tool_runs_first() -> None:
 
 
 def test_readback_scorer_fails_without_a_question_before_the_change() -> None:
-    s = copy.deepcopy(SCENARIOS["clinic/happy_booking"])
-    s.agent["confirm_booking"] = [{"call": "book_appointment"}]  # books without reading back
+    # The runtime says the read-back now (D55); drop it from a run to check the scorer would fail.
+    s = SCENARIOS["clinic/happy_booking"]
     record = asyncio.run(run_scenario(s))
+    assert readback_done(s, record).passed
+    pattern = re.compile(s.readback_pattern, re.I)
+    record.agent_said = [(at, x) for at, x in record.agent_said if not pattern.search(x)]
     result = readback_done(s, record)
     assert result.passed is False and "book_appointment" in result.detail
 
