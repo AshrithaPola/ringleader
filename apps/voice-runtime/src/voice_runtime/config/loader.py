@@ -54,6 +54,13 @@ def _request_fields(tool: str) -> set[str]:
     return set(_tool_contract()["$defs"][entry["request"]].get("properties", {}))
 
 
+def _required_fields(tool: str) -> set[str]:
+    entry = _tool_catalog().get(tool)
+    if entry is None:
+        return set()
+    return set(_tool_contract()["$defs"][entry["request"]].get("required", []))
+
+
 def load_deployment(path: Path) -> Deployment:
     try:
         raw = yaml.safe_load(path.read_text(encoding="utf-8"))
@@ -194,6 +201,7 @@ def _flow_problems(d: Deployment) -> list[str]:
     nodes = flow.nodes
     offers = flow.offers or {}
     picks = {arg for n in nodes.values() for c in n.choices or [] for arg in c.pick or {}}
+    notes = {arg for n in nodes.values() for c in n.choices or [] for arg in c.notes or {}}
     if flow.start not in nodes:
         problems.append(f"flow.start: no node named {flow.start!r}")
     elif nodes[flow.start].requires_verified:
@@ -235,6 +243,8 @@ def _flow_problems(d: Deployment) -> list[str]:
                     problems.append(f"{where}.choices.{i}.pick.{arg}: no offers list {wanted!r}")
             if choice.by_time and len(choice.pick or {}) != 1:
                 problems.append(f"{where}.choices.{i}.by_time: needs exactly one pick")
+            for arg in set(choice.notes or {}) & set(choice.pick or {}):
+                problems.append(f"{where}.choices.{i}.notes.{arg}: already a pick")
         for tool, fields in (node.fill or {}).items():
             if tool not in tools:
                 problems.append(f"{where}.fill: {tool!r} is not one of this node's tools")
@@ -245,6 +255,18 @@ def _flow_problems(d: Deployment) -> list[str]:
                     problems.append(f"{where}.fill.{tool}: {tool} has no field {field!r}")
                 if pick not in picks:
                     problems.append(f"{where}.fill.{tool}.{field}: no choice picks {pick!r}")
+        for tool, fields in (node.noted or {}).items():
+            if tool not in tools:
+                problems.append(f"{where}.noted: {tool!r} is not one of this node's tools")
+                continue
+            request, required = _request_fields(tool), _required_fields(tool)
+            for field, note in fields.items():
+                if field not in request:
+                    problems.append(f"{where}.noted.{tool}: {tool} has no field {field!r}")
+                elif field in required or field in (node.fill or {}).get(tool, {}):
+                    problems.append(f"{where}.noted.{tool}.{field}: only optional fields")
+                if note not in notes:
+                    problems.append(f"{where}.noted.{tool}.{field}: no choice notes {note!r}")
         for tool in node.confirm or []:
             if tool not in tools:
                 problems.append(f"{where}.confirm: {tool!r} is not one of this node's tools")

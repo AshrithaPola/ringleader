@@ -171,3 +171,28 @@ def test_by_time_needs_exactly_one_pick(tmp_path: Path) -> None:
     new = "          to: confirm_booking"
     with pytest.raises(DeploymentConfigError, match="by_time: needs exactly one pick"):
         load_deployment(_with(tmp_path, old, new))
+
+
+NOTED = "      noted: { book_appointment: { reason: visit_reason } }"
+
+
+@pytest.mark.parametrize(
+    ("new", "problem"),
+    [
+        ("      noted: { book_appointment: { slot_id: visit_reason } }", "only optional fields"),
+        ("      noted: { book_appointment: { reason: why } }", "no choice notes 'why'"),
+        ("      noted: { book_appointment: { purpose: visit_reason } }", "has no field 'purpose'"),
+        ("      noted: { cancel_appointment: { reason: visit_reason } }", "not one of this node"),
+    ],
+)
+def test_noted_fields_are_checked(tmp_path: Path, new: str, problem: str) -> None:
+    with pytest.raises(DeploymentConfigError, match=problem):
+        load_deployment(_with(tmp_path, NOTED, new))
+
+
+def test_a_note_cannot_reuse_a_pick_argument(tmp_path: Path) -> None:
+    old = "          pick: { slot_id: slots }\n          # A reply naming"
+    new = ("          pick: { slot_id: slots }\n          notes: { slot_id: The slot as heard. }\n"
+           "          # A reply naming")  # fmt: skip
+    with pytest.raises(DeploymentConfigError, match=r"notes\.slot_id: already a pick"):
+        load_deployment(_with(tmp_path, old, new))

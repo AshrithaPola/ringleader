@@ -376,6 +376,11 @@ FillAdditionalProperty = TypeAliasType(
 )
 
 
+NotedAdditionalProperty = TypeAliasType(
+    "NotedAdditionalProperty", Annotated[str, Field(pattern="^[a-z][a-z0-9_]{1,63}$")]
+)
+
+
 class DaySearch(BaseModel):
     """
     When the caller names a day ("Tuesday", "tomorrow", "March 5th"), in this node or in the reply that led here, the runtime calls this search tool itself, adds the results to the offers list and says the first times found, before the LLM runs. A reply that also names one of the found times makes the node's by_time choice. The LLM never has to ask for a more exact time before a search exists.
@@ -405,6 +410,11 @@ class DaySearch(BaseModel):
     """
 
 
+NotesAdditionalProperty = TypeAliasType(
+    "NotesAdditionalProperty", Annotated[str, Field(max_length=300, min_length=5)]
+)
+
+
 class FlowChoice(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -431,6 +441,16 @@ class FlowChoice(BaseModel):
     by_time: Annotated[str | None, Field(pattern="^[a-z][a-z0-9_]{1,63}$")] = None
     """
     A date-time field of the picked items. When the caller's reply names a time (and weekday, if any) that fits exactly one offered item, the runtime makes this choice itself, before the LLM runs (D60). Needs exactly one pick.
+    """
+    notes: (
+        dict[
+            Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_]{1,63}$")],
+            NotesAdditionalProperty,
+        ]
+        | None
+    ) = None
+    """
+    Free text the LLM may give when it takes the choice ({argument: what to give}), e.g. the visit reason in the caller's words. Optional; the latest one given is kept for the call and used by a node's `noted` (D69).
     """
 
 
@@ -635,6 +655,19 @@ class FlowNode(BaseModel):
     ) = None
     """
     Tool request fields the code fills from earlier picks ({tool: {field: pick}}); the LLM never sees or sets them.
+    """
+    noted: (
+        dict[
+            ToolName,
+            dict[
+                Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_]{1,63}$")],
+                NotedAdditionalProperty,
+            ],
+        ]
+        | None
+    ) = None
+    """
+    Optional tool request fields filled from a choice's `notes` ({tool: {field: note}}) when the call leaves them out: the LLM's own value wins, and when the runtime makes the call itself (D67) the note is all there is (D69).
     """
     on_error: (
         dict[Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_]{1,63}$")], FlowErrorRoute]

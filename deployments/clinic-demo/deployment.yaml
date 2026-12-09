@@ -195,6 +195,10 @@ flow:
             The caller wants something that touches their appointments; identity must be
             checked first.
           to: verify
+          notes: &reason
+            visit_reason: >-
+              Why they want to be seen, in the caller's own words, only if they said (for example
+              "my knee keeps swelling"). Leave it out otherwise; never guess.
     verify:
       task: >-
         Ask for the caller's full name and date of birth, and ask them to spell their last
@@ -216,6 +220,7 @@ flow:
           description: The caller wants to book a new appointment.
           to: offer_slots
           label: book an appointment
+          notes: *reason
         - name: reschedule
           description: The caller wants to move one of the appointments you looked up.
           to: offer_new_time
@@ -277,6 +282,9 @@ flow:
         call pick_other_time; if they want something else entirely call change_request.
       tools: [book_appointment]
       fill: { book_appointment: { slot_id: slot_id } }
+      # A visit reason the model noted earlier goes with the booking, also when the code books
+      # on a short yes (D67, D69). One given with the yes itself is the model's to send.
+      noted: { book_appointment: { reason: visit_reason } }
       next: { book_appointment: wrap_up }
       on_error:
         slot_unavailable:
