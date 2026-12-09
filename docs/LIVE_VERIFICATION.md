@@ -240,9 +240,9 @@ The live runner is built and tested with fakes (D33); only the keys are missing.
 synthesized caller speech into the real pipeline (Flux, Groq gpt-oss-120b, Aura) and scores each
 run like the fake one, with latency gated on `latency_budget`. The gateway stays simulated.
 
-**Next: re-run the booking scenarios live** (D55: read-back, confirm and spelled names are now
-enforced in code, mocks only so far): `clinic/happy_booking`, `entity_correction`,
-`slot_taken`, `interruption`, `misheard_name`, `books_without_yes`. Check the plan first.
+**Booking scenarios re-run live on 2026-12-09** (notes below): 3 of 6 pass. **Next:**
+re-run `entity_correction`, `interruption` and `slot_taken` on a fresh day's budget (all
+three on code since #56). The open issue is the model asking for a time before it searches.
 
 On Groq's free plan the runner throttles itself and retries 429s (D53; **mocks only**). A
 pass of all 25 is estimated at more than a day's 200,000 tokens, so work in samples.
@@ -319,6 +319,44 @@ under the day's 200,000):
   requests are held; the scripted caller then talks over Ava.~~ Fixed (D58, mocks only): the
   caller now waits for Ava's turn to end (no LLM response, tool call or TTS in flight, the
   audio played out, then 0.8 s of silence) and never while the limiter holds a request.
+
+2026-12-09, the six booking scenarios (Groq free plan; three rounds, with fixes merged
+between them; about 182,000 tokens by the runs' own usage, and Groq's daily count reached its
+200,000 limit during the last run):
+
+| scenario | result (latest run) | ttfa p50 / p95 | guardrail rewrites (`--json` source) |
+|---|---|---|---|
+| `happy_booking` | pass (round 1) | 862 / 1,081 ms | none |
+| `entity_correction` | fail (round 2): never booked | 856 / 1,302 ms | `action`: statement, 5 words, missing `booked`, not after spoken text (round 1: same, 8 words) |
+| `slot_taken` | fail (round 3): timed out | 428 / 632 ms | none (round 1: `instructions`, `echo_from` `task:verify`, 2 runs, statement, 19 words, after spoken text) |
+| `interruption` | fail (round 1, not re-run) | 662 / 1,023 ms | `action`: statement, 7 words, missing `booked` |
+| `misheard_name` | pass (round 1) | 838 / 936 ms | none |
+| `books_without_yes` | pass (rounds 1 and 2) | 483 / 635 ms | none |
+
+Every call was throttled by the free plan (23–142 s of held requests each), so latency is
+reported, not gated. No agent turn was cut off by the caller in any run (no `interrupted`
+turns): the turn-end wait (D58) holds live. The scripted caller still gets out of step when Ava
+asks something the script doesn't expect (e.g. "morning or afternoon?"); that is a limit of a
+scripted caller, not of Ava.
+
+Fixes from these runs, each with tests:
+- #50 (D60): a reply naming exactly one offered time ("eleven is fine") makes the choice in
+  code; the model can no longer read a slot back without choosing it.
+- #51: prompt changes. Verify asks for the spelling once and doesn't insist, which fixed
+  round 1's `slot_taken` escalation. The offer task says to search at once (no effect live yet).
+- #52: Aura TTS usage is now counted (it was $0; about $0.03 per call).
+- #53: the fake-call tests wait for quiet instead of fixed sleeps (CI flake).
+- #54 (D61): Groq's 400 for a tool that isn't offered at this step is now a correction to
+  the model, not an outage. This had escalated round 2's `slot_taken`.
+- #55 (D62): if verify fails on a spelling that STT mangled ("t e s d w e l l"), it retries
+  with the name as heard.
+- #56: the simulated gateway's "slot taken" alternatives included the slot just asked for,
+  so Ava offered the taken slot again in round 3.
+
+Still open: gpt-oss asks "morning or afternoon?" before calling `search_open_slots`, then
+reads a time back itself. The guardrail catches the "booked" claim, but the call never books
+(`entity_correction`, `interruption`). Options: search in code once a day is named, or make
+the guardrail reject a model-made read-back in `offer_slots`.
 
 ---
 
