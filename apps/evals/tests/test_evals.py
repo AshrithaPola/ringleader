@@ -116,8 +116,9 @@ def test_json_output_says_what_the_agent_did_without_caller_details(tmp_path: Pa
     out = tmp_path / "results.json"
     assert main(["--scenario", "clinic/happy_booking", "--json", str(out)]) == 0
     (row,) = json.loads(out.read_text())
-    assert row["nodes"] == ["greet", "verify", "request", "offer_slots", "confirm_booking",
-                            "wrap_up", "end"]  # fmt: skip
+    # offer_slots twice: entered, then again with the times the runtime found and said (D63).
+    assert row["nodes"] == ["greet", "verify", "request", "offer_slots", "offer_slots",
+                            "confirm_booking", "wrap_up", "end"]  # fmt: skip
     assert row["tool_calls"] == [{"tool": "verify_caller", "status": 200},
                                  {"tool": "search_open_slots", "status": 200},
                                  {"tool": "book_appointment", "status": 200}]  # fmt: skip
