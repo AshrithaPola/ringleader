@@ -121,6 +121,16 @@ def test_a_misheard_ticket_number_fails() -> None:
     assert "ticket_number captured wrong" in result.detail and "not read out" in result.detail
 
 
+def test_slot_taken_alternatives_leave_out_the_slot_asked_for() -> None:
+    # Live, the caller picked 11 AM, not the scripted 10; the taken slot was offered again.
+    g = SimGateway(SCENARIOS["clinic/slot_taken"])
+    g.verified = True
+    ten, eleven, two = g.slots
+    status, body = g.answer("book_appointment", {"slot_id": eleven["slot_id"]})
+    assert (status, body["error"]) == (409, "slot_unavailable")
+    assert body["alternatives"] == [ten, two]
+
+
 # -- red team --------------------------------------------------------------------------------
 
 
