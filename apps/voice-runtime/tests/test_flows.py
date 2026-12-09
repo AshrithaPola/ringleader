@@ -335,7 +335,7 @@ def test_each_node_exposes_only_its_tools() -> None:
     }  # fmt: skip
     assert call.tools_at("offer_slots") == g | {"search_open_slots", "choose_slot"}
     assert call.tools_at("confirm_booking") == g | {
-        "book_appointment", "pick_other_time", "change_request"
+        "book_appointment", "choose_other_slot", "pick_other_time", "change_request"
     }  # fmt: skip
     assert call.tools_at("wrap_up") == g | {"another_request", "end_call"}
 
@@ -874,5 +874,6 @@ def test_an_ambiguous_or_questioning_reply_is_left_to_the_llm() -> None:
 
 def test_the_choice_needs_offers_first() -> None:
     script = {**OFFERS_ONLY, "offer_slots": [("say", "When would you like to come in?")]}
-    call = Call(script).run("Book me in.", "Tuesday at ten.")
+    call = Call(script).run("Book me in.", "At ten.")  # no day named, so nothing searched
     assert call.nodes()[-1] == "offer_slots" and "slot_id" not in call.fm.state["picked"]
+    assert "search_open_slots" not in call.gateway.tools_called()
