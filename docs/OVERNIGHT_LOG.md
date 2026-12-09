@@ -1,5 +1,39 @@
 # Overnight log
 
+## Night 3 progress (2026-12-09)
+
+Queue from `~/ringleader-overnight/prompt3.md`, copied so a stopped run can resume. Rules: one
+branch and PR per item, small commits; merge only after CI passes on the final commit; results
+in LIVE_VERIFICATION, decisions in DECISIONS; never print key values; `make talk` must not be
+running; if blocked, log it and move on.
+
+1. Booking fixes (mocks only): (a) a day named in the request step is searched in code and
+   real slots offered; (b) the guardrail rejects any date or time in a booking context not
+   from this call's offers or chosen slot, with a rewrite category. Tests, including tonight's
+   entity_correction and interruption transcripts.
+2. Live re-run of entity_correction, slot_taken and interruption within about 150k Groq
+   tokens. If Groq's daily limit hasn't reset, log it, do 3 and 4, and try again later.
+   Fix failures with tests; update the README live results.
+3. Dashboard: post-call contradiction flags as a warehouse column, on each call's page and as a
+   count on the QA overview. Tests.
+4. Loki: logs to the local Loki in docker-compose (LOKI_URL in .env.example and compose), with
+   trace_id on each line, linked from Tempo traces in Grafana.
+Finish with a summary at the top of this log and a line `NIGHT3 COMPLETE` at the end.
+
+- **Start:** `main` clean at 90f1e08, no open PRs, Docker services up, `make talk` not running.
+- **1, booking fixes** (branch `booking-day-search`, PR #58, D63): `day_search` and
+  `offered_times_only` node settings (config and code). Tonight's transcripts were taken from
+  the earlier session's output and replayed in `test_booking_times.py`. Fake evals 25/25 after
+  the booking scripts were updated (the scripted model no longer searches or chooses).
+  Merged after CI passed on d2b517e (8d2e828).
+- **2, live re-run, first try (02:30):** `clinic/entity_correction` reached `request`, then
+  Groq refused with a tokens-per-day 429 (limit 200,000, used 199,840: the earlier session's
+  runs are still inside Groq's 24-hour window). The call failed on the limit, not on code. It
+  also showed a gap in D63: gpt-oss never took `book`, so "Tuesday, please." wasn't searched.
+  Fixed with tests in PR #61 (D66). Items 3 and 4 went next; live runs to be retried later.
+- **3, contradiction flags** (PR #59, D64): merged after CI passed on 938683d (bf997c6).
+- **4, Loki** (PR #60, D65): rebased onto main after #59, waiting for CI.
+
 ## Morning summary: Night 2 (2026-12-04)
 
 **Every queue item is merged** (PRs #32 to #41), each only after CI passed on its final commit
