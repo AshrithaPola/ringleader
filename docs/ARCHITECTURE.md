@@ -16,8 +16,9 @@ flowchart LR
     subgraph live[Live call path · budget ~300-800 ms per turn]
         rt[voice-runtime<br/>FastAPI + Pipecat]
         rt <--> stt[STT]
-        rt <--> llm[LLM: Groq gpt-oss-120b<br/>or the fallback gpt-oss-20b<br/>per circuit breaker]
-        llm -->|reply, clause by clause| guard[output guardrail<br/>claims need tool results<br/>or approved knowledge]
+        rt -->|caller turn| short[choice shortcut<br/>day search, named time,<br/>short yes: decided in code]
+        short -->|anything else| llm[LLM: Groq gpt-oss-120b<br/>or the fallback gpt-oss-20b<br/>per circuit breaker]
+        llm -->|reply, clause by clause| guard[output guardrail<br/>claims need tool results<br/>or approved knowledge;<br/>offered times only;<br/>reasoning taken out]
         guard -->|checked text| tts[TTS]
         tts --> rt
         rt <-->|typed tool calls<br/>bearer token + call id| gw[tool-gateway<br/>NestJS<br/>verification + rollout gate]
@@ -49,7 +50,7 @@ know which provider answered.
 
 | Where | Default | Supported by config | Key |
 |---|---|---|---|
-| Live calls (`providers.llm`) | Groq `openai/gpt-oss-120b`, `effort: low` | `anthropic` (Claude Haiku 5.5), `openai` | `GROQ_API_KEY` |
+| Live calls (`providers.llm`) | Groq `openai/gpt-oss-120b`, `effort: low`, `include_reasoning: false` (D68) | `anthropic` (Claude Haiku 5.5), `openai` | `GROQ_API_KEY` |
 | Fallback (`providers.llm_fallback`) | Groq `openai/gpt-oss-20b` (Groq's limits are per model) | any of the above; must differ in provider or model | the same key |
 | Post-call crew (`post_call.llm`) | Groq `openai/gpt-oss-120b`, via CrewAI's OpenAI client | `anthropic` | the same key |
 
@@ -64,10 +65,24 @@ gateway's verified session per call (one person per call, required before any wr
 compliance opening (spoken from config); redaction (rules and Presidio); the crew's outputs
 (validated models, a QA answer for every checklist item and nothing else, rule-redacted again).
 
-**What may be weaker with an open model** is behaviour asked for only in the prompt: read-backs,
-spelling requests, not reading out ids, refusing to recite instructions in paraphrase, and the
-crew's judgement. The guardrail turns an unbacked claim into the safe line, so the cost is a
-worse call, not a false commitment. The live evals measure all of it; the full list is in D53.
+**What may be weaker with an open model** is behaviour asked for only in the prompt. The live
+runs found several such gaps with gpt-oss (D54, D60–D68), and each one that mattered for a
+booking moved from the prompt into code:
+
+| Seen live with gpt-oss | Now enforced in code |
+|---|---|
+| Read a slot back without choosing it | A reply naming one offered time makes the choice (`by_time`, D60); the read-back is said by the runtime from the chosen slot (`readback`, D55) |
+| Asked "morning or afternoon?" before any search | The day the caller names is searched by the runtime (`day_search`, D63, D66) |
+| Offered a time no search returned | In booking nodes, only offered dates and times may be said (guardrail `time`, D63) |
+| Said "booked" with no tool call | A short, clear yes to the read-back runs the tool in code (D67); the guardrail stops the claim otherwise (`action`, D39) |
+| Booked without a yes | The confirm tool is refused until a clear yes (D55) |
+| Called a tool not offered at this step (Groq 400) | A correction to the model, not an outage (D61) |
+| Spoke its reasoning, asked one question three ways | Reasoning isn't requested from Groq; what still leaks is taken out, and repeats too (D68) |
+
+What's still the prompt's: not reading out ids, the wording of a paraphrase, and the crew's
+judgement (checked against the tool log, D56). The guardrail turns an unbacked claim into the
+safe line, so the cost is a worse call, not a false commitment. The live evals measure all of
+it; the full list is in D53.
 
 ## Components
 
@@ -80,7 +95,8 @@ worse call, not a false commitment. The live evals measure all of it; the full l
 | `packages/tool-schema` | 2 | JSON Schema for every tool's request/response; source for TS types and Python models |
 | `deployments/it-helpdesk-demo` | 2 | Second customer: ticketing tools, conversation graph in YAML (D26) |
 | `deployments/clinic-demo` `flow:` | 2 | The clinic's graph, moved from code into YAML (D31); no built-in graph remains |
-| `voice_runtime/guardrail.py` | gap | Output guardrail between LLM and TTS: commitments need this call's tool results or approved knowledge, or they become a safe line (D39) |
+| `voice_runtime/guardrail.py` | gap | Output guardrail between LLM and TTS: commitments need this call's tool results or approved knowledge, or they become a safe line (D39); offered times only in booking nodes (D63); the model's reasoning and repeated questions taken out (D68); every event recorded as categories (D59) |
+| `voice_runtime/flows.py` + `readback.py`, `spoken_dates.py`, `pipeline.ChoiceShortcut` | booking | Booking decided in code: the named day searched, a named time chosen, the read-back said by the runtime, a short yes booked (D55, D60, D63, D66, D67, D69) |
 | `voice_runtime/knowledge.py` | gap | Knowledge docs per deployment: front matter, structure-aware chunks, local embeddings (fastembed, bge-small-en-v1.5), versioned indexing into pgvector, labeled accuracy (D40) |
 | `search_knowledge` (gateway) | gap | Vector search over the token's customer's active docs only; the retrieved chunks back the guardrail (D40) |
 | `lookup_caller` (gateway) + `BaseFlow.start_prefetch` | gap | Caller-number lookup at call start, beside the greeting; context released to the LLM only when verification names the same record (D41) |
@@ -95,7 +111,8 @@ worse call, not a false commitment. The live evals measure all of it; the full l
 | `packages/postcall-models` | 4 | The crew's contract as Pydantic models, shared by both environments |
 | Temporal | 4 | Runs one post-call workflow per call: retries, resumption, history (D37) |
 | Warehouse (DuckDB / Snowflake) | 4 | Post-call analytics only: redacted calls and crew results; Cortex functions and Cortex Analyst on Snowflake (D36) |
-| `apps/dashboard` | 5 | Operator UI: calls, redacted transcripts, outcomes, config (gateway admin API, D30); per-call QA and a QA overview (warehouse API, D38); the staged-rollout approval queue (D46) |
+| `apps/dashboard` | 5 | Operator UI: calls, redacted transcripts, outcomes, config (gateway admin API, D30); per-call QA and a QA overview (warehouse API, D38), with contradiction flags (D64) and guardrail events by kind (D70); the staged-rollout approval queue (D46) |
+| Tempo + Loki | gap | One trace per call across every service; every service's log lines carry the trace id and link both ways (D27, D65) |
 
 ## Why Snowflake is never on the live path
 
@@ -148,7 +165,12 @@ flowchart TB
 - **The tool log is the truth** about what a call changed (D56). Each tool event carries the
   tool contract's `changes_records` and `backs_claims`; every crew task gets the log plus a
   `<what_happened>` block built from it in code, and the result's summary and draft are
-  checked against it (`grounding.contradictions`, stored with the result and logged).
+  checked against it (`grounding.contradictions`). The flags are a warehouse column, shown
+  on the call page and counted per customer on the QA overview (D64). Checklist items with
+  `applies_when` are n/a from the log when no such tool ran (D57).
+- **What the guardrail did** is loaded too: `RAW.GUARDRAIL_EVENTS`, one row per event from
+  each agent turn's metadata (kind and reason, never words), counted per call and per
+  customer on the dashboard (D70).
 - **Redacted text only,** enforced at three points: the crew's input can only be built from
   `redacted_transcripts` and is typed `rules+presidio`; the result is rule-redacted again
   before storing; the warehouse loads only redacted turns and tool outcomes.
@@ -223,7 +245,12 @@ flowchart LR
 ```
 
 Nodes after `verify` can't be built until the gateway has verified the caller, and each node
-exposes only its own tools (plus `escalate_to_human`). "A listed appointment" and "an offered
+exposes only its own tools (plus `escalate_to_human`). Several edges are taken in code before
+the LLM runs (`ChoiceShortcut`): a day named in `request` or `offer_slots` is searched
+(`day_search`, D63, D66), a reply naming one offered time takes `choose_slot` (`by_time`,
+D60), and a short, clear yes in a confirm node runs its tool (D67). The confirm nodes'
+read-backs are said by the runtime (`readback`, D55), and their tools are refused until the
+caller says yes. "A listed appointment" and "an offered
 slot" are config (`offers` + `pick`), enforced in code; the confirm nodes' tools take those ids
 from code (`fill`), never from the LLM.
 
@@ -235,9 +262,13 @@ returned in this call and what the deployment has approved.
 ```mermaid
 flowchart LR
     llm[LLM reply<br/>streamed] --> split[split at clause<br/>boundaries]
-    split --> echo{9-word run of its<br/>own instructions?}
+    split --> leak{its own reasoning,<br/>or a question<br/>already asked?}
+    leak -->|yes| drop[taken out;<br/>the rest is said]
+    leak -->|no| echo{9-word run of its<br/>own instructions?}
     echo -->|yes| safe
-    echo -->|no| chk{claim?}
+    echo -->|no| time{booking node: a date or<br/>time nobody offered?}
+    time -->|yes| safe
+    time -->|no| chk{claim?}
     chk -->|none| tts[TTS]
     chk -->|"action: booked, cancelled,<br/>ticket, reset, all set"| tr{successful tool in this call<br/>that backs_claims it,<br/>details match?}
     chk -->|"knowledge: policy, fee,<br/>price, hours"| kn{numbers, names, terms<br/>in approved knowledge?<br/>open days match hours?}
@@ -252,9 +283,17 @@ flowchart LR
 ```
 
 The echo check (D43) compares the reply so far, across sentences, with the prompts and tasks
-the flow sent the LLM, leaving out quoted lines and approved knowledge. Each check is a
-`guardrail.check` span timed against `latency_budget.guardrail_ms`. A rewrite
-is recorded on the agent turn (`transcript_turns.metadata`, categories only).
+the flow sent the LLM, leaving out quoted lines and approved knowledge. The time check (D63)
+applies in nodes with `offered_times_only`. Reasoning (bracketed notes, telegraphic plans,
+"the user wants…", date arithmetic) and a question repeated in the same reply are removed
+rather than replaced (D68). Each check is a `guardrail.check` span timed against
+`latency_budget.guardrail_ms`.
+
+Every event is recorded on the agent turn (`transcript_turns.metadata`) as categories only
+(D59): its kind (`action`, `knowledge`, `instructions`, `time`, `reasoning_leak`,
+`repeated_question`), reason, sentence shape and length, and for an echo where it came from.
+The kinds are counted in Prometheus (`ringleader_guardrail_checks_total`, with a rewrite-rate
+panel in Grafana), loaded into the warehouse and shown on the dashboard (D70).
 
 ## Knowledge retrieval (D40)
 
