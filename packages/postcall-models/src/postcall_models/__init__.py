@@ -33,7 +33,7 @@ CREW_ACTIVITY = "run_crew"
 # the next run of each call pay for the crew again, and old and new results stay apart in the
 # warehouse. Here, not in the crew, so the worker that decides to skip and the crew that writes
 # the version always agree.
-CREW_VERSION: Final = "crew-1"
+CREW_VERSION: Final = "crew-2"  # crew-2: grounded in the tool log (D56)
 
 
 def workflow_id(call_id: str) -> str:
@@ -62,6 +62,10 @@ class ToolEvent(_Strict):
     tool: str
     outcome: str = Field(description="ok, or the tool's error code")
     at: datetime
+    # From the tool contract (packages/tool-schema), filled by the worker: the crew's own
+    # environment can't read the catalog, and these decide what the call actually changed.
+    changes_records: bool = False
+    backs_claims: list[str] = []
 
 
 class ChecklistItem(_Strict):
@@ -201,6 +205,18 @@ class Usage(_Strict):
     )
 
 
+class Grounding(_Strict):
+    """The crew's text checked against the tool log, in code (D56). Computed, never
+    model-written; the default is for results stored before the check existed."""
+
+    done: list[str] = Field(
+        default=[], description="Claims a successful tool backs: what the call really changed."
+    )
+    contradictions: list[str] = Field(
+        default=[], description="Summary or follow-up text stating an action the log doesn't."
+    )
+
+
 class CrewResult(_Strict):
     call_id: str
     customer_id: str
@@ -209,6 +225,7 @@ class CrewResult(_Strict):
     qa: QAScore
     followup: FollowUpDraft
     usage: Usage
+    grounding: Grounding = Grounding()
 
 
 __all__ = [
@@ -226,6 +243,7 @@ __all__ = [
     "CrewInput",
     "CrewResult",
     "FollowUpDraft",
+    "Grounding",
     "QAScore",
     "Sentiment",
     "ToolEvent",
