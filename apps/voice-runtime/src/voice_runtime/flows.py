@@ -697,15 +697,37 @@ class ConfigFlow(BaseFlow):
 
     async def shortcut(self, fm: FlowManager, reply: str) -> NodeConfig | None:
         """What the caller's reply settles in code, before the LLM runs (ChoiceShortcut): an
-        offered time it names (D60), else the day it names, searched now (D63). None: the LLM
-        goes on as usual."""
+        offered time it names (D60), else the day it names, searched now (D63), even before the
+        model took the booking choice (D66). None: the LLM goes on as usual."""
         chosen = self.named_choice(fm, reply)
         if chosen is not None:
             return chosen
         name = str(fm.current_node or "")
         if name in self.flow.nodes and self.flow.nodes[name].day_search:
             return await self._search_day(name, fm, reply)
-        return None
+        return await self._book_on_named_day(name, fm, reply)
+
+    async def _book_on_named_day(self, name: str, fm: FlowManager, reply: str) -> NodeConfig | None:
+        """A day named before the model took the node's booking choice ("I need to book a
+        visit." ... "Tuesday, please." while still in `request`): the choice is made and the
+        day searched in code (D66). Only for the node's one pick-free choice into a
+        `day_search` node, when the caller asked to book and never to cancel or move one, and
+        before anything was picked: in a read-back, "Yes, Tuesday works" is a yes, not a search."""
+        spec = self.flow.nodes.get(name)
+        if fm.state["picked"]:
+            return None
+        choices = (spec.choices or []) if spec else []
+        booking = [c for c in choices if not c.pick and self.flow.nodes[c.to].day_search]
+        if len(booking) != 1 or not wants_new_booking(_caller_replies(fm)):
+            return None
+        (choice,) = booking
+        tz = self.d.business_hours.timezone
+        if named_day(reply, self._now().astimezone(ZoneInfo(tz)).date()) is None:
+            return None
+        logger.info("choice made from the caller's words", choice=choice.name)
+        self._record_choice(choice, {}, fm)
+        found = await self._search_day(choice.to, fm, reply)
+        return found if found is not None else self._apply_choice(choice, {}, fm)
 
     async def _search_day(self, name: str, fm: FlowManager, reply: str) -> NodeConfig | None:
         """The node's `day_search` for the day the caller named (D63): the found times join the
@@ -799,6 +821,16 @@ class ConfigFlow(BaseFlow):
 def _key(tool: str, body: Mapping[str, Any]) -> tuple[str, str]:
     """A verification attempt's details, to know whether this exact try already failed."""
     return tool, repr(sorted((k, str(v).lower()) for k, v in body.items()))
+
+
+_BOOK = re.compile(r"\b(book|booking|new appointment|make an appointment|schedule (a|an|me)\b)")
+_NOT_NEW = re.compile(r"\b(cancel\w*|reschedul\w*|move|change|postpone)\b")
+
+
+def wants_new_booking(replies: list[str]) -> bool:
+    """The caller asked to book, and never to cancel, move or change an appointment."""
+    said = " ".join(replies).lower()
+    return bool(_BOOK.search(said)) and not _NOT_NEW.search(said)
 
 
 def _replies_here(fm: FlowManager) -> str | None:

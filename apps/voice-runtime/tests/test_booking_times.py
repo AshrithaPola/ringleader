@@ -19,6 +19,7 @@ from pipecat.frames.frames import (
 from test_flows import CLINIC, JORDAN, SLOTS, TZ, Action, Call, FakeGateway, _slot
 from test_guardrail import SpeechTTS, spoken
 
+from voice_runtime.flows import wants_new_booking
 from voice_runtime.guardrail import DEFAULT_TIME_LINE, Evidence, OutputGuardrail, check
 from voice_runtime.readback import match_time, offer_line
 from voice_runtime.spoken_dates import named_day, stated_days, stated_times
@@ -146,6 +147,58 @@ def test_entity_correction_a_day_named_in_the_request_is_searched_and_offered() 
     # "Not ten. Eleven is better." chose 11 in code; "Yes, eleven" booked it.
     assert READBACK.format("11:00 AM") in call.tts.said
     assert [(b["slot_id"], b["reason"]) for b in _booked(call)] == [(SLOTS[1]["slot_id"], "visit")]
+
+
+# What gpt-oss said live in `request` on the re-run, never taking the book choice (D66).
+LEAKED = ("Sure, do you have a preferred time on Tuesday? What time on Tuesday works best for "
+          "you? We'll book you for Tuesday, March ... (need date).")  # fmt: skip
+NO_BOOK_CHOICE: dict[str, list[Action]] = {
+    **ENTITY_CORRECTION,
+    "request": [("say", "Great. What date and time would you like for your visit?"),
+                ("say", LEAKED)],
+}  # fmt: skip
+
+
+def test_rerun_a_day_named_before_the_book_choice_is_searched_and_offered() -> None:
+    call = Call(NO_BOOK_CHOICE).run(
+        "I need to book a visit.", "Tuesday, please.", "Not ten. Eleven is better.", "Yes, eleven."
+    )
+    assert _searches(call) == [{"date_from": "2030-03-05", "date_to": "2030-03-05", "limit": 5}]
+    assert OFFER in call.tts.said
+    assert LEAKED not in _llm_text(call)  # the LLM didn't get the turn after "Tuesday"
+    assert call.fm.state["request_label"] == "book an appointment"
+    assert READBACK.format("11:00 AM") in call.tts.said
+    assert [b["slot_id"] for b in _booked(call)] == [SLOTS[1]["slot_id"]]
+
+
+def test_without_asking_to_book_a_day_in_the_request_is_left_to_the_llm() -> None:
+    script = {**NO_BOOK_CHOICE, "request": [("say", "How can I help?"), ("say", "I see.")]}
+    call = Call(script).run("Hi there.", "Tuesday, please.")
+    assert _searches(call) == []
+    assert "I see." in _llm_text(call)
+
+
+def test_a_caller_moving_an_appointment_is_never_booked_from_a_named_day() -> None:
+    script = {**NO_BOOK_CHOICE, "request": [("say", "Sure."), ("say", "Which one?")]}
+    call = Call(script).run("I need to move my booking.", "Tuesday, please.")
+    assert _searches(call) == []
+    assert call.nodes()[-1] == "request"
+
+
+@pytest.mark.parametrize(
+    ("said", "wants"),
+    [
+        (["I need to book a visit."], True),
+        (["Can you schedule me for a checkup?"], True),
+        (["I'd like a new appointment."], True),
+        (["I need to reschedule."], False),
+        (["Book... actually no, cancel my Tuesday one."], False),
+        (["I booked last week and need to change it."], False),
+        (["Hi, it's Jordan."], False),
+    ],
+)
+def test_wants_new_booking(said: list[str], wants: bool) -> None:
+    assert wants_new_booking(said) is wants
 
 
 def test_a_day_and_time_in_one_reply_goes_straight_to_the_read_back() -> None:
