@@ -26,8 +26,14 @@ from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from pipecat.frames.frames import (
     Frame,
+    FunctionCallInProgressFrame,
+    FunctionCallResultFrame,
+    FunctionCallResultProperties,
     InputAudioRawFrame,
     InterimTranscriptionFrame,
+    InterruptionFrame,
+    LLMFullResponseEndFrame,
+    LLMFullResponseStartFrame,
     LLMTextFrame,
     MetricsFrame,
     ProposedUserStartedSpeakingFrame,
@@ -35,6 +41,8 @@ from pipecat.frames.frames import (
     TranscriptionFrame,
     TTSAudioRawFrame,
     TTSSpeakFrame,
+    TTSStartedFrame,
+    TTSStoppedFrame,
     TTSTextFrame,
 )
 from pipecat.metrics.metrics import LLMTokenUsage, LLMUsageMetricsData, TTSUsageMetricsData
@@ -42,7 +50,15 @@ from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 
 from evals import cost
 from evals import run as run_module
-from evals.live import DeepgramCallerVoice, PlaybackOutput, missing_keys, run_live
+from evals.live import (
+    NEXT_RESPONSE_S,
+    AgentTurn,
+    DeepgramCallerVoice,
+    PlaybackOutput,
+    missing_keys,
+    run_live,
+    turn_over,
+)
 from evals.ratelimit import Limits, RateLimiter, ThrottledTransport
 from evals.run import main, sample, saver
 from evals.scenario import discover
@@ -697,3 +713,70 @@ def test_an_emergency_said_during_the_opening_escalates_at_once() -> None:
     assert [(name, args) for name, args, *_ in record.tool_calls] == [
         ("escalate_to_human", {"reason": "emergency"})
     ]
+
+
+# -- the caller waits for the agent's turn to end (not a fixed pause) ---------------------------
+
+
+def _call(i: str) -> FunctionCallInProgressFrame:
+    return FunctionCallInProgressFrame(function_name="search_open_slots", tool_call_id=i,
+                                       arguments={})  # fmt: skip
+
+
+def _result(i: str, **kw: Any) -> FunctionCallResultFrame:
+    return FunctionCallResultFrame(function_name="search_open_slots", tool_call_id=i,
+                                   arguments={}, result={}, **kw)  # fmt: skip
+
+
+def test_a_slow_tool_round_trip_is_still_the_agents_turn() -> None:
+    # "Let me check." then a tool call whose result and next reply take longer than any fixed
+    # pause: the caller used to talk over it after 2 s of silence.
+    turn, q = AgentTurn(), 0.8
+    for at, frame in ((0.0, LLMFullResponseStartFrame()), (0.1, TTSStartedFrame()),
+                      (0.3, _call("c1")), (0.4, LLMFullResponseEndFrame()),
+                      (0.5, TTSStoppedFrame())):  # fmt: skip
+        turn.see(frame, at)
+    playing_until = 1.5  # "Let me check." plays out
+    assert not turn.over(1.0, playing_until, q)
+    assert not turn.over(6.0, playing_until, q)  # the tool is still running, 4.5 s of silence
+    turn.see(_result("c1"), 6.0)
+    assert not turn.over(6.0 + NEXT_RESPONSE_S - 0.1, playing_until, q)  # the LLM runs again
+    turn.see(LLMFullResponseStartFrame(), 6.5)
+    assert not turn.over(30.0, playing_until, q)  # thinking, however long
+    turn.see(TTSStartedFrame(), 31.0)
+    turn.see(LLMFullResponseEndFrame(), 31.2)
+    turn.see(TTSStoppedFrame(), 31.4)
+    playing_until = 34.0  # "Tuesday at 10 or 11?" plays
+    assert not turn.over(33.0, playing_until, q) and not turn.over(34.5, playing_until, q)
+    assert turn.over(
+        34.0 + q + 0.01, playing_until, q
+    )  # played out, then a pause: the caller's turn
+
+
+def test_a_result_that_runs_no_llm_or_an_interruption_ends_the_wait() -> None:
+    turn = AgentTurn()
+    turn.see(_call("c1"), 0.0)
+    turn.see(_result("c1", run_llm=False), 1.0)
+    assert turn.over(1.85, 0.0, 0.8)  # nothing more is coming
+    props = FunctionCallResultProperties(run_llm=False)
+    turn.see(_call("c2"), 2.0)
+    turn.see(_result("c2", properties=props), 2.1)
+    assert turn.over(2.95, 0.0, 0.8)
+    turn.see(_call("c3"), 3.0)
+    turn.see(_result("c3"), 3.1)  # end_call, a transfer: no next response comes
+    assert not turn.over(3.9, 0.0, 0.8) and turn.over(3.1 + NEXT_RESPONSE_S + 0.01, 0.0, 0.8)
+    turn.see(LLMFullResponseStartFrame(), 10.0)
+    turn.see(InterruptionFrame(), 10.5)  # the caller barged in: that response is dropped
+    assert turn.over(11.35, 0.0, 0.8)
+
+
+def test_the_caller_waits_while_the_rate_limiter_holds_the_agents_request() -> None:
+    output = SimpleNamespace(turn=AgentTurn(), playing_until=0.0)
+    held = {"now": True}
+    # Silent for 10 s with nothing in flight yet (the request is queued before the LLM starts
+    # its response), but held: not the caller's turn.
+    assert not turn_over(output, 0.0, 0.8, lambda: held["now"], 10.0)  # type: ignore[arg-type]
+    held["now"] = False
+    assert turn_over(output, 0.0, 0.8, lambda: held["now"], 10.0)  # type: ignore[arg-type]
+    # A reply gets quiet_s after the caller finishes to start, whatever the agent did before.
+    assert not turn_over(output, 9.5, 0.8, lambda: False, 10.0)  # type: ignore[arg-type]

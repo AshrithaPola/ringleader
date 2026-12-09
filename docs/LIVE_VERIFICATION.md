@@ -254,8 +254,8 @@ pass of all 25 is estimated at more than a day's 200,000 tokens, so work in samp
 - [x] One scenario first:
       `uv run --env-file .env python -m evals.run --mode live --scenario clinic/after_hours`.
       Check that the caller's speech is heard (the transcript in `--json` output) and that
-      timings look sane. Tune `QUIET_S` / `REPLY_TIMEOUT_S` in `evals/live.py` if the caller
-      talks over Ava or waits too long.
+      timings look sane. Tune `QUIET_S` (the pause after Ava's turn ends, D58) /
+      `REPLY_TIMEOUT_S` in `evals/live.py` if the caller talks over Ava or waits too long.
 - [ ] `make evals-live SAMPLE=6`. The printed "LLM rate limits" line says how long requests
       were held and how many 429s were waited out. Check the estimate's tokens against the
       actual ones (`llm_input_tokens` in `evals-live.json`): if it errs far high, lower
@@ -312,8 +312,10 @@ under the day's 200,000):
   after "and reset my password"; the text isn't kept, so whether it was a true echo is open).
 - gpt-oss called `search_knowledge` even for opening hours, which are in the prompt: an extra
   round trip to tune out.
-- Still open: the harness's `QUIET_S` (2 s) is short for a reasoning model's tool round trip
-  when requests are held; the scripted caller then talks over Ava.
+- ~~The harness's `QUIET_S` (2 s) is short for a reasoning model's tool round trip when
+  requests are held; the scripted caller then talks over Ava.~~ Fixed (D58, mocks only): the
+  caller now waits for Ava's turn to end (no LLM response, tool call or TTS in flight, the
+  audio played out, then 0.8 s of silence) and never while the limiter holds a request.
 
 ---
 
