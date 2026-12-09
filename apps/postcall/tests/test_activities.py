@@ -18,6 +18,7 @@ import psycopg
 import pytest
 import pytest_asyncio
 from cryptography.exceptions import InvalidTag
+from psycopg.types.json import Jsonb
 from temporalio import activity
 from temporalio.api.common.v1 import Payload
 from temporalio.client import WorkflowFailureError
@@ -58,6 +59,10 @@ def dsn() -> str:
     return value
 
 
+GUARDED = {"kind": "reasoning_leak", "claims": [], "reason": "reasoning_stripped",
+           "source": {"parts": ["note"], "sentences": 1, "words": 2, "after_spoken": True}}  # fmt: skip
+
+
 @pytest.fixture
 def call_id() -> Iterator[str]:
     cid = str(uuid.uuid4())
@@ -75,11 +80,13 @@ def call_id() -> Iterator[str]:
                 ("agent", "Thanks. I have Tuesday at 2:30 PM. Shall I book it?"),
             ]
         ):
+            # What the runtime notes on an agent turn the guardrail changed (categories, D70).
+            noted = {"guardrail": [GUARDED]} if seq == 2 else {}
             conn.execute(
                 "insert into transcript_turns"
-                " (customer_id, call_id, seq, role, text, redacted, spoken_at)"
-                " values ('clinic-demo', %s, %s, %s, %s, true, %s)",
-                (cid, seq, role, text, now),
+                " (customer_id, call_id, seq, role, text, redacted, spoken_at, metadata)"
+                " values ('clinic-demo', %s, %s, %s, %s, true, %s, %s)",
+                (cid, seq, role, text, now, Jsonb(noted)),
             )
         for tool, outcome, status in (
             ("search_open_slots", "ok", 200),
@@ -212,6 +219,8 @@ async def test_a_whole_call_runs_through_and_reruns_never_duplicate(
     first_db, first_wh = table_counts(call_id), {t: wh.count(t) for t in TABLES}
     assert first_db == {"redacted_transcripts": 3, "call_analyses": 1}
     assert first_wh["RAW.TRANSCRIPT_TURNS"] == 3 and first_wh["CURATED.QA_CHECKS"] == 5
+    assert first_wh["RAW.GUARDRAIL_EVENTS"] == 1
+    assert wh.guardrail_counts(call_id) == {"reasoning_leak": 1}
 
     # The whole workflow again (a backfill, say): nothing duplicates, the crew isn't paid twice.
     again = await run_workflow(env, acts, crew, ev, workflow_id(call_id) + "-rerun")
@@ -303,7 +312,8 @@ async def test_a_warehouse_failure_midway_resumes_without_rerunning_the_crew(
     out = await run_workflow(env, acts, crew, CallEnded(call_id=call_id, customer_id="clinic-demo"),
                              workflow_id(call_id))  # fmt: skip
     assert attempts["load"] == 3 and len(crew.inputs) == 1
-    assert out.warehouse_rows == wh.count("RAW.CALLS") + 3 + 2 + 3 + 5
+    # The call, 3 turns, 2 tool events, 1 guardrail event, then the 3 curated rows + 5 checks.
+    assert out.warehouse_rows == wh.count("RAW.CALLS") + 3 + 2 + 1 + 3 + 5
 
 
 async def test_an_unknown_call_fails_without_retrying(
