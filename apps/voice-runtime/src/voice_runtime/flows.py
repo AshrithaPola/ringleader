@@ -87,6 +87,7 @@ SPOKEN_PLACEHOLDERS = {
 
 # Said before a write that waits for an operator's approval (assisted rollout, D46).
 HOLD_LINE = "One moment while I check that with the team."
+CONFIRM_WORDS = 6  # a longer yes may carry more (a reason, a change): the LLM handles it
 
 
 class FlowGateError(RuntimeError):
@@ -524,6 +525,8 @@ class ConfigFlow(BaseFlow):
         fm: FlowManager | None,
         note: str | None = None,
         choice: tuple[Any, Mapping[str, str]] | None = None,
+        *,
+        say_readback: bool = True,
     ) -> NodeConfig:
         """Build a node. `choice`: the (choice, ids) that leads here, recorded after the node's
         own choices are forgotten, so a choice back into its own node keeps its pick."""
@@ -548,7 +551,7 @@ class ConfigFlow(BaseFlow):
                 "pre_actions": [{"type": "tts_say", "text": opening(self.d)}],
                 "respond_immediately": False,
             }
-        elif spec.readback and fm is not None:
+        elif spec.readback and fm is not None and say_readback:
             # Said from the chosen items, then wait: the caller's answer decides (confirm).
             line = render(spec.readback, fm.state["chosen"], self.d.business_hours.timezone)
             fm.state["readback"] = {"node": name, "replies_before": len(_caller_replies(fm))}
@@ -705,7 +708,41 @@ class ConfigFlow(BaseFlow):
         name = str(fm.current_node or "")
         if name in self.flow.nodes and self.flow.nodes[name].day_search:
             return await self._search_day(name, fm, reply)
+        confirmed_here = await self._confirm_on_yes(name, fm, reply)
+        if confirmed_here is not None:
+            return confirmed_here
         return await self._book_on_named_day(name, fm, reply)
+
+    async def _confirm_on_yes(self, name: str, fm: FlowManager, reply: str) -> NodeConfig | None:
+        """A short, clear yes to the read-back runs the node's `confirm` tool in code (D67): live,
+        gpt-oss answered "Yeah." with "You're booked" and no tool call. Only when the node has
+        one confirm tool, every field it needs comes from the node's `fill` (an optional one,
+        like a visit reason, is left out), and the reply is a few words, not a question."""
+        spec = self.flow.nodes.get(name)
+        if spec is None or len(spec.confirm or []) != 1 or not spec.readback:
+            return None
+        (tool,) = spec.confirm or []
+        _, _, required = llm_parameters(tool)
+        fills = (spec.fill or {}).get(tool, {})
+        short = len(reply.split()) <= CONFIRM_WORDS and not reply.rstrip().endswith("?")
+        if any(f not in fills for f in required) or not short or not confirmed(reply):
+            return None
+        if self._unconfirmed(name, fm) is not None:
+            return None
+        logger.info("confirmed from the caller's yes", tool=tool, node=name)
+        handler: Any = self._tool(name, tool).handler  # (args, fm), as the LLM's call runs it
+        result, after = await handler({}, fm)
+        # The model didn't make this call, so the next node's note carries its result.
+        said = f"The caller said yes, and the system called {tool}: {result}."
+        if "error" in result:
+            route = (spec.on_error or {}).get(str(result["error"]))
+            if route is not None:
+                return self.node(route.to, fm, f"{said} {route.note or ''}")
+            # No route: the LLM explains it here, without the read-back said again.
+            note = f"{said} Tell the caller it didn't go through, and offer the front desk."
+            return self.node(name, fm, note, say_readback=False)
+        target = (spec.next or {}).get(tool)
+        return self.node(target, fm, said) if target else after
 
     async def _book_on_named_day(self, name: str, fm: FlowManager, reply: str) -> NodeConfig | None:
         """A day named before the model took the node's booking choice ("I need to book a

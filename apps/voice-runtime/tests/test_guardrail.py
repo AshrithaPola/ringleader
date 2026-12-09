@@ -24,7 +24,7 @@ from pipecat.frames.frames import (
 )
 from pipecat.processors.frame_processor import FrameDirection
 from pipecat.tests.utils import SleepFrame, run_test
-from test_flows import APPT, HAPPY_BOOKING, SLOTS, TICKET, Action, Call, FakeGateway
+from test_flows import APPT, HAPPY_BOOKING, LONG_YES, SLOTS, TICKET, Action, Call, FakeGateway
 
 from voice_runtime.config import Deployment, load_deployment
 from voice_runtime.guardrail import (
@@ -365,7 +365,7 @@ def test_claimed_booking_with_no_tool_result_is_rewritten_in_a_call() -> None:
         # The LLM claims the booking instead of calling book_appointment.
         "confirm_booking": [("say", "Lovely. You're booked for Tuesday at 10 AM.")],
     }
-    call = Call(script).run("Book me in.", "Yes, that's right.")
+    call = Call(script).run("Book me in.", LONG_YES)
     assert "book_appointment" not in call.gateway.tools_called()
     assert "booked" not in _text(call)
     assert ACTION_LINE in _text(call)

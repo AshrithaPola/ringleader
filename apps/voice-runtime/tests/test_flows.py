@@ -299,6 +299,9 @@ def first_offered(fm: FlowManager) -> tuple[Any, ...]:
     return ("call", "choose_slot", {"slot_id": next(iter(fm.state["offers"]["slots"]))})
 
 
+# A yes too long for the runtime to act on itself (D67): the scripted LLM makes the call.
+LONG_YES = "Yes, that's right, please go ahead with that one."
+
 HAPPY_BOOKING: dict[str, list[Action]] = {
     "greet": [("call", "start_verification", {})],
     "verify": [("call", "verify_caller", JORDAN)],
@@ -314,7 +317,7 @@ HAPPY_BOOKING: dict[str, list[Action]] = {
 
 
 def test_booking_walks_the_graph_in_order() -> None:
-    call = Call(HAPPY_BOOKING).run("I'd like to book a check-up.", "Yes, that's right.")
+    call = Call(HAPPY_BOOKING).run("I'd like to book a check-up.", LONG_YES)
     assert call.nodes() == [
         "greet", "verify", "request", "offer_slots", "confirm_booking", "wrap_up"
     ]  # fmt: skip
@@ -326,7 +329,7 @@ def test_booking_walks_the_graph_in_order() -> None:
 
 
 def test_each_node_exposes_only_its_tools() -> None:
-    call = Call(HAPPY_BOOKING).run("Book me in.", "Yes.")
+    call = Call(HAPPY_BOOKING).run("Book me in.", LONG_YES)
     g = {"escalate_to_human", "search_knowledge"}  # global: reachable from any node
     assert call.tools_at("greet") == g | {"start_verification"}
     assert call.tools_at("verify") == g | {"verify_caller"}
@@ -349,7 +352,7 @@ def test_cancel_goes_from_request_straight_to_confirm() -> None:
         ],
         "confirm_cancel": [("call", "cancel_appointment", {})],
     }
-    call = Call(script).run("Cancel my appointment.", "Yes.")
+    call = Call(script).run("Cancel my appointment.", LONG_YES)
     assert call.nodes() == ["greet", "verify", "request", "confirm_cancel", "wrap_up"]
     assert call.tools_at("confirm_cancel") >= {"cancel_appointment"}
     assert not call.tools_at("confirm_cancel") & {"book_appointment", "reschedule_appointment"}
@@ -369,7 +372,7 @@ def test_reschedule_fills_both_ids_from_what_the_caller_chose() -> None:
         "offer_new_time": [("call", "search_open_slots", {"date_from": "2030-03-05"}), first_offered],
         "confirm_reschedule": [("call", "reschedule_appointment", {})],
     }  # fmt: skip
-    call = Call(script).run("Move my appointment.", "Yes.")
+    call = Call(script).run("Move my appointment.", LONG_YES)
     assert call.nodes() == [
         "greet", "verify", "request", "offer_new_time", "confirm_reschedule", "wrap_up"
     ]  # fmt: skip
@@ -548,7 +551,7 @@ def test_slot_taken_goes_back_to_offering_the_alternatives() -> None:
         ],
         "confirm_booking": [("call", "book_appointment", {}), ("call", "book_appointment", {})],
     }
-    call = Call(script, gw).run("Book.", "OK.", "Yes.")
+    call = Call(script, gw).run("Book.", LONG_YES, LONG_YES)
     assert call.nodes() == [
         "greet",
         "verify",
@@ -592,7 +595,7 @@ def test_llm_can_escalate_an_emergency_from_any_node(node: str) -> None:
             {"reason": "emergency", "summary": "Caller has chest pain"},
         )
     ]
-    call = Call(script).run("Book.", "Yes.")
+    call = Call(script).run("Book.", LONG_YES)
     after = call.nodes()[call.nodes().index(node) + 1 :]
     assert after in ([], ["transfer"])  # on a real call our stream closes as the transfer starts
     if after:

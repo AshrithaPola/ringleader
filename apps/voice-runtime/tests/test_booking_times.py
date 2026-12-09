@@ -144,9 +144,10 @@ def test_entity_correction_a_day_named_in_the_request_is_searched_and_offered() 
     assert OFFER in call.tts.said
     assert MORNING_OR_AFTERNOON not in _llm_text(call)
     assert "offer_slots" not in [n for n, _ in call.llm.seen]  # the LLM never ran there
-    # "Not ten. Eleven is better." chose 11 in code; "Yes, eleven" booked it.
+    # "Not ten. Eleven is better." chose 11 in code; "Yes, eleven" booked it, in code (D67).
     assert READBACK.format("11:00 AM") in call.tts.said
-    assert [(b["slot_id"], b["reason"]) for b in _booked(call)] == [(SLOTS[1]["slot_id"], "visit")]
+    assert [b["slot_id"] for b in _booked(call)] == [SLOTS[1]["slot_id"]]
+    assert "confirm_booking" not in [n for n, _ in call.llm.seen]
 
 
 # What gpt-oss said live in `request` on the re-run, never taking the book choice (D66).
@@ -378,3 +379,59 @@ def test_in_a_call_an_unoffered_time_never_reaches_speech() -> None:
     call = Call(script).run("Book me in.", "Tuesday at ten.", "Hmm, something later maybe.")
     assert "two thirty" not in _llm_text(call)
     assert TIME_LINE in _llm_text(call)
+
+
+# -- a short yes to the read-back books in code (D67) ------------------------------------------
+
+# What gpt-oss said live to "Yeah." on 2026-12-09 (slot_taken), with no book_appointment call.
+CLAIMED = "Great, you're booked for Tuesday."
+SLOT_TAKEN_LIVE: dict[str, list[Action]] = {
+    **ENTITY_CORRECTION,
+    "confirm_booking": [("say", CLAIMED)],
+    "offer_slots": [("say", "Sorry, that one just went. I have 11:00 AM or 2:00 PM.")],
+}
+
+
+def test_slot_taken_live_yeah_to_the_read_back_books_in_code_and_offers_the_alternatives() -> None:
+    alternatives = [SLOTS[1], SLOTS[2]]
+    taken = (409, {"error": "slot_unavailable", "message": "Taken.", "alternatives": alternatives})
+    gateway = FakeGateway(book_appointment=[taken])
+    call = Call(SLOT_TAKEN_LIVE, gateway).run("I need an appointment.", "Tuesday at ten.", "Yeah.")
+    assert READBACK.format("10:00 AM") in call.tts.said
+    assert [b["slot_id"] for b in _booked(call)] == [SLOTS[0]["slot_id"]]
+    assert CLAIMED not in _llm_text(call)  # the model never got the turn to claim it
+    # The 409 routed to offer_slots, and the model there was told what happened.
+    assert call.nodes()[-1] == "offer_slots"
+    assert call.fm.state["offers"]["slots"].keys() == {s["slot_id"] for s in alternatives}
+    assert "slot_unavailable" in str(call.fm.get_current_context())
+
+
+def test_a_yes_that_books_goes_to_wrap_up_with_the_result() -> None:
+    call = Call(SLOT_TAKEN_LIVE).run("I need an appointment.", "Tuesday at ten.", "Yes. Book it.")
+    assert [b["slot_id"] for b in _booked(call)] == [SLOTS[0]["slot_id"]]
+    assert call.nodes()[-1] == "wrap_up"
+    assert check("You're booked for Tuesday at 10 AM.", call.flow.evidence).ok
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "Is that the right one?",  # a question
+        "Yes, and it's for my sore knee that keeps acting up.",  # longer: may carry a reason
+        "Hmm, yes.",  # not a clear yes
+    ],
+)
+def test_other_replies_to_the_read_back_are_left_to_the_llm(reply: str) -> None:
+    call = Call(SLOT_TAKEN_LIVE).run("I need an appointment.", "Tuesday at ten.", reply)
+    assert _booked(call) == []
+    assert "confirm_booking" in [n for n, _ in call.llm.seen]
+
+
+def test_a_failed_booking_with_no_route_stays_without_reading_back_again() -> None:
+    gateway = FakeGateway(book_appointment=[(500, {"error": "internal", "message": "Boom."})])
+    script = {**SLOT_TAKEN_LIVE, "confirm_booking": [("say", "Sorry, that didn't go through.")]}
+    call = Call(script, gateway).run("I need an appointment.", "Tuesday at ten.", "Yes.")
+    assert len(_booked(call)) == 1
+    assert call.nodes()[-1] == "confirm_booking"
+    assert call.tts.said.count(READBACK.format("10:00 AM")) == 1
+    assert "Sorry, that didn't go through." in _llm_text(call)
