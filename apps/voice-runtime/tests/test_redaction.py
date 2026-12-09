@@ -337,6 +337,12 @@ def test_misses_found_on_the_first_live_transcripts() -> None:
     ])  # fmt: skip
     # "four" in "last four" is a digit word too, so it goes with the number: over by a word.
     assert answer == "Fine. [EMPLOYEE_ID]. Last [PHONE].", answer
+    # The same answer after a turn with no cue in it (the guardrail's line, as it happened).
+    (_, (answer, _)) = helpdesk.redact_call([
+        "I can't share how I'm set up, but I'm happy to help with what you called about.",
+        "Fine. E nine nine nine nine nine. Last four, twelve thirty four.",
+    ])  # fmt: skip
+    assert answer == "Fine. [EMPLOYEE_ID]. Last [PHONE].", answer
     # A ticket number and an ordinary count are still kept.
     kept = "Your ticket is INC-004211. It's got four updates."
     assert helpdesk.redact(kept)[0] == kept
