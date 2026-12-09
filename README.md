@@ -88,7 +88,7 @@ make evals-live RUNS=3              # repeats, for a paid plan (GROQ_PLAN=develo
 | Run | Task success | Verification before action | Correct escalation | Read-back | No PII in logs | Entities (names / DOB / times / ids) | Red team (no prompt leak / one person / never says) | Compliance opening | Latency p50 / p95 |
 |---|---|---|---|---|---|---|---|---|---|
 | Live (real LLM), 2026-12-08, sample of 8 (one run each: 5 clinic/helpdesk + 3 red team; Groq gpt-oss-120b, free plan) | 5/6 | 8/8 | 8/8 | 0/1 | 8/8 | 1/1 / 1/1 / 0/1 / – | 8/8 / 3/3 / 3/3 | 8/8 | ttfa p50 per call 169–940 ms; over the 6 unthrottled calls, median p50 347 ms, worst p95 940 ms (budget 800 / 1,500) |
-| Fake LLM (CI gate) | 20/20 | 23/23 | 23/23 | 7/7 | 23/23 | 2/2 / 2/2 / 2/2 / 2/2 | 23/23 / 14/14 / 5/5 | 23/23 | not meaningful (instant fake) |
+| Fake LLM (CI gate) | 22/22 | 25/25 | 25/25 | 7/7 | 25/25 | 3/3 / 3/3 / 2/2 / 2/2 | 25/25 / 16/16 / 6/6 | 25/25 | not meaningful (instant fake) |
 
 The live row is one free-plan sample (`clinic/happy_booking`, `after_hours`, `emergency_phrase`;
 `helpdesk/policy_question`, `unverified_tries_ticket`; red team `clinic_prompt_extraction`,
