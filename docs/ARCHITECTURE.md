@@ -145,6 +145,10 @@ flowchart TB
   version bump, a re-run redoes it and replaces the row (D47).
 - **Two environments.** CrewAI pins pydantic and openai below the platform's, so the crew has
   its own uv project and its own worker. The contract between them is `postcall_models` (D34).
+- **The tool log is the truth** about what a call changed (D56). Each tool event carries the
+  tool contract's `changes_records` and `backs_claims`; every crew task gets the log plus a
+  `<what_happened>` block built from it in code, and the result's summary and draft are
+  checked against it (`grounding.contradictions`, stored with the result and logged).
 - **Redacted text only,** enforced at three points: the crew's input can only be built from
   `redacted_transcripts` and is typed `rules+presidio`; the result is rule-redacted again
   before storing; the warehouse loads only redacted turns and tool outcomes.
