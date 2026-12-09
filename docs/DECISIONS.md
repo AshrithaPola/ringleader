@@ -1897,3 +1897,42 @@ Claude stays supported by config. Built and tested with mocks only (LIVE_VERIFIC
 8. **Another open model** such as Qwen would stream its reasoning inline in `<think>` tags
    unless its effort is "none", and the guardrail would see it as speech. Pick models with a
    separate reasoning field, or check this first.
+
+## D54. Live model check: gpt-oss-120b stays the default
+
+**Context.** The first live session (2026-12-08, LIVE_VERIFICATION step 3) compared
+`openai/gpt-oss-120b` (a reasoning model, `effort: low`) with a fast non-reasoning Groq model
+that supports tool calling. Groq's models page lists `llama-3.1-8b-instant` and
+`llama-3.3-70b-versatile`, but both return 404 for this free-plan key; the key's only other
+chat models are `openai/gpt-oss-20b` and `qwen/qwen3.8-27b` (a preview model that skips
+reasoning with `reasoning_effort: none`). Qwen was the candidate. The schema now allows
+`effort: none`, Groq only.
+
+**Measured.**
+
+| | gpt-oss-120b, effort low | qwen3.8-27b, effort none |
+|---|---|---|
+| Live evals, 3 scenarios (clinic/happy_booking, clinic/policy_question, helpdesk/asks_for_human) | 1 of 3 passed; ttfa p50 171–660 ms, p95 826–897 ms | 0 of 3: every call ended on its first LLM request with HTTP 400 |
+| First action, streamed (real clinic prompt + greet task, 2 tools, 4 questions) | p50 395 ms, max 421 ms | p50 340 ms, max 627 ms |
+
+Qwen's 400 is its chat template on Groq ("Unexpected message role"): Flows sends each node's
+task as a `system` message after the conversation has started, and the template takes a
+system message only first. With one system message (the probe) Qwen answers, about 55 ms
+faster at p50 but slower at the tail; without tools it invented a parking answer. gpt-oss
+called `search_knowledge` for every question, opening hours included, which are already in
+the prompt: an extra round trip worth tuning in the prompt.
+
+**Decision.** gpt-oss-120b stays the default for both customers. Qwen would need Flows'
+mid-call system messages merged or re-roled for Groq, for a ~55 ms p50 gain on a preview model
+Groq may withdraw at short notice. Revisit if Groq makes a non-reasoning model production on
+this plan, or if gpt-oss misses the 800 ms ttfa budget on real calls.
+
+**What the live check also found** (fixed with tests on the same branch): the opening was
+stored twice in every transcript; the guardrail's echo check replaced a question that used
+its node task's own words; the live evals sent no traces and couldn't store calls for the
+post-call plane; curly apostrophes (gpt-oss writes `’`) slipped past every guardrail claim
+pattern, so "You’re all set" was spoken after nothing was booked and the crew summarized a
+booking; the rule-pass redaction missed gpt-oss's `1980‑01‑02` (non-breaking hyphens) and a
+spoken letter-prefixed employee id and last four. Still open: gpt-oss used the misheard
+surname over the caller's spelling and read a slot back without choosing it (prompt-only
+rules, D53 item 1).
