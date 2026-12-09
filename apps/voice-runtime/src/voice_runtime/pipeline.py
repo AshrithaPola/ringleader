@@ -17,7 +17,7 @@ from loguru import logger
 from openai import AsyncOpenAI
 from opentelemetry.trace import Span
 from pipecat.flows import FlowManager
-from pipecat.frames.frames import Frame, InterruptionFrame, TTSSpeakFrame
+from pipecat.frames.frames import Frame, InterruptionFrame, LLMContextFrame, TTSSpeakFrame
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.worker import PipelineParams, PipelineWorker
 from pipecat.processors.aggregators.llm_context import LLMContext
@@ -25,7 +25,7 @@ from pipecat.processors.aggregators.llm_response_universal import (
     LLMContextAggregatorPair,
     LLMUserAggregatorParams,
 )
-from pipecat.processors.frame_processor import FrameProcessor
+from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 from pipecat.services.anthropic.llm import AnthropicLLMService, AnthropicThinkingConfig
 from pipecat.services.deepgram.flux.stt import DeepgramFluxSTTService
 from pipecat.services.deepgram.tts import DeepgramTTSService
@@ -217,6 +217,42 @@ class WatchedFluxSTT(DeepgramFluxSTTService):
                 flux_lag_ms=round((now - sent_at) * 1000) if sent_at else None,
             )
         await super()._process_message(message)
+
+
+class ChoiceShortcut(FrameProcessor):
+    """Between the caller's turn and the LLM (D60): a reply that names exactly one offered
+    item makes the node's `by_time` choice in code. That turn's LLM run is dropped and the
+    next node (a read-back) speaks, so the model can't confirm a slot it never chose."""
+
+    def __init__(self, flow: "BaseFlow") -> None:
+        super().__init__()
+        self.flow = flow
+        self.fm: Any = None  # set once the flow manager exists (it needs the pipeline)
+        self._replies = 0
+
+    async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
+        await super().process_frame(frame, direction)
+        if (direction is FrameDirection.DOWNSTREAM and isinstance(frame, LLMContextFrame)
+                and self.fm is not None and await self._chose(frame)):  # fmt: skip
+            return
+        await self.push_frame(frame, direction)
+
+    async def _chose(self, frame: LLMContextFrame) -> bool:
+        messages = [m for m in frame.context.get_messages() if isinstance(m, dict)]
+        replies = [m for m in messages if m.get("role") == "user"]
+        if not messages or messages[-1].get("role") != "user" or len(replies) <= self._replies:
+            return False  # not a new caller turn (a tool result, a node's first run)
+        self._replies = len(replies)
+        content = messages[-1].get("content")
+        if isinstance(content, list):
+            content = " ".join(str(p.get("text", "")) for p in content if isinstance(p, dict))
+        named = getattr(self.flow, "named_choice", None)
+        node = named(self.fm, str(content or "")) if named else None
+        if node is None:
+            return False
+        # As a task, like an escalation: nothing waits on the pipeline from inside it (D24).
+        self.flow._spawn(self.fm.set_node_from_config(node))
+        return True
 
 
 class WatchedDeepgramTTS(DeepgramTTSService):
@@ -490,11 +526,13 @@ def build_worker(
     if transcript:
         transcript.attach(aggregators)
 
+    shortcut = ChoiceShortcut(flow) if flow else None
     pipeline = Pipeline(
         [
             transport.input(),
             stt,
             aggregators.user(),
+            *([shortcut] if shortcut else []),
             llm,
             guardrail,
             tts,
@@ -546,6 +584,8 @@ def build_worker(
     )
     if flow and flow_manager:
         fm = flow_manager
+        if shortcut:
+            shortcut.fm = fm
 
         async def caller_turn(_agg: Any, _strategy: Any, msg: Any) -> None:
             if msg.content:
