@@ -7,8 +7,9 @@ must be running for a workflow to finish; until then Temporal holds it, so nothi
 
 Settings: TEMPORAL_ADDRESS (default localhost:7233), TEMPORAL_NAMESPACE (default), DATABASE_URL,
 POSTCALL_METRICS_PORT (default 9464: workflow and activity counts for Prometheus),
-OTEL_EXPORTER_OTLP_ENDPOINT (traces; the steps join each call's trace), TEMPORAL_PAYLOAD_KEY
-(required: payloads are encrypted, D49; see postcall_models.codec).
+OTEL_EXPORTER_OTLP_ENDPOINT (traces; the steps join each call's trace), LOKI_URL (logs, with
+each line's trace_id, D65), TEMPORAL_PAYLOAD_KEY (required: payloads are encrypted, D49; see
+postcall_models.codec).
 """
 
 import asyncio
@@ -27,7 +28,10 @@ from postcall.activities import PostCallActivities
 from postcall.workflow import PostCallWorkflow
 from postcall_models import TASK_QUEUE
 from postcall_models.codec import CodecConfigError, encrypted_data_converter
+from voice_runtime.observability import configure_logging
 from voice_runtime.tracing import setup_tracing
+
+SERVICE = "postcall-worker"
 
 
 def runtime(env: Mapping[str, str]) -> Runtime:
@@ -66,7 +70,10 @@ async def main(env: Mapping[str, str]) -> None:
         encrypted_data_converter(env)
     except CodecConfigError as e:
         sys.exit(f"postcall worker: {e}")
-    setup_tracing({**env, "OTEL_SERVICE_NAME": env.get("OTEL_SERVICE_NAME") or "postcall-worker"})
+    # JSON lines with the trace id, to Loki too; Temporal's SDK logs through `logging` (D65).
+    configure_logging(env.get("LOG_LEVEL", "INFO"), env.get("LOKI_URL", "").strip() or None,
+                      SERVICE, stdlib=True)  # fmt: skip
+    setup_tracing({**env, "OTEL_SERVICE_NAME": env.get("OTEL_SERVICE_NAME") or SERVICE})
     client = await connect(env, runtime(env))
     with ThreadPoolExecutor(max_workers=4) as pool:
         logger.info("post-call worker running", task_queue=TASK_QUEUE)

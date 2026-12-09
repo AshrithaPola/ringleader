@@ -474,9 +474,14 @@ read the local warehouse (DuckDB).
 `OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318` and `LOKI_URL=http://localhost:3100` in `.env`
 (see `.env.example`), every call is **one trace** across the voice runtime and the tool gateway:
 the call, each conversation-graph node, STT/LLM/TTS, each tool call (continued in the gateway)
-and transfers. Log lines from both services carry the trace id. Grafana's **Ring Leader: calls,
-traces and tools** dashboard lists calls (click one for its trace), latency by stage, tool error
-rate, transfers and logs, each log line linking to its trace (DECISIONS D27).
+and transfers, then the post-call steps (`make worker`, `make crew-worker`). Every log line
+logged in a call carries its `trace_id`: the voice runtime's, the gateway's (one line per tool
+call, and auth refusals under the caller's trace), and both post-call workers', each stream
+labelled `service`. From a span in Grafana, **Logs for this span** opens every service's lines
+for that trace in Loki; from a log line, its `trace_id` opens the trace. Grafana's **Ring
+Leader: calls, traces and tools** dashboard lists calls (click one for its trace), latency by
+stage, tool error rate, transfers and logs (DECISIONS D27, D65). Loki keeps its data in a
+volume, so `make down` doesn't lose it.
 
 Validate a deployment config:
 

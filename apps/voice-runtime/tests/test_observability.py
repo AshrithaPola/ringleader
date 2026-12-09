@@ -115,3 +115,59 @@ def test_loki_sink_accepts_only_http_urls() -> None:
         with pytest.raises(ValueError, match="http"):
             LokiSink(bad)
     LokiSink("https://loki.example.com")  # accepted
+
+
+def test_each_process_labels_its_loki_stream_and_lines_carry_the_trace_id(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The post-call worker logs as itself (D65); a line inside a span names its trace."""
+    from opentelemetry.sdk.trace import TracerProvider
+
+    from voice_runtime.observability import LokiSink
+
+    sent: list[str] = []
+    real_add = logger.add
+    sinks: list[LokiSink] = []
+
+    def add(sink: object, **kw: object) -> int:
+        if isinstance(sink, LokiSink):
+            sinks.append(sink)
+            sink.pusher.put = sent.append  # type: ignore[method-assign]
+        return real_add(sink, **kw)  # type: ignore[call-overload,no-any-return]
+
+    logger.add = add  # type: ignore[method-assign]
+    try:
+        configure_logging("INFO", "http://loki.test:3100", "postcall-worker")
+    finally:
+        logger.add = real_add  # type: ignore[method-assign]
+    [sink] = sinks
+    assert sink.pusher.service == "postcall-worker"
+    tracer = TracerProvider().get_tracer("test")
+    with tracer.start_as_current_span("activity redact") as span:
+        logger.info("redacted", turns=4)
+    line = json.loads(sent[-1])
+    assert line["msg"] == "redacted" and line["turns"] == 4
+    assert line["trace_id"] == format(span.get_span_context().trace_id, "032x")
+    configure_logging()
+
+
+def test_stdlib_records_come_out_as_the_same_json_lines(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Temporal's SDK logs through `logging`: the post-call worker routes it to loguru (D65)."""
+    import logging
+
+    root = logging.getLogger()
+    before = (list(root.handlers), root.level)
+    try:
+        configure_logging("INFO", stdlib=True)
+        logging.getLogger("temporalio.activity").warning("Completing activity as failed")
+        logging.getLogger("temporalio.activity").debug("dropped: below INFO")
+        lines = [json.loads(s) for s in capsys.readouterr().out.strip().splitlines()]
+        assert [(x["logger"], x["level"], x["msg"]) for x in lines] == [
+            ("temporalio.activity", "WARNING", "Completing activity as failed")
+        ]
+    finally:
+        root.handlers[:] = before[0]
+        root.setLevel(before[1])
+        configure_logging()

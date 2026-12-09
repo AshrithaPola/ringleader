@@ -41,3 +41,34 @@ def test_dashboard_metrics_exist(path: Path) -> None:
 def test_dashboards_have_unique_uids() -> None:
     uids = [json.loads(p.read_text())["uid"] for p in DASHBOARDS]
     assert len(uids) == len(set(uids))
+
+
+def test_a_trace_links_to_the_logs_of_every_service_in_it() -> None:
+    """Tempo -> Loki (D65): the query names each service that pushes logs, as each names
+    itself, and Loki's lines link back to Tempo by their trace_id."""
+    import yaml
+
+    root = Path(__file__).parents[3]
+    sources = {
+        "voice-runtime": "apps/voice-runtime/src/voice_runtime/observability.py",
+        "tool-gateway": "apps/tool-gateway/src/logging.ts",
+        "postcall-worker": "apps/postcall/src/postcall/worker.py",
+        "postcall-crew": "apps/postcall-crew/src/postcall_crew/worker.py",
+    }
+    for service, path in sources.items():
+        assert f'"{service}"' in (root / path).read_text(), f"{path} no longer logs as {service}"
+    config = yaml.safe_load(
+        (root / "infra/grafana/provisioning/datasources/tempo-loki.yml").read_text()
+    )
+    by_uid = {d["uid"]: d for d in config["datasources"]}
+    link = by_uid["tempo"]["jsonData"]["tracesToLogsV2"]
+    assert link["datasourceUid"] == "loki"
+    named = re.search(r'service=~"([^"]+)"', link["query"])
+    assert named and set(named.group(1).split("|")) == set(sources)
+    assert "${__trace.traceId}" in link["query"]
+    [derived] = by_uid["loki"]["jsonData"]["derivedFields"]
+    assert derived["datasourceUid"] == "tempo"
+    trace_id = "4bf92f3577b34da6a3ce929d0e0e4736"
+    for line in (json.dumps({"trace_id": trace_id}), f'{{"trace_id":"{trace_id}"}}'):
+        m = re.search(derived["matcherRegex"], line)  # Python's and the gateway's JSON
+        assert m and m.group(1) == trace_id

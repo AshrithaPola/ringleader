@@ -81,6 +81,19 @@ export async function withToolSpan<T>(
   );
 }
 
+const TRACEPARENT = /^[\da-f]{2}-([\da-f]{32})-[\da-f]{16}-[\da-f]{2}$/;
+
+/**
+ * The trace id a request's W3C `traceparent` header names, or undefined. For log lines written
+ * before the tool span exists (an auth refusal), and when tracing isn't exported at all: the line
+ * still names the caller's trace, so Grafana can link it (D65).
+ */
+export function requestTraceId(headers: Record<string, unknown>): string | undefined {
+  const header = headers.traceparent;
+  const m = typeof header === "string" ? TRACEPARENT.exec(header.trim().toLowerCase()) : null;
+  return m && !/^0+$/.test(m[1]!) ? m[1] : undefined;
+}
+
 /** The current trace id, for log lines. */
 export function currentTraceId(): string | undefined {
   const span = trace.getActiveSpan();
