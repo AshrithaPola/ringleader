@@ -2314,3 +2314,36 @@ caller asked for, and any sign of a change leaves it to the model. Nothing picke
 `book`) is searched, offered, chosen and booked from "Not ten. Eleven is better."; a day with
 no booking intent, or from a caller moving an appointment, is left to the model; the intent
 check's cases. The replay test fails without the change.
+
+
+## D67. A short, clear yes to the read-back books in code
+
+**Context.** The live re-run of slot_taken on 2026-12-09 (03:08 was refused by Groq's daily
+limit; this was the 06:20 run): the runtime read back Tuesday at 10:00 AM, the caller said
+"Yeah.", and gpt-oss answered with a six-word "booked" statement and no `book_appointment`
+call. The guardrail rewrote the claim (`action`, `no_tool_result`), but nothing was booked,
+and the scripted caller fell out of step. D55 already lets a `confirm` tool run only after a
+clear yes; the model still had to make the call.
+
+**Decision.** In a node with a `readback` and exactly one `confirm` tool whose required fields
+all come from the node's `fill`, a reply of six words or fewer that is a clear yes
+(`confirmed()`), not a question, runs that tool in code from the shortcut, through the same
+handler the model's call uses (verification, the D55 gate, assisted holds, evidence). The model
+didn't make the call, so the next node's note carries the result: the `next` node, an
+`on_error` route (slot_taken's alternatives), or, for an error with no route, the same node
+without the read-back said again. Longer replies go to the model as before.
+
+**Trade-off.** The optional `reason` isn't sent on this path. A caller who gives one with
+their yes usually says more than six words, so the model handles it; one given earlier in the
+call is lost from the booking. Booking reliably mattered more.
+
+**Evals.** The sim gateway now marks every call it receives as `<call tool>`, in fake mode as in
+live, rather than the scripted agent marking its own: a call the runtime made itself was
+invisible to `readback_done`.
+
+**Tested.** `test_booking_times.py`: the live slot_taken "Yeah." books in code and the 409 routes
+to the alternatives with the result in the note; a yes that books reaches `wrap_up` and backs
+"booked"; a question, a long yes and "Hmm, yes." go to the model; a failure with no route stays
+without a second read-back. Both replay tests fail without the change. Flow, guardrail,
+knowledge and rollout tests that exercise the model's own call now use a longer yes. Runtime
+751 passed, evals 95, fake evals 25/25.
