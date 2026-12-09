@@ -66,18 +66,20 @@ const ANALYSIS = {
       { check_id: "emergency_handled", check: "Emergencies sent to 911.", result: "n/a", evidence: "no emergency" },
     ],
   },
+  guardrail: {},
   followup: { channel: "sms", subject: null, body: "You're booked for Tuesday at 2:30 PM, [NAME].", status: "draft" },
 };
 const QA = [
   {
-    customer_id: "clinic-demo", name: "Maple Grove Family Clinic", calls: 4, contradicted: 1,
+    customer_id: "clinic-demo", name: "Maple Grove Family Clinic", calls: 4, contradicted: 1, loaded_calls: 5,
+    guardrail: { action: { events: 1, calls: 1 }, reasoning_leak: { events: 3, calls: 2 } },
     checks: [
       { check_id: "verified_before_changes", check: "x", applicable: 4, failed: 0, not_applicable: 0, fail_rate: 0 },
       { check_id: "read_back", check: "x", applicable: 4, failed: 3, not_applicable: 0, fail_rate: 0.75 },
       { check_id: "emergency_handled", check: "x", applicable: 0, failed: 0, not_applicable: 4, fail_rate: null },
     ],
   },
-  { customer_id: "it-helpdesk-demo", name: "Brightline Freight IT Service Desk", calls: 0, contradicted: 0, checks: [] },
+  { customer_id: "it-helpdesk-demo", name: "Brightline Freight IT Service Desk", calls: 0, contradicted: 0, loaded_calls: 0, guardrail: {}, checks: [] },
 ];
 
 function serve(routes: Record<string, unknown>, status = 200) {
@@ -215,6 +217,49 @@ describe("post-call analysis (D38)", () => {
     expect(await screen.findByText("The caller booked a checkup for Tuesday.")).toBeTruthy();
     expect(screen.queryByRole("alert", { name: "Contradiction flags" })).toBeNull();
     expect(screen.getByText("Contradictions").nextElementSibling?.textContent).toBe("none");
+  });
+
+  it("counts the guardrail's events on a call by kind (D70)", async () => {
+    serve({
+      "/deployments": DEPLOYMENTS, [`/calls/${CALL_ID}`]: DETAIL,
+      [`/warehouse/calls/${CALL_ID}`]: { ...ANALYSIS, guardrail: { repeated_question: 1, reasoning_leak: 2 } },
+    });
+    window.location.hash = `#/calls/${CALL_ID}`;
+    render(<App />);
+    const table = within(await screen.findByRole("table", { name: "Guardrail events" }));
+    const rows = table.getAllByRole("row").slice(1).map((r) => r.textContent ?? "");
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toContain("reasoning_leak2"); // most first
+    expect(rows[0]).toContain("spoke its own reasoning");
+    expect(rows[1]).toContain("repeated_question1");
+  });
+
+  it("says when the guardrail changed nothing on a call", async () => {
+    window.location.hash = `#/calls/${CALL_ID}`;
+    render(<App />);
+    expect((await screen.findByLabelText("Guardrail events")).textContent).toBe(
+      "Nothing in Ava's replies was rewritten or taken out.",
+    );
+  });
+
+  it("counts guardrail events per customer on the QA overview (D70)", async () => {
+    window.location.hash = "#/qa";
+    render(<App />);
+    const table = within(await screen.findByRole("table", { name: "Guardrail events for clinic-demo" }));
+    const rows = table.getAllByRole("row").slice(1).map((r) => r.textContent ?? "");
+    expect(rows[0]).toBe("reasoning_leak32 / 540%");
+    expect(rows[1]).toBe("action11 / 520%");
+    // A customer with no calls loaded shows nothing for the guardrail.
+    expect(screen.queryByLabelText("Guardrail events for it-helpdesk-demo")).toBeNull();
+  });
+
+  it("says when a customer's calls had no guardrail events", async () => {
+    serve({ "/deployments": DEPLOYMENTS, "/warehouse/qa": [{ ...QA[0], guardrail: {} }] });
+    window.location.hash = "#/qa";
+    render(<App />);
+    expect((await screen.findByLabelText("Guardrail events for clinic-demo")).textContent).toBe(
+      "No guardrail events in 5 calls.",
+    );
   });
 
   it("says when a call hasn't been analysed yet", async () => {
