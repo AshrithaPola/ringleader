@@ -7,8 +7,8 @@ import time
 import xml.etree.ElementTree as ET
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from email.utils import format_datetime
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
@@ -22,6 +22,7 @@ from twilio.http import AsyncHttpClient
 from twilio.http.response import Response
 from twilio.request_validator import RequestValidator
 from twilio.rest import Client
+from twilio.rest.api.v2010.account.call import CallInstance
 
 from voice_runtime import failures, session
 from voice_runtime.compliance import opening
@@ -223,17 +224,23 @@ DEV = replace(SETTINGS, unsigned_dev_fallback=True)
 OUR_NUMBER = SETTINGS.phone_number
 
 
-def _api_call(**over: Any) -> SimpleNamespace:
-    """A REST CallInstance as Twilio returns it for a fresh inbound call to our number."""
-    call = {
+def _api_call(**over: Any) -> CallInstance:
+    """The SDK's own CallInstance, built from the JSON the REST API returns for a fresh
+    inbound call to our number, so the code reads the SDK's real attribute names."""
+    created = datetime.now(UTC) - timedelta(seconds=2)
+    payload = {
+        "sid": CALL,
         "account_sid": SID,
         "direction": "inbound",
         "to": OUR_NUMBER,
-        "from_": "+12025550177",
+        "from": "+12025550177",
         "status": "ringing",
-        "date_created": datetime.now(UTC) - timedelta(seconds=2),
+        "date_created": format_datetime(created, usegmt=True),
     }
-    return SimpleNamespace(**{**call, **over})
+    payload.update(over)
+    if isinstance(payload["date_created"], datetime):
+        payload["date_created"] = format_datetime(payload["date_created"], usegmt=True)
+    return CallInstance(MagicMock(), payload, SID)
 
 
 def _dev_client(*calls: Any) -> tuple[TestClient, MagicMock]:
@@ -277,7 +284,7 @@ def test_with_the_flag_on_a_live_call_the_api_confirms_is_answered() -> None:
 
 def test_an_outbound_api_call_from_our_number_is_accepted_without_a_caller() -> None:
     client, _ = _dev_client(
-        _api_call(direction="outbound-api", from_=OUR_NUMBER, to="+12025550177",
+        _api_call(direction="outbound-api", **{"from": OUR_NUMBER}, to="+12025550177",
                   status="in-progress")
     )  # fmt: skip
     with client:
@@ -302,7 +309,7 @@ def test_a_reused_call_sid_is_rejected() -> None:
         LookupError("20404 not found"),  # a made-up CallSid: the API has no such call
         _api_call(account_sid="AC" + "9" * 32),
         _api_call(to="+12025550111"),  # inbound, but not to our number
-        _api_call(direction="outbound-api", from_="+12025550111"),
+        _api_call(direction="outbound-api", **{"from": "+12025550111"}),
         _api_call(direction="outbound-dial"),
         _api_call(status="completed"),
         _api_call(date_created=None),

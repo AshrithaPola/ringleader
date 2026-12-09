@@ -219,8 +219,10 @@ async def api_verified_form(
         except Exception as e:  # no answer from the API is no proof: reject
             reason = f"api lookup failed: {type(e).__name__}"
         else:
+            # The SDK's CallInstance names the caller `_from` ("from" is a keyword).
+            from_ = getattr(call, "_from", None)
             inbound = call.direction == "inbound" and call.to == settings.phone_number
-            ours = call.direction == "outbound-api" and call.from_ == settings.phone_number
+            ours = call.direction == "outbound-api" and from_ == settings.phone_number
             created = call.date_created
             if call.account_sid != settings.account_sid or not (inbound or ours):
                 reason = "the api shows no call to or from our number"
@@ -229,7 +231,7 @@ async def api_verified_form(
             elif created is None or now - created.timestamp() > UNSIGNED_MAX_AGE_S:
                 reason = f"call is older than {UNSIGNED_MAX_AGE_S} s"
             elif inbound:
-                caller = caller_number(call.from_)
+                caller = caller_number(from_)
     if reason:
         logger.warning("rejected unsigned webhook", path=request.url.path, reason=reason)
         raise HTTPException(status_code=403, detail="invalid signature")
