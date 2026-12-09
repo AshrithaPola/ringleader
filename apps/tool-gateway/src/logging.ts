@@ -7,6 +7,15 @@ import { currentTraceId } from "./tracing.js";
 
 type Level = "error" | "warn" | "info" | "debug";
 
+/** A message with the trace it belongs to, when no span is active yet (see requestTraceId). */
+export interface Traced {
+  msg: string;
+  trace_id?: string;
+}
+
+const isTraced = (m: unknown): m is Traced =>
+  typeof m === "object" && m !== null && typeof (m as Traced).msg === "string";
+
 export class JsonLogger implements LoggerService {
   private buffer: [string, string][] = [];
   private timer: NodeJS.Timeout | null = null;
@@ -30,12 +39,12 @@ export class JsonLogger implements LoggerService {
   }
 
   line(level: Level, message: unknown, context?: string): Record<string, unknown> {
-    const traceId = currentTraceId();
+    const traceId = currentTraceId() ?? (isTraced(message) ? message.trace_id : undefined);
     return {
       ts: new Date().toISOString(),
       level: level.toUpperCase(),
       logger: context ?? "nest",
-      msg: String(message),
+      msg: isTraced(message) ? message.msg : String(message),
       service: this.service,
       ...(traceId ? { trace_id: traceId } : {}),
     };
