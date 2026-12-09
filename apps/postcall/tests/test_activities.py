@@ -279,6 +279,8 @@ async def test_stored_results_are_scrubbed_once_more(
     assert stored.followup.body == "Hi [NAME], your checkup request is noted."
     a = wh.call_analysis(call_id)
     assert a is not None and "202 555 0172" not in a["summary"]["summary"]
+    # The code's grounding check reaches the warehouse with the rest of the result (D64).
+    assert a["summary"]["contradictions"] == stored.grounding.contradictions
 
 
 async def test_a_warehouse_failure_midway_resumes_without_rerunning_the_crew(
