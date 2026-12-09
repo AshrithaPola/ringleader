@@ -87,6 +87,7 @@ SPOKEN_PLACEHOLDERS = {
 
 # Said before a write that waits for an operator's approval (assisted rollout, D46).
 HOLD_LINE = "One moment while I check that with the team."
+NOTE_CHARS = 200  # a choice's note, as long as book_appointment's reason may be (D69)
 CONFIRM_WORDS = 6  # a longer yes may carry more (a reason, a change): the LLM handles it
 
 
@@ -505,6 +506,7 @@ class ConfigFlow(BaseFlow):
         fm.state.update(
             offers={name: {} for name in self.flow.offers or {}},  # list -> id -> item
             picked={},  # pick argument -> id, chosen by the caller from an offers list
+            noted={},  # note argument -> the LLM's latest text for it (a visit reason, D69)
             chosen={},  # offers list -> the item chosen from it (for read-backs)
             readback=None,  # {"node", "replies_before"}: the read-back said, awaiting a yes
             node_replies=0,  # caller replies before the latest node was built (day_search)
@@ -596,6 +598,7 @@ class ConfigFlow(BaseFlow):
         spec = self.flow.nodes[node_name]
         entry = catalog()[tool]
         fills = (spec.fill or {}).get(tool, {})
+        noted = (spec.noted or {}).get(tool, {})
         names = name_fields(tool)
         description, properties, required = llm_parameters(tool)
         properties = {k: v for k, v in properties.items() if k not in fills}
@@ -628,6 +631,9 @@ class ConfigFlow(BaseFlow):
                 if pick not in fm.state["picked"]:
                     return _result(error=f"Nothing has been chosen for {field} yet."), None
                 body[field] = fm.state["picked"][pick]
+            for field, note in noted.items():  # optional: the LLM's own value wins (D69)
+                if not body.get(field) and (text := fm.state.get("noted", {}).get(note)):
+                    body[field] = text
             for field in names:  # a cue the briefing's redactor learns the name from
                 if body.get(field):
                     self._heard.append(f"My name is {body[field]}.")
@@ -662,13 +668,20 @@ class ConfigFlow(BaseFlow):
 
     def _choice(self, choice: Any) -> FlowsFunctionSchema:
         picks: dict[str, str] = choice.pick or {}
-        properties = {
+        properties: dict[str, dict[str, Any]] = {
             arg: {"type": "string", "description": f"One of the {offer} offered in this call: "
                   f"its {self._offer(offer).id}, exactly as given."}
             for arg, offer in picks.items()
         }  # fmt: skip
+        notes: dict[str, str] = choice.notes or {}
+        properties |= {arg: {"type": "string", "maxLength": NOTE_CHARS, "description": what}
+                       for arg, what in notes.items()}  # fmt: skip
 
         async def handle(args: FlowArgs, fm: FlowManager) -> tuple[Any, NodeConfig | None]:
+            for arg in notes:  # kept for the call; never logged (it can be health information)
+                text = args.get(arg)
+                if isinstance(text, str) and text.strip():
+                    fm.state.setdefault("noted", {})[arg] = text.strip()[:NOTE_CHARS]
             for arg, offer in picks.items():
                 if str(args.get(arg)) not in fm.state["offers"].get(offer, {}):
                     # The LLM can only choose what the gateway offered in this call.

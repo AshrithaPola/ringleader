@@ -482,6 +482,16 @@ export interface FlowNode {
       | undefined;
   };
   /**
+   * Optional tool request fields filled from a choice's `notes` ({tool: {field: note}}) when the call leaves them out: the LLM's own value wins, and when the runtime makes the call itself (D67) the note is all there is (D69).
+   */
+  noted?: {
+    [k: string]:
+      | {
+          [k: string]: string | undefined;
+        }
+      | undefined;
+  };
+  /**
    * Where to go when one of this node's tools fails with this error code; any other error stays in the node.
    */
   on_error?: {
@@ -545,6 +555,12 @@ export interface FlowChoice {
    * A date-time field of the picked items. When the caller's reply names a time (and weekday, if any) that fits exactly one offered item, the runtime makes this choice itself, before the LLM runs (D60). Needs exactly one pick.
    */
   by_time?: string;
+  /**
+   * Free text the LLM may give when it takes the choice ({argument: what to give}), e.g. the visit reason in the caller's words. Optional; the latest one given is kept for the call and used by a node's `noted` (D69).
+   */
+  notes?: {
+    [k: string]: string | undefined;
+  };
 }
 /**
  * This interface was referenced by `Deployment`'s JSON-Schema
