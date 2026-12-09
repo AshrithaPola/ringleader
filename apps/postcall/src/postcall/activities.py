@@ -158,6 +158,9 @@ class PostCallActivities:
                     outcome=t.outcome,
                     at=t.at,
                     changes_records=bool(tools.get(t.tool, {}).get("changes_records")),
+                    requires_verified_caller=bool(
+                        tools.get(t.tool, {}).get("requires_verified_caller")
+                    ),
                     backs_claims=list(tools.get(t.tool, {}).get("backs_claims") or []),
                 )
                 for t in self._tools(conn, ev.call_id)

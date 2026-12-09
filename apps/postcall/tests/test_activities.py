@@ -203,7 +203,10 @@ async def test_a_whole_call_runs_through_and_reruns_never_duplicate(
     )
     # The tool contract's facts travel with each event: the crew's env can't read it (D56).
     assert (book.tool, book.outcome) == ("book_appointment", "slot_taken")
-    assert book.changes_records and book.backs_claims == ["booked"]
+    assert (
+        book.changes_records and book.requires_verified_caller and book.backs_claims == ["booked"]
+    )
+    assert not search.requires_verified_caller
     assert [c.id for c in inp.checklist] == [c.id for c in CLINIC.post_call.qa_checklist]
 
     first_db, first_wh = table_counts(call_id), {t: wh.count(t) for t in TABLES}
