@@ -234,6 +234,8 @@ flow:
           description: The caller picked one of the offered times.
           to: confirm_booking
           pick: { slot_id: slots }
+          # A reply naming exactly one offered time makes this choice in code (D60).
+          by_time: starts_at
     offer_new_time:
       requires_verified: true
       task: *offer
@@ -243,6 +245,7 @@ flow:
           description: The caller picked one of the offered times.
           to: confirm_reschedule
           pick: { slot_id: slots }
+          by_time: starts_at
     confirm_booking:
       requires_verified: true
       # Said by the runtime from the chosen slot, never by the model; book_appointment runs
