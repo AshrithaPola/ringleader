@@ -2288,3 +2288,29 @@ trace id; stdlib records as JSON lines), `test_dashboards.py` (the link query na
 service as its code names itself; the derived field matches both JSON styles), the gateway's
 unit and integration tests (lines carry the trace from a span or from `traceparent`; the tool
 line has no request values; a refusal is logged under the caller's trace before any span).
+
+
+## D66. A day named before the book choice is searched in code too
+
+**Context.** D63 searches the day the caller names, but only once the model has taken the
+`book` choice (or the caller is already in `offer_slots`). On the live re-run of
+entity_correction on 2026-12-09, gpt-oss stayed in `request` after "I need to book a visit.",
+asked "What date and time would you like?" itself, and answered "Tuesday, please." with a
+question about the time plus leaked reasoning ("(need date). Today is Monday March 4th...").
+No search ran, and the call then hit the Groq daily limit.
+
+**Decision.** The shortcut (ChoiceShortcut, before the LLM) also handles a node that has
+exactly one pick-free choice into a `day_search` node (`request` → `offer_slots`): when the
+reply names a day, the caller asked to book in this call (book, booking, new appointment,
+make an appointment, schedule a/an/me) and never to cancel, reschedule, move, change or
+postpone, and nothing has been picked yet, the choice is made and the day is searched as in
+D63. A failed search still enters `offer_slots`, where the model can search.
+
+**Why these limits.** "Cancel my Tuesday one" names a day too, so booking must be what the
+caller asked for, and any sign of a change leaves it to the model. Nothing picked keeps
+`confirm_booking`'s `pick_other_time` out of it: "Yes, Tuesday works" to a read-back is a yes.
+
+**Tested.** `test_booking_times.py`: the live re-run's transcript (the model never takes
+`book`) is searched, offered, chosen and booked from "Not ten. Eleven is better."; a day with
+no booking intent, or from a caller moving an appointment, is left to the model; the intent
+check's cases. The replay test fails without the change.
