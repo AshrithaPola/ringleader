@@ -22,6 +22,7 @@ import asyncio
 import json
 import os
 import sys
+from collections.abc import Awaitable, Callable
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -35,7 +36,9 @@ from evals.ratelimit import Limits, RateLimiter, ThrottledTransport, limits_for
 from evals.scenario import Scenario, discover
 from evals.scorers import Score, score
 from evals.sim import Record, run_scenario
+from voice_runtime.redaction import redactor_for
 from voice_runtime.tracing import flush_tracing, setup_tracing
+from voice_runtime.transcripts import Transcript, save_transcript
 
 
 def table(results: list[tuple[str, list[Score]]]) -> str:
@@ -119,9 +122,20 @@ class Throttles:
             await client.aclose()
 
 
+def saver(dsn: str, s: Scenario) -> Callable[[Transcript], Awaitable[None]]:
+    """Store a live call as the server does (calls and transcript_turns, the rule-pass
+    redaction, D18), so the post-call workflow can run on it (`make postcall-start CALL=`)."""
+
+    async def save(t: Transcript) -> None:
+        await asyncio.to_thread(save_transcript, dsn, t, redactor_for(s.deployment))
+        print(f"saved call {t.call_id} ({s.name})", file=sys.stderr)
+
+    return save
+
+
 async def _live(
     scenarios: list[Scenario], runs: int, conditions: list[audio.Condition],
-    throttles: Throttles | None = None,
+    throttles: Throttles | None = None, dsn: str | None = None,
 ) -> list[tuple[str, Scenario, Record]]:  # fmt: skip
     key = os.environ["DEEPGRAM_API_KEY"]
     voices = {c.voice: DeepgramCallerVoice(key, model=c.voice) for c in conditions}
@@ -137,6 +151,7 @@ async def _live(
                     record = await run_live(
                         s, env=os.environ, voice=voices[c.voice], condition=c,
                         services=live_services(s, http), held=partial(_held, limiter),
+                        save=saver(dsn, s) if dsn else None,
                     )  # fmt: skip
                     record.usage["llm_throttled_s"] = round(limiter.stats.waited_s - waited, 2)
                     record.usage["llm_rate_limited"] = limiter.stats.rate_limited - limited
@@ -183,6 +198,10 @@ def main(argv: list[str] | None = None) -> int:
                         help=f"live: audio conditions, comma-separated or 'all' "
                              f"({', '.join(audio.CONDITIONS)})")  # fmt: skip
     parser.add_argument("--json", type=Path)
+    parser.add_argument(
+        "--save-calls", action="store_true",
+        help="live: store each call in DATABASE_URL like the server, for the post-call plane",
+    )  # fmt: skip
     args = parser.parse_args(argv)
     try:
         conditions = audio.parse(args.conditions)
@@ -213,8 +232,12 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         limits = Limits(args.llm_rpm, args.llm_tpm) if args.llm_rpm and args.llm_tpm else None
         throttles = Throttles(limits, not args.no_throttle, args.max_429_retries)
+        dsn = os.environ.get("DATABASE_URL") if args.save_calls else None
+        if args.save_calls and not dsn:
+            print("--save-calls needs DATABASE_URL", file=sys.stderr)
+            return 2
         traced = setup_tracing(os.environ)  # one trace per call, as in production (D27)
-        runs = asyncio.run(_live(scenarios, args.runs, conditions, throttles))
+        runs = asyncio.run(_live(scenarios, args.runs, conditions, throttles, dsn))
         if traced:
             flush_tracing()
     else:
@@ -247,6 +270,7 @@ def main(argv: list[str] | None = None) -> int:
                                    "scores": [sc.__dict__ for sc in scores]}  # fmt: skip
             row.update(_trace(record))
             if args.mode == "live":
+                row["call_id"] = record.call_id
                 row["usage"] = record.usage
                 row["usd"] = cost.actual(s, record.usage).usd
                 row["transcript"] = record.transcript  # already redacted (D18)

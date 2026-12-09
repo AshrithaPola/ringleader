@@ -22,7 +22,7 @@ for the agent's reply doesn't time out while the rate limit, not the model, is t
 import asyncio
 import json
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from functools import partial
 from typing import Any, Protocol
 
@@ -250,10 +250,13 @@ async def run_live(
     reply_timeout_s: float = REPLY_TIMEOUT_S,
     condition: Condition = CONDITIONS["clean"],
     held: Callable[[], bool] = lambda: False,
+    save: Callable[[Transcript], Awaitable[None]] | None = None,
 ) -> Record:
     """`condition`: how the caller's audio reaches the pipeline (evals.audio). The caller's
     voice model is the caller of this function's business (`voice`); the condition names it.
-    `held`: true while a rate limiter holds the LLM's request; reply waits are extended then."""
+    `held`: true while a rate limiter holds the LLM's request; reply waits are extended then.
+    `save`: stores the finished call like the server does (--save-calls), for the post-call
+    plane; inside the call span, so its trace id is stored with it."""
     record = Record(mode="live", condition=condition.name)
     usage: dict[str, float] = dict.fromkeys(
         ("llm_input_tokens", "llm_output_tokens", "stt_seconds", "agent_tts_chars",
@@ -293,6 +296,9 @@ async def run_live(
         finally:
             flow.close()
             await client.aclose()
+        record.call_id = call_id
+        if save is not None and transcript.turns:
+            await save(transcript)
     record.transcript = [(t.role, t.text, t.interrupted) for t in transcript.turns]
     record.turn_metadata = [t.metadata for t in transcript.turns]
     record.compliance = transcript.compliance.as_json() if transcript.compliance else {}

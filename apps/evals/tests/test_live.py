@@ -9,13 +9,16 @@ rate limiter, D53; Claude, by config, at the SDK), and a fake TTS "played" on a 
 import asyncio
 import copy
 import json
+import os
+import uuid
 from collections.abc import AsyncIterator
-from datetime import datetime
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 
 import httpx
 import httpx2
+import psycopg
 import pytest
 from opentelemetry import trace
 from opentelemetry.sdk.trace import TracerProvider
@@ -41,12 +44,13 @@ from evals import cost
 from evals import run as run_module
 from evals.live import DeepgramCallerVoice, PlaybackOutput, missing_keys, run_live
 from evals.ratelimit import Limits, RateLimiter, ThrottledTransport
-from evals.run import main, sample
+from evals.run import main, sample, saver
 from evals.scenario import discover
 from evals.scorers import latency, score
 from evals.sim import Record
 from voice_runtime.pipeline import build_services, without_fallback
 from voice_runtime.tracing import DropContent, setup_tracing
+from voice_runtime.transcripts import Transcript, Turn
 
 SCENARIOS = {s.name: s for s in discover()}
 SPEECH = b"\x00\x30" * 4800  # 0.3 s of 16 kHz audio that is clearly not silence
@@ -486,6 +490,56 @@ def test_a_live_run_without_keys_stops_before_calling_anything(
     assert missing_keys({"DEEPGRAM_API_KEY": "a", "GROQ_API_KEY": "b"}, [claude]) == [
         "ANTHROPIC_API_KEY"
     ]
+
+
+def test_save_calls_needs_a_database_and_calls_nothing_without_one(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(run_module, "run_live", lambda *_a, **_k: pytest.fail("called"))
+    monkeypatch.setenv("DEEPGRAM_API_KEY", "x")
+    monkeypatch.setenv("GROQ_API_KEY", "y")
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    assert main(["--mode", "live", "--scenario", "after_hours", "--save-calls"]) == 2
+    assert "--save-calls needs DATABASE_URL" in capsys.readouterr().err
+
+
+def test_a_saved_live_call_has_its_trace_and_the_rule_pass_redaction() -> None:
+    # --save-calls stores the call like the server, so the post-call plane can run on it.
+    _span_exporter()
+    s = copy.deepcopy(SCENARIOS["clinic/asks_for_human"])
+    voice, claude = FakeVoice(), MockClaude()
+    saved: list[Transcript] = []
+
+    async def save(t: Transcript) -> None:
+        saved.append(t)
+
+    record = asyncio.run(run_live(
+        s, env={}, voice=voice, services=_services(voice, claude, s),
+        timeout_s=40, quiet_s=0.6, reply_timeout_s=5, save=save,
+    ))  # fmt: skip
+    (t,) = saved
+    assert t.call_id == record.call_id and t.trace_id  # the call's trace, for the dashboard
+    assert [x.role for x in t.turns][:2] == ["agent", "caller"] and t.compliance is not None
+
+
+@pytest.mark.db
+def test_saver_writes_the_call_and_redacted_turns() -> None:
+    dsn = os.environ.get("DATABASE_URL")
+    if not dsn:
+        pytest.fail("DATABASE_URL not set; run via `make test` after `make up && make seed`")
+    s = SCENARIOS["clinic/happy_booking"]
+    t = Transcript(str(uuid.uuid4()), "clinic-demo", "webrtc")
+    t.turns = [Turn("agent", "Can you spell your name?", datetime.now(UTC)),
+               Turn("caller", "It's Jordan Testwell, t e s t w e l l. Born January second 1980.",
+                    datetime.now(UTC))]  # fmt: skip
+    asyncio.run(saver(dsn, s)(t))
+    with psycopg.connect(dsn) as conn:
+        rows = conn.execute("select role, text, redacted from transcript_turns where call_id = %s"
+                            " order by seq", (t.call_id,)).fetchall()  # fmt: skip
+        conn.execute("delete from transcript_turns where call_id = %s", (t.call_id,))
+        conn.execute("delete from calls where id = %s", (t.call_id,))
+    assert rows[0][:2] == ("agent", "Can you spell your name?")
+    assert "Testwell" not in rows[1][1] and rows[1][2] is True
 
 
 def test_estimate_grows_with_the_conversation_and_uses_the_price_table(
