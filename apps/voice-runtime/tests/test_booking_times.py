@@ -435,3 +435,69 @@ def test_a_failed_booking_with_no_route_stays_without_reading_back_again() -> No
     assert call.nodes()[-1] == "confirm_booking"
     assert call.tts.said.count(READBACK.format("10:00 AM")) == 1
     assert "Sorry, that didn't go through." in _llm_text(call)
+
+
+# -- the visit reason goes with a booking made in code (D69) -----------------------------------
+
+KNEE = "my knee keeps swelling"
+
+
+def _noting(greet: dict[str, Any], book: dict[str, Any] | None = None) -> dict[str, list[Action]]:
+    """SLOT_TAKEN_LIVE, with what the model gives when it takes the first two choices."""
+    return {**SLOT_TAKEN_LIVE, "greet": [("call", "start_verification", greet)],
+            "request": [("call", "book", book or {})]}  # fmt: skip
+
+
+def test_a_reason_noted_at_the_start_is_booked_on_a_short_yes() -> None:
+    script = _noting({"visit_reason": KNEE})
+    call = Call(script).run("I need an appointment, my knee keeps swelling.", "Tuesday at ten.",
+                            "Yes.")  # fmt: skip
+    assert "confirm_booking" not in [n for n, _ in call.llm.seen]  # booked in code (D67)
+    assert [(b["slot_id"], b.get("reason")) for b in _booked(call)] == [(SLOTS[0]["slot_id"], KNEE)]
+
+
+def test_the_latest_reason_noted_is_the_one_booked() -> None:
+    script = _noting({"visit_reason": "a checkup"}, {"visit_reason": KNEE})
+    call = Call(script).run("I need a checkup.", "Tuesday at ten.", "Yeah.")
+    assert [b.get("reason") for b in _booked(call)] == [KNEE]
+    # A blank note doesn't wipe one already given.
+    script = _noting({"visit_reason": KNEE}, {"visit_reason": "  "})
+    call = Call(script).run("I need an appointment.", "Tuesday at ten.", "Yeah.")
+    assert [b.get("reason") for b in _booked(call)] == [KNEE]
+
+
+def test_without_a_reason_the_booking_has_none() -> None:
+    call = Call(_noting({})).run("I need an appointment.", "Tuesday at ten.", "Yes.")
+    assert [(b["slot_id"], "reason" in b) for b in _booked(call)] == [(SLOTS[0]["slot_id"], False)]
+
+
+def test_the_models_own_reason_wins_over_the_noted_one() -> None:
+    script = {**_noting({"visit_reason": "a checkup"}),
+              "confirm_booking": [("call", "book_appointment", {"reason": KNEE})]}  # fmt: skip
+    call = Call(script).run(
+        "I need a checkup.",
+        "Tuesday at ten.",
+        "Yes, and it's really for my knee that keeps swelling.",
+    )
+    assert "confirm_booking" in [n for n, _ in call.llm.seen]  # the long yes went to the model
+    assert [b.get("reason") for b in _booked(call)] == [KNEE]
+    # When the model leaves it out, the noted one still goes with it.
+    script = {**_noting({"visit_reason": KNEE}),
+              "confirm_booking": [("call", "book_appointment", {})]}  # fmt: skip
+    call = Call(script).run(
+        "I need an appointment.", "Tuesday at ten.", "Yes please, that time is perfect for me."
+    )
+    assert [b.get("reason") for b in _booked(call)] == [KNEE]
+
+
+def test_a_noted_reason_is_cut_to_what_the_booking_accepts() -> None:
+    call = Call(_noting({"visit_reason": "x" * 500})).run("Hi.", "Tuesday at ten.", "Yes.")
+    assert [len(b["reason"]) for b in _booked(call)] == [200]
+
+
+def test_the_note_is_optional_for_the_model() -> None:
+    call = Call(_noting({})).run("I need an appointment.")
+    (start,) = CLINIC.flow.nodes["greet"].choices or []
+    choice = call.flow._choice(start)
+    assert choice.properties["visit_reason"]["maxLength"] == 200
+    assert "visit_reason" not in choice.required
