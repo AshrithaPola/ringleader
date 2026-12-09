@@ -63,9 +63,9 @@ class LlmProvider(BaseModel):
     )
     provider: Literal["anthropic", "openai", "groq", "google"]
     model: Annotated[str, Field(min_length=1)]
-    effort: Literal["low", "medium", "high"] | None = None
+    effort: Literal["none", "low", "medium", "high"] | None = None
     """
-    How much the model thinks before answering; lower is faster. Omit for the provider default.
+    How much the model thinks before answering; lower is faster. Omit for the provider default. "none" (no reasoning at all) only on Groq models that allow it, such as qwen/qwen3.8-27b; gpt-oss always reasons.
     """
     max_output_tokens: Annotated[int | None, Field(ge=16, le=4096)] = 300
     """

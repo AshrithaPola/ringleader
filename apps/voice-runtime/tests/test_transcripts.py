@@ -61,6 +61,37 @@ def test_collects_caller_and_agent_turns_in_order() -> None:
     ]  # fmt: skip
 
 
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_the_opening_is_one_turn_even_when_the_aggregator_reports_it_too(
+    interrupted: bool,
+) -> None:
+    # Found live (2026-12-08): the opening goes into the transcript when it starts playing (D45)
+    # and, spoken by Flows' tts_say into the context, comes back from the assistant aggregator
+    # with real TTS. Stored twice, it reached redaction and the crew twice.
+    pair = LLMContextAggregatorPair(LLMContext())
+    t = Transcript(str(uuid.uuid4()), "clinic-demo", "webrtc")
+    t.attach(pair)
+    opening = "Thanks for calling Maple Grove.  This call is recorded. How can I help today?"
+    spoken = "Thanks for calling Maple Grove. This call is recorded." if interrupted else opening
+
+    async def run() -> None:
+        t.add_opening(opening)
+        await pair.assistant()._call_event_handler(
+            "on_assistant_turn_stopped",
+            AssistantTurnStoppedMessage(content=spoken, interrupted=interrupted, timestamp=TS),
+        )
+        await asyncio.sleep(0.05)
+        await pair.assistant()._call_event_handler(  # a later reply that repeats it is kept
+            "on_assistant_turn_stopped",
+            AssistantTurnStoppedMessage(content=opening, interrupted=False, timestamp=TS),
+        )
+        await asyncio.sleep(0.05)
+
+    asyncio.run(run())
+    assert [(x.text, x.interrupted) for x in t.turns] == [(opening, interrupted), (opening, False)]
+    assert t.turns[0].metadata == {"opening": True}
+
+
 @pytest.mark.db
 def test_save_transcript_round_trip() -> None:
     dsn = os.environ.get("DATABASE_URL")

@@ -107,6 +107,9 @@ _YEAR = (
     rf"|twenty{_SEP}(?:{_OH_UNIT}|{_TENS_UNIT}|{'|'.join(TEENS)})\b"
 )
 
+# Hyphen and its look-alikes: LLMs write dates with non-breaking hyphens (U+2011, found live).
+_DASH = "\\-\u2010\u2011\u2012\u2013\u2014"
+
 DATE_PATTERNS = [
     re.compile(
         rf"\b(?P<m>{_MONTH})\.?\s+(?:the\s+)?(?P<d>{_DAY})(?:\s*,?\s*(?:of\s+|in\s+)?(?P<y>{_YEAR}))?",
@@ -116,8 +119,12 @@ DATE_PATTERNS = [
         rf"\b(?:the\s+)?(?P<d>{_DAY})\s+(?:of\s+)?(?P<m>{_MONTH})\b(?:\s*,?\s*(?P<y>{_YEAR}))?",
         re.I,
     ),
-    re.compile(r"\b(?P<m>[01]?[0-9])[/.-](?P<d>[0-3]?[0-9])[/.-](?P<y>[0-9]{4}|[0-9]{2})\b"),
-    re.compile(r"\b(?P<y>(?:19|20)[0-9]{2})-(?P<m>[01][0-9])-(?P<d>[0-3][0-9])\b"),
+    re.compile(
+        rf"\b(?P<m>[01]?[0-9])[/.{_DASH}](?P<d>[0-3]?[0-9])[/.{_DASH}](?P<y>[0-9]{{4}}|[0-9]{{2}})\b"
+    ),
+    re.compile(
+        rf"\b(?P<y>(?:19|20)[0-9]{{2}})[{_DASH}](?P<m>[01][0-9])[{_DASH}](?P<d>[0-3][0-9])\b"
+    ),
 ]
 DOB_CONTEXT = re.compile(r"\b(?:born|birth|birthday|dob|d\.?\s?o\.?\s?b)\b", re.I)
 
@@ -162,7 +169,14 @@ INSURANCE_CONTEXT = re.compile(
 EMPLOYEE_CONTEXT = re.compile(r"\b(?:employee|staff|badge)\s*(?:id|number|no|#)?\b", re.I)
 SSN_CONTEXT = re.compile(r"\b(?:social(?:\s+security)?|ssn|s\s?s\s?n)\b", re.I)
 CARD_CONTEXT = re.compile(r"\b(?:card\s+number|credit\s+card|debit\s+card|visa|mastercard)\b", re.I)
-PHONE_CONTEXT = re.compile(r"\b(?:phone|number|call|reach|cell|mobile|callback)\b", re.I)
+PHONE_CONTEXT = re.compile(
+    # "last": "last four, twelve thirty four", where "four" starts the run itself (found live).
+    r"\b(?:phone|number|call|reach|cell|mobile|callback|last)\b",
+    re.I,
+)
+# One letter before spoken digits ("E nine nine nine nine nine"): a letter-prefixed id as Flux
+# writes it (found live). "a" and "I" are words, not prefixes.
+LETTER_PREFIX = re.compile(r"(?<![\w'\u2019])(?![ai]\b)([a-z])[\s.,-]*$", re.I)
 
 DIGIT_WORDS = {"zero": 1, "oh": 1, "o": 1, **dict.fromkeys(UNITS, 1)}
 DIGIT_WORDS |= dict.fromkeys(TEENS, 2) | dict.fromkeys(TENS, 2)
@@ -551,11 +565,18 @@ class Redactor:
             ):
                 continue  # the business's own number
             ctx = context(start)
-            entity = self._id_kind(ctx, default="")
+            window = max(0, start - 4)
+            prefix = LETTER_PREFIX.search(text[window:start]) if n >= 4 else None
+            if prefix:  # a spoken record-style id, like ALNUM_ID written out
+                start = window + prefix.start()
+                default = next((e for e in ID_DEFAULTS if e in self.enabled), ID_DEFAULTS[0])
+                entity = self._id_kind(ctx, default=default)
+            else:
+                entity = self._id_kind(ctx, default="")
             if not entity:
                 if n >= 13 and _luhn(_digits(text[start:end])):
                     entity = "credit_card"
-                elif n >= 7 or (n >= 4 and PHONE_CONTEXT.search(text[max(0, start - 30) : start])):
+                elif n >= 7 or (n >= 4 and PHONE_CONTEXT.search(ctx)):
                     entity = "phone_number"
             elif n < 4:
                 continue
