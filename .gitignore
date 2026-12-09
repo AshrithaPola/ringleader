@@ -13,3 +13,6 @@ htmlcov/
 # The local warehouse (D36)
 data/
 live-tonight.json
+
+# Snowflake private keys (never committed)
+.secrets/
