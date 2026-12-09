@@ -2052,3 +2052,33 @@ silence and a long LLM wait; a result with `run_llm` off, an end_call-like resul
 interruption end the wait; a held request blocks the caller however long the silence. The
 mocked end-to-end live runs pass on the new wait. Not yet verified live.
 
+## D59. A guardrail rewrite records what it was rewritten from, as categories
+
+**Context.** The first live session had one `instructions` rewrite outside the red team, on a
+statement after "and reset my password" (D54). The event said only `kind` and `reason`, and the
+text is never kept (D28, D43), so whether it was a true echo couldn't be told.
+
+**Decision.** Each rewrite's event (transcript turn metadata, the `--json` trace, the log line)
+gains a `source` of categories and counts, never words:
+
+- every rewrite: `shape` (question or statement), `words` (its length), `after_spoken` (part of
+  the reply had already gone out);
+- an echo: `echo_from` (`system_prompt`, or `task:<node>` for the node whose task it matched;
+  the flow labels each task when it builds the node), `echo_runs` (how many 8-word runs
+  matched), `echo_spans_before` (the match began in words already spoken);
+- an action claim: `missing` (claims no tool result backs) or `ungrounded` (kinds of detail
+  not in the result: `time`, `number`, `id`);
+- knowledge: `trigger` (the first word from the fixed trigger list), `ungrounded`, or `term`
+  (from the fixed polarity list).
+
+The span gets the check's part as `guardrail.source` (JSON).
+
+**Trade-offs.** Trigger and term words are from the guardrail's own fixed vocabularies, so they
+carry nothing the caller said; counts and shapes can't be turned back into text. It's enough
+to tell a task echo from a prompt leak and a long recital from a short overlap; the words
+themselves stay unrecoverable by design.
+
+**Tested.** `test_guardrail.py` (echo sources, including one spanning earlier words; action and
+knowledge sources; the stored event has no words; the flow labels tasks by node),
+`test_evals.py` (the `--json` trace carries it).
+

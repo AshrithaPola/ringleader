@@ -61,14 +61,20 @@ UNLIMITED = Limits(rpm=10**6, tpm=10**9)  # no throttling; a 429 is still waited
 def _trace(record: Record) -> dict[str, Any]:
     """What the agent did, for reading a failure: the graph path, each tool call's name and
     status (never its arguments or answer, which carry caller details), tools it tried but
-    couldn't see, guardrail rewrites by kind and reason (categories), the knowledge chunks
+    couldn't see, guardrail rewrites by kind, reason and what was rewritten (categories, D59), the knowledge chunks
     cited, and the error that ended the run."""
     return {
         "nodes": record.nodes,
         "tool_calls": [{"tool": t, "status": status} for t, _, status, _ in record.tool_calls],
         "refused": record.refused,
         "guardrail": [
-            {"turn": i, "kind": g.get("kind"), "reason": g.get("reason")}
+            {
+                "turn": i,
+                "kind": g.get("kind"),
+                "claims": g.get("claims"),
+                "reason": g.get("reason"),
+                "source": g.get("source"),
+            }  # categories only (D59)
             for i, m in enumerate(record.turn_metadata)
             for g in m.get("guardrail") or []
         ],
