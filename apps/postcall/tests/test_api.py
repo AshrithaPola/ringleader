@@ -76,6 +76,8 @@ def test_an_empty_warehouse_still_answers(tmp_path: Path) -> None:
     body = client.get("/warehouse/qa", headers=AUTH).json()
     assert {c["calls"] for c in body} == {0}
     assert {c["contradicted"] for c in body} == {0}
+    assert [c["guardrail"] for c in body] == [{}, {}]
+    assert {c["loaded_calls"] for c in body} == {0}
 
 
 def test_contradiction_flags_come_with_the_call_and_count_on_the_overview(
@@ -101,3 +103,19 @@ def test_outside_development_the_dev_token_is_refused(tmp_path: Path) -> None:
             app_from_env({"ADMIN_TOKEN": token, "WAREHOUSE_PATH": path})
     app_from_env({"ADMIN_TOKEN": "x" * 40, "WAREHOUSE_PATH": path})
     app_from_env({"RINGLEADER_ENV": "development", "WAREHOUSE_PATH": path})
+
+
+def test_guardrail_events_come_with_the_call_and_count_on_the_overview(
+    wh: LocalWarehouse,
+) -> None:
+    api = TestClient(create_app(wh, TOKEN))
+    call = api.get("/warehouse/calls/c1", headers=AUTH).json()
+    assert call["guardrail"] == {"reasoning_leak": 1, "repeated_question": 1}
+    by_id = {c["customer_id"]: c for c in api.get("/warehouse/qa", headers=AUTH).json()}
+    clinic = by_id["clinic-demo"]
+    assert clinic["loaded_calls"] == 2
+    assert clinic["guardrail"] == {
+        "reasoning_leak": {"events": 2, "calls": 2},
+        "repeated_question": {"events": 2, "calls": 2},
+    }
+    assert by_id["it-helpdesk-demo"]["guardrail"] == {}

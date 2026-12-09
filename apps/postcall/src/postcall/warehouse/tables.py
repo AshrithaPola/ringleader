@@ -36,6 +36,12 @@ TABLES: dict[str, list[tuple[str, Kind]]] = {
         ("CALL_ID", "text"), ("CUSTOMER_ID", "text"), ("SEQ", "int"), ("TOOL", "text"),
         ("OUTCOME", "text"), ("CALLED_AT", "ts"),
     ],
+    # What the output guardrail changed in Ava's replies (D39, D68, D70): one row per event,
+    # its kind ("action", "reasoning_leak", ...) and reason, never the words.
+    "RAW.GUARDRAIL_EVENTS": [
+        ("CALL_ID", "text"), ("CUSTOMER_ID", "text"), ("SEQ", "int"), ("TURN_SEQ", "int"),
+        ("KIND", "text"), ("REASON", "text"), ("SPOKEN_AT", "ts"),
+    ],
     "CURATED.CALL_SUMMARIES": [
         ("CALL_ID", "text"), ("CUSTOMER_ID", "text"), ("CREW_VERSION", "text"),
         ("INTENT", "text"), ("OUTCOME", "text"), ("RESOLVED", "bool"),
@@ -84,6 +90,13 @@ class ToolRow(BaseModel):
     at: datetime
 
 
+class GuardrailRow(BaseModel):
+    turn_seq: int
+    kind: str
+    reason: str
+    at: datetime
+
+
 class CallLoad(BaseModel):
     """Everything the warehouse gets for one call. Only redacted text; `result` is None when the
     crew hasn't run (the raw rows still load, the curated ones are left empty)."""
@@ -91,6 +104,7 @@ class CallLoad(BaseModel):
     call: CallRow
     turns: list[TurnRow]
     tool_events: list[ToolRow]
+    guardrail_events: list[GuardrailRow] = []
     result: CrewResult | None
     loaded_at: datetime
 
@@ -110,6 +124,10 @@ def rows(load: CallLoad) -> dict[str, list[Row]]:
         "RAW.TRANSCRIPT_TURNS": [(*ids, t.seq, t.role, t.text, t.spoken_at) for t in load.turns],
         "RAW.TOOL_EVENTS": [
             (*ids, i, e.tool, e.outcome, e.at) for i, e in enumerate(load.tool_events)
+        ],
+        "RAW.GUARDRAIL_EVENTS": [
+            (*ids, i, g.turn_seq, g.kind, g.reason, g.at)
+            for i, g in enumerate(load.guardrail_events)
         ],
         "CURATED.CALL_SUMMARIES": [],
         "CURATED.QA_SCORES": [],
