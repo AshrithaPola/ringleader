@@ -234,7 +234,7 @@ class Call:
                 self.fm = self.flow_manager()
                 self.llm.fm = self.fm
                 for line in caller:
-                    await asyncio.sleep(settle)
+                    await self.quiet(settle)
                     if line.startswith(
                         "!turn "
                     ):  # a finished caller turn, as the aggregator reports it
@@ -245,7 +245,8 @@ class Call:
                     else:
                         msg = {"role": "user", "content": line}
                         await self.worker.queue_frame(LLMMessagesAppendFrame([msg], run_llm=True))
-                await asyncio.sleep(settle * 3)
+                await self.quiet(settle)
+                await asyncio.sleep(settle * 2)
             finally:  # a failing step must not leave the pipeline running (asyncio.run would hang)
                 if not task.done():
                     await self.worker.cancel()
@@ -253,6 +254,18 @@ class Call:
 
         asyncio.run(asyncio.wait_for(go(), 20))
         return self
+
+    async def quiet(self, settle: float, longest: float = 8.0) -> None:
+        """Until the call has been quiet for `settle` (no new LLM run, speech or gateway call):
+        a fixed pause raced a slow CI runner when one line set off a long cascade of nodes."""
+        waited = 0.0
+        while True:
+            before = (len(self.llm.seen), len(self.tts.said), len(self.gateway.calls))
+            await asyncio.sleep(settle)
+            waited += settle
+            now = (len(self.llm.seen), len(self.tts.said), len(self.gateway.calls))
+            if now == before or waited >= longest:
+                return
 
     def flow_manager(self) -> FlowManager:
         for cell in (
