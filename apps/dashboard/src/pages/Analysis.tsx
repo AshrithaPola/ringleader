@@ -26,6 +26,18 @@ function AnalysisView({ a }: { a: CallAnalysis }) {
   return (
     <>
       <h2>Summary</h2>
+      {s.contradictions.length > 0 && (
+        <div className="contradictions" role="alert" aria-label="Contradiction flags">
+          <p>
+            <strong>Check this summary:</strong> it claims a change that no successful tool call in this call made.
+          </p>
+          <ul>
+            {s.contradictions.map((flag) => (
+              <li key={flag}>{flag}</li>
+            ))}
+          </ul>
+        </div>
+      )}
       <p>{s.summary}</p>
       <dl className="facts">
         <dt>Intent</dt>
@@ -38,6 +50,8 @@ function AnalysisView({ a }: { a: CallAnalysis }) {
         <dd>{s.escalation_reason ?? "none"}</dd>
         <dt>Sentiment</dt>
         <dd>{s.sentiment}</dd>
+        <dt>Contradictions</dt>
+        <dd>{s.contradictions.length === 0 ? "none" : s.contradictions.length}</dd>
         <dt>Crew cost</dt>
         <dd title={`${s.llm_model}, ${s.crew_version}`}>
           ${s.cost_usd.toFixed(4)} {s.usage_source === "estimate" ? "(estimated)" : ""}

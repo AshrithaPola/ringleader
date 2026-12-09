@@ -18,4 +18,6 @@ code { font-size: 0.85rem; word-break: break-all; }
 .qa-pass td:nth-child(2) { color: #2e7d32; }
 .qa-na td { opacity: 0.6; }
 .draft { border-left: 3px solid #8886; padding: 0 0.75rem; }
+.contradictions { border-left: 3px solid #c62828; padding: 0 0.75rem; }
+.flag { color: #c62828; font-weight: 600; }
 meter { width: 6rem; vertical-align: middle; }
