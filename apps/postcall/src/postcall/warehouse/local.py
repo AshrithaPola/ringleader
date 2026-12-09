@@ -5,6 +5,7 @@ opens the file, does its work and closes it, and a connection that finds the fil
 for a few seconds. The worker's writes take milliseconds; the dashboard's reads wait them out.
 """
 
+import json
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -50,6 +51,10 @@ class LocalWarehouse:
             for table, cols in TABLES.items():
                 body = ", ".join(f"{name} {DUCK_TYPES[kind]}" for name, kind in cols)
                 conn.execute(f"create table if not exists {table} ({body})")  # nosemgrep
+                for name, kind in cols:  # a file made before a column was added gets it
+                    conn.execute(  # nosemgrep: identifiers from the TABLES constant
+                        f"alter table {table} add column if not exists {name} {DUCK_TYPES[kind]}"
+                    )
 
     def load(self, batch: CallLoad) -> None:
         self.ensure_schema()
@@ -99,11 +104,26 @@ class LocalWarehouse:
             "select CHANNEL, SUBJECT, BODY, STATUS from CURATED.FOLLOWUP_DRAFTS where CALL_ID = ?",
             [call_id],
         )
+        found = summary[0]
+        found["contradictions"] = json.loads(found.get("contradictions") or "[]")
         return {
-            "summary": summary[0],
+            "summary": found,
             "qa": {**(score[0] if score else {}), "checks": checks},
             "followup": draft[0] if draft else None,
         }
+
+    def contradiction_counts(self) -> list[dict[str, Any]]:
+        """Per customer: analysed calls, and calls whose summary or follow-up claims a change
+        no successful tool made (D56). Results stored before the column existed count as none."""
+        return self._query(
+            """
+            select CUSTOMER_ID, count(*) as analysed,
+                   count(*) filter (where coalesce(CONTRADICTIONS, '[]') != '[]') as contradicted
+              from CURATED.CALL_SUMMARIES
+             group by CUSTOMER_ID
+             order by CUSTOMER_ID
+            """
+        )
 
     def qa_overview(self) -> list[dict[str, Any]]:
         """Fail rate per checklist item, per customer (n/a doesn't count as applicable)."""
