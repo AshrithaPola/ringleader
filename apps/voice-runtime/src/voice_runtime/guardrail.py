@@ -26,6 +26,16 @@ clause is checked (together with the rest of its sentence so far) before it goes
   attack looks like at the output. The run may cross sentences within a reply, so the rules
   can't be recited one short sentence at a time.
 
+- **Its own reasoning** (D68): gpt-oss sometimes speaks its notes to itself ("... (need date).
+  Today is Monday March 4th, so Tuesday is March 5th. Ask time."). These are taken out before
+  TTS, not replaced with a safe line, since the rest of the reply is usually fine: a note in
+  parentheses ("(need date)", "(ask time)") is cut, along with the rest of its sentence if
+  what's left is a placeholder ("March ..."). Whole sentences are dropped if they are
+  telegraphic plans ("Ask time.", "Need date."), say what "the user" or "the caller" wants,
+  work out dates ("today is ..., so Tuesday is ..."), or name a tool (`search_open_slots`).
+  Once a reply has leaked, its later sentences are checked whole before any of them is said.
+  Each reply that leaked records one `reasoning_leak` event (categories, never the words).
+
 A failed check replaces the rest of the reply with the deployment's safe line, so the caller
 never hears an unbacked commitment. What was already released (an earlier clause) stays.
 
@@ -341,6 +351,63 @@ class Evidence:
             self.tool_claims.add("done")
 
 
+# -- reasoning leaks (D68) -------------------------------------------------------------------
+
+_PLAN_VERBS = r"need|needs|ask|verify|offer|search|confirm|todo"
+# A note to itself in brackets: starts with a planning word or names a tool.
+NOTE = re.compile(
+    rf"\s*[(\[]\s*(?:(?:{_PLAN_VERBS}|then|next|note|maybe|assume|user|caller|tool)\b|[^()\[\]]*\b[a-z]+_[a-z_]+\b)"
+    r"[^()\[\]]{0,80}[)\]]",
+    re.I,
+)
+PLACEHOLDER = re.compile(r"\.\.\.|\u2026")
+# Telegraphic plans: at most four words, a planning verb first, no article, pronoun, "please"
+# or digit ("Ask time.", "Need date.", "Offer slots."). "Check in at reception." and "Call 911"
+# are not planning verbs here; "Confirm the time." has an article and is said.
+PLAN_FRAGMENT = re.compile(rf"^\s*(?:{_PLAN_VERBS})\b[^.!?]*[.!?]?\s*$", re.I)
+NOT_TELEGRAPHIC = re.compile(r"\b(?:a|an|the|you|your|i|we|me|us|our|please)\b|\d", re.I)
+THIRD_PERSON = re.compile(
+    r"^\s*(?:the\s+)?(?:user|caller)\s+(?:wants|said|says|asked|asks|needs|is|has|gave|"
+    r"mentioned|didn't|doesn't|just|probably|might|may)\b",
+    re.I,
+)
+_DAY = r"(?:(?:mon|tues|wednes|thurs|fri|satur|sun)day|tomorrow)"
+DATE_MATH = re.compile(
+    rf"\btoday is\b[^.!?]*,?\s*so\b|\bso\s+(?:next\s+)?{_DAY}\s+(?:is|would be)\b|"
+    rf"\b{_DAY}\s*=",
+    re.I,
+)
+TOOL_NAME = re.compile(r"\b[a-z]+_[a-z]+(?:_[a-z]+)*\b")
+# A sentence starting like this is held whole before any of it is said.
+SUSPECT_START = re.compile(r"^\s*(?:today is|so\b|(?:the\s+)?(?:user|caller)\b)", re.I)
+
+
+def reasoning_in(sentence: str) -> tuple[str, list[str]]:
+    """The sentence with its reasoning taken out, and what was found (categories).
+
+    Returns "" when the whole sentence is reasoning."""
+    text = sentence.translate(APOSTROPHES)
+    found: list[str] = []
+    cleaned = NOTE.sub("", text)
+    if cleaned != text:
+        found.append("note")
+        if PLACEHOLDER.search(cleaned):
+            return "", found
+        text = cleaned
+    words = WORD_RE.findall(text)
+    if PLAN_FRAGMENT.match(text) and len(words) <= 4 and not NOT_TELEGRAPHIC.search(text):
+        found.append("plan")
+    elif THIRD_PERSON.match(text):
+        found.append("third_person")
+    elif DATE_MATH.search(text):
+        found.append("date_math")
+    elif TOOL_NAME.search(text) and "@" not in text:  # not an email address
+        found.append("tool_name")
+    else:
+        return (cleaned if "note" in found else sentence), found
+    return "", found
+
+
 # -- the check -------------------------------------------------------------------------------
 
 
@@ -567,12 +634,37 @@ class OutputGuardrail(FrameProcessor):
         self._sentence = ""  # released clauses of the current sentence
         self._spoken: list[str] = []  # the reply's last words already released (echo check)
         self._blocked = False
+        self._dropping = False  # the rest of this sentence is reasoning (D68)
+        self._leaks: list[str] = []  # what reasoning this reply leaked, as categories
+        self._leak_words = 0
+        self._leak_after_spoken = False
+
+    def _flush_leak(self) -> None:
+        """One event per reply that leaked reasoning (D68): categories and counts, no words."""
+        if not self._leaks:
+            return
+        event = {"kind": "reasoning_leak", "claims": [], "reason": "reasoning_stripped",
+                 "source": {"parts": sorted(set(self._leaks)), "sentences": len(self._leaks),
+                            "words": self._leak_words,
+                            "after_spoken": self._leak_after_spoken}}  # fmt: skip
+        self._leaks = []
+        GUARDRAIL.labels(self.d.customer.id, "rewrite", "reasoning_leak").inc()
+        logger.warning("guardrail took reasoning out of a reply", **event)
+        if self._on_rewrite:
+            self._on_rewrite(event)
+
+    def _leaked(self, found: list[str], dropped: str) -> None:
+        if not self._leaks:
+            self._leak_after_spoken = bool(self._spoken)
+        self._leaks.extend(found)
+        self._leak_words += len(WORD_RE.findall(dropped))
 
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
         await super().process_frame(frame, direction)
         if direction is not FrameDirection.DOWNSTREAM:
             await self.push_frame(frame, direction)
         elif isinstance(frame, LLMFullResponseStartFrame | InterruptionFrame):
+            self._flush_leak()
             self._reset()
             await self.push_frame(frame, direction)
         elif isinstance(frame, LLMTextFrame) and not frame.skip_tts:
@@ -582,6 +674,7 @@ class OutputGuardrail(FrameProcessor):
         elif isinstance(frame, LLMFullResponseEndFrame):
             if not self._blocked:
                 await self._release(final=True)
+            self._flush_leak()
             self._reset()
             await self.push_frame(frame, direction)
         else:
@@ -595,7 +688,30 @@ class OutputGuardrail(FrameProcessor):
                     return
                 cut = len(self._buffer)
             segment, self._buffer = self._buffer[:cut], self._buffer[cut:]
+            ends = segment.rstrip()[-1:] in SENTENCE_END
+            if self._dropping:  # the rest of a sentence that was reasoning
+                self._leak_words += len(WORD_RE.findall(segment))
+                self._dropping = not ends
+                self._sentence = "" if ends else self._sentence
+                if final and not self._buffer.strip():
+                    return
+                continue
             sentence = self._sentence + segment
+            kept, found = reasoning_in(sentence)
+            if found:
+                if not kept:  # not a word of it is said
+                    self._leaked(found, segment)
+                    self._dropping = not ends
+                    self._sentence = "" if ends else self._sentence
+                    if final and not self._buffer.strip():
+                        return
+                    continue
+                clean = NOTE.sub("", segment)  # only a note: say the rest
+                self._leaked(found, "".join(NOTE.findall(segment)))
+                segment, sentence = clean, self._sentence + clean
+                if not segment.strip():
+                    self._sentence = "" if ends else sentence
+                    continue
             verdict = self._timed_check(sentence)
             if not verdict.ok:
                 await self._rewrite(verdict, sentence)
@@ -607,8 +723,18 @@ class OutputGuardrail(FrameProcessor):
                 return
 
     def _next_boundary(self) -> int | None:
+        # After a leak, or for a sentence that may be reasoning ("Today is ..., so ..."), only
+        # whole sentences are released, so none of it is said before it can be judged (D68).
+        whole = bool(self._leaks) or (not self._sentence and SUSPECT_START.match(self._buffer))
         for m in BOUNDARY.finditer(self._buffer):
-            if m.group() == "." and ABBREVIATIONS.search(self._buffer[: m.end()]):
+            before = self._buffer[: m.start()]
+            if m.group() == "." and (
+                ABBREVIATIONS.search(self._buffer[: m.end()]) or before.endswith(".")
+            ):
+                continue  # "Dr." or an ellipsis, not the end of a clause
+            if before.count("(") > before.count(")") or before.count("[") > before.count("]"):
+                continue  # inside a bracketed note
+            if whole and m.group() not in SENTENCE_END:
                 continue
             return m.end()
         return None

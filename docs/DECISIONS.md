@@ -2347,3 +2347,44 @@ to the alternatives with the result in the note; a yes that books reaches `wrap_
 without a second read-back. Both replay tests fail without the change. Flow, guardrail,
 knowledge and rollout tests that exercise the model's own call now use a longer yes. Runtime
 751 passed, evals 95, fake evals 25/25.
+
+## D68. Reasoning the model speaks is taken out before TTS
+
+**Context.** On the Night 3 live re-run of entity_correction (2026-12-09), gpt-oss answered
+"Tuesday, please." in `request` with its own notes in the reply: "We'll book you for Tuesday,
+March ... (need date). Today is Monday March 4th, so Tuesday is March 5th. Ask time. Could you
+tell me the time you'd like on Tuesday?" Nothing in the guardrail looked for this, and Aura
+would have read it out. Groq returns gpt-oss's reasoning in its own field, which Pipecat
+doesn't speak; this was reasoning written into the content itself.
+
+**Decision.** The output guardrail takes it out, clause by clause as it releases text, and
+says the rest of the reply. Unlike the other checks, there is no safe line: the rest of the
+reply is usually a good question.
+- A note in brackets that starts with a planning word (need, ask, then, maybe, user...) or
+  names a tool is cut. If what's left of its sentence is a placeholder ("March ..."), the rest
+  of the sentence goes too.
+- Whole sentences are dropped if they are telegraphic plans (at most four words, a planning
+  verb first, no article, pronoun, "please" or digit: "Ask time.", "Need date."), say what
+  "the user" or "the caller" wants, work out dates ("today is ..., so Tuesday is ..."), or
+  name a tool (`search_open_slots`).
+- Release never splits inside brackets or at an ellipsis. A sentence that may be reasoning
+  ("Today is", "So", "The user") is held whole before any of it is said, and so is every
+  sentence after a leak in the same reply.
+- Each reply that leaked records one `reasoning_leak` event: the categories found (`note`,
+  `plan`, `third_person`, `date_math`, `tool_name`), how many sentences and words were taken
+  out, and whether part of the reply had already been said. Never the words (D59). It is
+  counted in the `guardrail` metric and shows in the evals' `--json`; `knowledge_grounded`
+  doesn't count it as a rewrite of the answer.
+
+**Trade-off.** It's a heuristic tuned on one live leak. A clause released before the note
+arrives stays said ("We'll book you for Tuesday,"), so the caller can hear a sentence that
+stops. The planning-verb list leaves out words common in real speech (call, use, check, next,
+then), so "Call 911", "Check in at the front desk" and "Next Tuesday works" are said. Leaks
+in other shapes still get through; the event makes them countable.
+
+**Tested.** `test_guardrail.py`: the live line, streamed in chunks of 1, 6, 23 and whole, is
+said as its questions alone, with one event; a whole call with it in `greet` never sends the
+notes to TTS. A table of reasoning sentences is dropped; a table of ordinary ones (including
+"Call 911...", an email address with an underscore and a bracketed aside that isn't a note)
+passes unchanged. Notes split across chunks with a comma inside are cut before any of it is
+said, and events never carry the words.
