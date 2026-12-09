@@ -2245,3 +2245,46 @@ startup check), `test_api.py` (flags with the call, the count on the overview, a
 warehouse), `test_activities.py` (the stored grounding reaches the warehouse through the real
 workflow), and the dashboard tests (flags shown on a call, none for a clean one, the count on
 the QA page).
+
+
+## D65. Every service in a call's trace logs to Loki with the trace id
+
+**Context.** D27 linked traces and logs for two services, but checking the local stack showed
+gaps. Only the gateway's lines were in Loki, and none had a trace id: its only log lines were
+auth refusals, written before the tool span exists, and a successful tool call logged nothing.
+The post-call worker and the crew worker take part in each call's trace (Temporal's tracing
+interceptor) but logged only to their own stdout, without trace ids, so Grafana's "logs for
+this span" showed nothing for those steps. Grafana's link query named two services, and Loki
+kept its data in the container, so `make down` lost it.
+
+**Decision.**
+- One Loki pusher (`postcall_models.loki`, no dependencies) for every Python process: the
+  voice runtime's loguru sink uses it, and so does a stdlib `logging` handler for the crew
+  worker (whose environment can't import the runtime). Each process labels its stream with
+  its own `service` (`voice-runtime`, `postcall-worker`, `postcall-crew`); a line logged in a
+  span has `trace_id` and `span_id`. The stream has no per-call label, since a label per trace
+  would make a stream per call.
+- The post-call worker logs through `configure_logging(..., "postcall-worker", stdlib=True)`,
+  which also routes Temporal's stdlib records (activity failures) into the same JSON lines.
+- The gateway logs one line per tool call inside its span (tool, outcome code, status,
+  milliseconds; never request values). Auth refusals, logged before any span, take the trace id
+  from the request's `traceparent` header, so they link to the caller's trace even when the
+  gateway exports no traces.
+- Grafana: the Tempo datasource's trace-to-logs query names all four services and looks a minute
+  either side of the span; Loki's derived field reads both Python's and the gateway's JSON.
+  Loki keeps its data in a volume.
+- The warehouse API and the codec server are not connected: they create no spans, so their
+  lines would never link to a trace.
+
+**Checked live (local stack, 2026-12-09).** One trace across the runtime, the docker gateway and
+a post-call worker process: Tempo held spans from all three services, and Grafana's provisioned
+link query, run through its Loki datasource, returned each service's lines for that trace (the
+runtime's, the gateway's tool line and its refusal, and the worker's own and Temporal-style
+stdlib lines).
+
+**Tested.** `test_loki.py` (URL check, one stream per service, a down Loki, trace ids in and
+out of a span, the stdlib handler and setup), `test_observability.py` (the worker's label and
+trace id; stdlib records as JSON lines), `test_dashboards.py` (the link query names every
+service as its code names itself; the derived field matches both JSON styles), the gateway's
+unit and integration tests (lines carry the trace from a span or from `traceparent`; the tool
+line has no request values; a refusal is logged under the caller's trace before any span).
