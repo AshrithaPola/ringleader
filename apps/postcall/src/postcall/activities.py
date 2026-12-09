@@ -28,6 +28,7 @@ from postcall.warehouse import WarehouseSink, sink_for
 from postcall.warehouse.tables import CallLoad, CallRow, ToolRow, TurnRow
 from postcall_models import CREW_VERSION, CallEnded, CrewInput, CrewResult, ToolEvent, Turn
 from voice_runtime.config import Deployment
+from voice_runtime.gateway import catalog
 from voice_runtime.redaction import Redactor, redactor_for
 
 
@@ -150,8 +151,15 @@ class PostCallActivities:
                     (ev.call_id,),
                 ).fetchall()
             ]
+            tools = catalog()
             events = [
-                ToolEvent(tool=t.tool, outcome=t.outcome, at=t.at)
+                ToolEvent(
+                    tool=t.tool,
+                    outcome=t.outcome,
+                    at=t.at,
+                    changes_records=bool(tools.get(t.tool, {}).get("changes_records")),
+                    backs_claims=list(tools.get(t.tool, {}).get("backs_claims") or []),
+                )
                 for t in self._tools(conn, ev.call_id)
             ]
         return CrewInput.from_deployment(

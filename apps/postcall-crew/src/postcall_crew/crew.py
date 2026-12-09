@@ -4,11 +4,18 @@
 - QA auditor -> QAScore against the deployment's checklist. Its task has no context, so it
   scores the transcript itself and never sees the summary (independent by construction; a test
   checks the prompt).
-- Follow-up writer -> FollowUpDraft, from the summary and the transcript. Stored, never sent.
+- Follow-up writer -> FollowUpDraft, from the summary, the transcript and the tool log. Stored,
+  never sent.
+
+What the call changed comes from the tool log, not the conversation (D56): every task gets the
+log and a <what_happened> block built from it in code, and the result is checked against the
+log afterwards (postcall_models.grounding); a contradiction is stored and logged.
 
 Nothing here names a customer, a tool or a checklist item: all of that arrives in CrewInput,
 built from the deployment's post_call section.
 """
+
+import logging
 
 from crewai import Agent, Crew, Process, Task
 from crewai.llms.base_llm import BaseLLM
@@ -21,11 +28,23 @@ from postcall_models import (
     CrewInput,
     CrewResult,
     FollowUpDraft,
+    Grounding,
     QAScore,
     ToolEvent,
     Turn,
     Usage,
 )
+from postcall_models.grounding import contradictions, done, facts
+
+log = logging.getLogger(__name__)
+
+WHAT_HAPPENED = """<what_happened>
+{facts}
+</what_happened>
+
+<what_happened> is built from the tool log, which is the truth: say something was booked, \
+moved, cancelled, created or sent only if it is listed there as succeeded. A promise, a \
+read-back or a "you're all set" in the transcript doesn't make it so."""
 
 REDACTED = (
     "Text in square brackets such as [NAME] or [DATE_OF_BIRTH] was removed by the redactor "
@@ -42,6 +61,8 @@ SUMMARY = """Summarize this finished phone call between {persona}, the virtual a
 <tool_log>
 {tool_log}
 </tool_log>
+
+{what_happened}
 
 {redacted} Decide intent, outcome and whether it was resolved from what was said and what the \
 tool log shows actually happened, not from what was promised. escalation_reason is null unless \
@@ -63,6 +84,8 @@ transcript and the tool log; each item on its own.
 {tool_log}
 </tool_log>
 
+{what_happened}
+
 {redacted} Answer every checklist item exactly once, by its id: "pass", "fail", or "n/a" only \
 when the situation it describes never came up in this call. For evidence, cite turn numbers \
 like [3] and the words that decided it."""
@@ -77,6 +100,12 @@ Instructions from {customer_name}: {instructions}
 <transcript>
 {transcript}
 </transcript>
+
+<tool_log>
+{tool_log}
+</tool_log>
+
+{what_happened}
 
 {redacted} Keep any [PLACEHOLDER] exactly as written: staff fill it in. Use only facts the \
 call established. The channel is {channel}; subject is null for sms."""
@@ -149,6 +178,7 @@ def build(inp: CrewInput, llm: BaseLLM) -> tuple[Crew, dict[str, str], list[Task
         "checklist": "\n".join(f"- {c.id}: {c.check}" for c in inp.checklist),
         "channel": inp.followup_channel,
         "instructions": inp.followup_instructions,
+        "what_happened": WHAT_HAPPENED.format(facts=facts(inp.tool_events)),
         "redacted": REDACTED,
     }
     return crew, inputs, tasks
@@ -175,13 +205,17 @@ def run(inp: CrewInput, llm: BaseLLM) -> CrewResult:
     followup = _output(followup_task, FollowUpDraft)
     if followup.channel != inp.followup_channel:  # the deployment decides the channel
         followup = followup.model_copy(update={"channel": inp.followup_channel})
+    summary = _output(summary_task, CallSummary)
+    grounding = ground(inp, summary, followup)
+    if grounding.contradictions:  # field and claim names only: never the text (D28)
+        log.warning("crew output contradicts the tool log: %s", "; ".join(grounding.contradictions))
     tokens_in = after.prompt_tokens - before.prompt_tokens
     tokens_out = after.completion_tokens - before.completion_tokens
     return CrewResult(
         call_id=inp.call_id,
         customer_id=inp.customer_id,
         crew_version=CREW_VERSION,
-        summary=_output(summary_task, CallSummary),
+        summary=summary,
         qa=_output(qa_task, QAScore).against(inp.checklist),
         followup=followup,
         usage=Usage(
@@ -192,4 +226,17 @@ def run(inp: CrewInput, llm: BaseLLM) -> CrewResult:
             usd=usd(inp.llm_model, tokens_in, tokens_out),
             source="estimate" if getattr(llm, "usage_source", "") == "estimate" else "provider",
         ),
+        grounding=grounding,
     )
+
+
+def ground(inp: CrewInput, summary: CallSummary, followup: FollowUpDraft) -> Grounding:
+    """The summary's and draft's text checked against what the tool log says happened."""
+    events = list(inp.tool_events)
+    texts = {
+        "summary.outcome": summary.outcome,
+        "summary.summary": summary.summary,
+        "followup.subject": followup.subject,
+        "followup.body": followup.body,
+    }
+    return Grounding(done=done(events), contradictions=contradictions(texts, events))
