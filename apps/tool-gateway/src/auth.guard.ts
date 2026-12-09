@@ -6,6 +6,7 @@ import type { DeploymentContext, GatewayConfig } from "./config.js";
 import { ToolFailure } from "./errors.js";
 import { CONFIG } from "./tokens.js";
 import { HttpError } from "./http-error.filter.js";
+import { requestTraceId } from "./tracing.js";
 
 export const Public = Reflector.createDecorator<boolean>();
 
@@ -46,7 +47,10 @@ export class ServiceTokenGuard implements CanActivate {
       request.deployment = match;
       return true;
     }
-    this.log.warn(`rejected ${request.method} ${request.path}: bad or missing service token`);
+    this.log.warn({
+      msg: `rejected ${request.method} ${request.path}: bad or missing service token`,
+      trace_id: requestTraceId(request.headers),
+    });
     throw new HttpError(new ToolFailure("unauthorized", "Missing or invalid service token."));
   }
 }
