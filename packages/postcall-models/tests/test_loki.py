@@ -7,7 +7,6 @@ from collections.abc import Iterator
 from typing import Any
 
 import pytest
-from opentelemetry import trace
 from opentelemetry.sdk.trace import TracerProvider
 
 from postcall_models import loki
@@ -67,7 +66,9 @@ def test_a_down_loki_drops_lines_and_never_raises(monkeypatch: pytest.MonkeyPatc
     LokiPusher("http://loki.test:3100", "x").push([("1", "{}")])  # no exception
 
 
-def _record(msg: str = "crew output contradicts the tool log: summary.outcome") -> logging.LogRecord:
+def _record(
+    msg: str = "crew output contradicts the tool log: summary.outcome",
+) -> logging.LogRecord:
     return logging.LogRecord("postcall_crew.crew", logging.WARNING, __file__, 1, msg, None, None)
 
 
