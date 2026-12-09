@@ -361,3 +361,53 @@ def test_without_a_groq_key_the_crew_fails_before_calling_anything(
     with pytest.raises(Exception, match="GROQ_API_KEY"):
         run(inp, production_llm(inp.llm_model, inp.max_output_tokens, base_url=mock_groq))
     assert _MockGroq.auth == []
+
+
+# -- grounded in the tool log (D56) ----------------------------------------------------------
+
+BOOK_FAILED = ToolEvent(tool="book_appointment", outcome="slot_taken", at=AT,
+                        changes_records=True, backs_claims=["booked"])  # fmt: skip
+BOOKED = ToolEvent(tool="book_appointment", outcome="ok", at=AT,
+                   changes_records=True, backs_claims=["booked"])  # fmt: skip
+
+
+def claims_a_booking(role: str, prompt: str, model: type[BaseModel] | None) -> BaseModel:
+    """A crew that believes the transcript's "You're booked" over the tool log."""
+    if model is CallSummary:
+        return CallSummary(
+            intent="book a checkup", outcome="Appointment booked for Tuesday", resolved=True,
+            escalation_reason=None, sentiment="positive", summary="The caller was booked.",
+        )  # fmt: skip
+    if model is FollowUpDraft:
+        return FollowUpDraft(channel="sms", subject=None, body="You're booked for Tuesday!")
+    return canned(role, prompt, model)
+
+
+def test_every_task_gets_the_tool_log_and_what_it_says_happened() -> None:
+    llm = FakeLLM()
+    run(crew_input().model_copy(update={"tool_events": [*EVENTS, BOOK_FAILED]}), llm)
+    assert len(llm.seen) == 3
+    for seen in llm.seen:  # the follow-up writer too, which had no log before
+        assert "<tool_log>" in seen.prompt and "book_appointment: slot_taken" in seen.prompt
+        assert "No record was changed in this call" in seen.prompt
+        assert "Tried but did not succeed: book_appointment (slot_taken)" in seen.prompt
+
+
+def test_a_summary_claiming_a_booking_the_log_lacks_is_flagged(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    inp = crew_input().model_copy(update={"tool_events": [*EVENTS, BOOK_FAILED]})
+    result = run(inp, FakeLLM(claims_a_booking))
+    assert result.grounding.done == []
+    assert result.grounding.contradictions == [
+        "summary.outcome says booked, but no tool that backs it succeeded",
+        "summary.summary says booked, but no tool that backs it succeeded",
+        "followup.body says booked, but no tool that backs it succeeded",
+    ]
+    assert "contradicts the tool log" in caplog.text and "Tuesday" not in caplog.text
+
+
+def test_the_same_summary_is_grounded_when_the_booking_succeeded() -> None:
+    inp = crew_input().model_copy(update={"tool_events": [*EVENTS, BOOKED]})
+    result = run(inp, FakeLLM(claims_a_booking))
+    assert result.grounding.done == ["booked"] and result.grounding.contradictions == []

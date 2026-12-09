@@ -81,12 +81,15 @@ def call_id() -> Iterator[str]:
                 " values ('clinic-demo', %s, %s, %s, %s, true, %s)",
                 (cid, seq, role, text, now),
             )
-        conn.execute(
-            "insert into tool_audit_log (customer_id, call_id, tool, request, outcome,"
-            " status_code, duration_ms) values ('clinic-demo', %s, 'search_open_slots',"
-            " '{}', 'ok', 200, 12)",
-            (cid,),
-        )
+        for tool, outcome, status in (
+            ("search_open_slots", "ok", 200),
+            ("book_appointment", "slot_taken", 409),
+        ):
+            conn.execute(
+                "insert into tool_audit_log (customer_id, call_id, tool, request, outcome,"
+                " status_code, duration_ms) values ('clinic-demo', %s, %s, '{}', %s, %s, 12)",
+                (cid, tool, outcome, status),
+            )  # fmt: skip
     yield cid
     with psycopg.connect(dsn()) as conn, conn.transaction():
         conn.execute("delete from calls where id = %s", (cid,))  # cascades
@@ -192,7 +195,15 @@ async def test_a_whole_call_runs_through_and_reruns_never_duplicate(
     [inp] = crew.inputs
     text = " ".join(t.text for t in inp.turns)
     assert RAW_NAME not in text and "[NAME] here" in text
-    assert [e.tool for e in inp.tool_events] == ["search_open_slots"]
+    search, book = inp.tool_events
+    assert (search.tool, search.changes_records, search.backs_claims) == (
+        "search_open_slots",
+        False,
+        [],
+    )
+    # The tool contract's facts travel with each event: the crew's env can't read it (D56).
+    assert (book.tool, book.outcome) == ("book_appointment", "slot_taken")
+    assert book.changes_records and book.backs_claims == ["booked"]
     assert [c.id for c in inp.checklist] == [c.id for c in CLINIC.post_call.qa_checklist]
 
     first_db, first_wh = table_counts(call_id), {t: wh.count(t) for t in TABLES}
@@ -287,7 +298,7 @@ async def test_a_warehouse_failure_midway_resumes_without_rerunning_the_crew(
     out = await run_workflow(env, acts, crew, CallEnded(call_id=call_id, customer_id="clinic-demo"),
                              workflow_id(call_id))  # fmt: skip
     assert attempts["load"] == 3 and len(crew.inputs) == 1
-    assert out.warehouse_rows == wh.count("RAW.CALLS") + 3 + 1 + 3 + 5
+    assert out.warehouse_rows == wh.count("RAW.CALLS") + 3 + 2 + 3 + 5
 
 
 async def test_an_unknown_call_fails_without_retrying(
