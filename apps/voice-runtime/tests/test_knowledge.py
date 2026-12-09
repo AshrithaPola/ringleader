@@ -17,7 +17,7 @@ import psycopg
 import pytest
 import test_flows
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
-from test_flows import HAPPY_BOOKING, Action, Call, FakeGateway
+from test_flows import HAPPY_BOOKING, LONG_YES, Action, Call, FakeGateway
 from test_gateway_contract import HELPDESK_LOCAL_DEFAULT
 
 from voice_runtime import flows as flows_module
@@ -317,7 +317,7 @@ def test_search_is_available_mid_flow_and_keeps_the_node() -> None:
         "request": [("call", "search_knowledge", {"query": "parking"}), ("call", "book", {})],
     }
     gateway = FakeGateway(search_knowledge=[(200, {"chunks": [CHUNK]})])
-    call = Call(script, gateway).run("Book me in.", "Yes, that's right.")
+    call = Call(script, gateway).run("Book me in.", LONG_YES)
     assert call.nodes() == [
         "greet", "verify", "request", "offer_slots", "confirm_booking", "wrap_up"
     ]  # fmt: skip
