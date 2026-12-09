@@ -47,7 +47,8 @@ TOOL_CALLS = Counter(
 )
 GUARDRAIL = Counter(
     "ringleader_guardrail_checks_total",
-    "Output guardrail checks (D39): verdict pass|rewrite, kind none|action|knowledge.",
+    "Output guardrail checks (D39): verdict pass|rewrite; kind none|action|knowledge|"
+    "instructions|time, or reasoning_leak|repeated_question (one per reply, D68).",
     ["deployment", "verdict", "kind"],
 )
 LLM_REQUESTS = Counter(

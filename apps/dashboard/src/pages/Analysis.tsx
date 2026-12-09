@@ -1,4 +1,4 @@
-import { api, type CallAnalysis } from "../api";
+import { api, GUARDRAIL_KINDS, type CallAnalysis } from "../api";
 import { useAsync } from "../useAsync";
 
 const RESULT = { pass: "✓ pass", fail: "✗ fail", "n/a": "n/a" } as const;
@@ -58,6 +58,8 @@ function AnalysisView({ a }: { a: CallAnalysis }) {
         </dd>
       </dl>
 
+      <Guardrail counts={a.guardrail ?? {}} />
+
       <h2>
         QA score: <span aria-label="QA score">{formatScore(a.qa.score)}</span>
       </h2>
@@ -92,6 +94,39 @@ function AnalysisView({ a }: { a: CallAnalysis }) {
         </div>
       ) : (
         <p>None.</p>
+      )}
+    </>
+  );
+}
+
+/** What the output guardrail changed in Ava's replies on this call, by kind (D70). */
+export function Guardrail({ counts }: { counts: Record<string, number> }) {
+  const kinds = Object.entries(counts).sort(([a, x], [b, y]) => y - x || a.localeCompare(b));
+  const total = kinds.reduce((n, [, c]) => n + c, 0);
+  return (
+    <>
+      <h2>Guardrail</h2>
+      {total === 0 ? (
+        <p aria-label="Guardrail events">Nothing in Ava's replies was rewritten or taken out.</p>
+      ) : (
+        <table aria-label="Guardrail events">
+          <thead>
+            <tr>
+              <th>Kind</th>
+              <th>Events</th>
+              <th>What it means</th>
+            </tr>
+          </thead>
+          <tbody>
+            {kinds.map(([kind, n]) => (
+              <tr key={kind}>
+                <td>{kind}</td>
+                <td>{n}</td>
+                <td>{GUARDRAIL_KINDS[kind] ?? ""}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
       )}
     </>
   );

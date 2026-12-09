@@ -25,7 +25,7 @@ from temporalio.exceptions import ApplicationError
 from postcall.presidio_pass import PresidioPass
 from postcall.run import deployments as repo_deployments
 from postcall.warehouse import WarehouseSink, sink_for
-from postcall.warehouse.tables import CallLoad, CallRow, ToolRow, TurnRow
+from postcall.warehouse.tables import CallLoad, CallRow, GuardrailRow, ToolRow, TurnRow
 from postcall_models import CREW_VERSION, CallEnded, CrewInput, CrewResult, ToolEvent, Turn
 from voice_runtime.config import Deployment
 from voice_runtime.gateway import catalog
@@ -95,6 +95,22 @@ class PostCallActivities:
             (call_id,),
         ).fetchall()
         return [ToolRow(tool=r[0], outcome=r[1], at=r[2]) for r in rows]
+
+    @staticmethod
+    def _guardrail(conn: psycopg.Connection, call_id: str) -> list[GuardrailRow]:
+        """The guardrail events the runtime noted on each agent turn (categories only, D59)."""
+        rows = conn.execute(
+            "select seq, spoken_at, metadata -> 'guardrail' from transcript_turns"
+            " where call_id = %s and metadata ? 'guardrail' order by seq",
+            (call_id,),
+        ).fetchall()
+        return [
+            GuardrailRow(turn_seq=seq, kind=str(e.get("kind")), reason=str(e.get("reason") or ""),
+                         at=at)
+            for seq, at, events in rows
+            for e in (events if isinstance(events, list) else [])
+            if isinstance(e, dict) and e.get("kind")
+        ]  # fmt: skip
 
     @activity.defn(name="load_transcript")
     def load_transcript(self, ev: CallEnded) -> LoadedCall:
@@ -203,6 +219,7 @@ class PostCallActivities:
                 ).fetchall()
             ]
             tools = self._tools(conn, ev.call_id)
+            guardrail = self._guardrail(conn, ev.call_id)
             stored = conn.execute(
                 "select result from call_analyses where call_id = %s", (ev.call_id,)
             ).fetchone()
@@ -210,12 +227,14 @@ class PostCallActivities:
             call=call,
             turns=turns,
             tool_events=tools,
+            guardrail_events=guardrail,
             result=CrewResult.model_validate(stored[0]) if stored else None,
             loaded_at=datetime.now(UTC),
         )
         self.sinks(d, self.env).load(batch)
         checks = len(batch.result.qa.checks) if batch.result else 0
-        return 1 + len(turns) + len(tools) + (3 + checks if batch.result else 0)
+        written = 1 + len(turns) + len(tools) + len(guardrail)
+        return written + (3 + checks if batch.result else 0)
 
 
 def scrub(result: CrewResult, redactor: Redactor) -> CrewResult:

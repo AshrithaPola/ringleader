@@ -2437,6 +2437,42 @@ model's own `reason` beats the note, and the note fills in when the model leaves
 note is cut to 200; the note is optional in the choice's schema. `test_readback.py`: each
 loader check.
 
+## D70. Guardrail events are a warehouse table, counted on the call page, QA and in Grafana
+
+**Context.** The output guardrail now has six kinds of event: `action`, `knowledge`,
+`instructions`, `time`, and since D68 `reasoning_leak` and `repeated_question`. Each is
+noted on the agent turn (categories only, D59) and counted in Prometheus, but nobody
+reviewing calls could see which calls had them or how often per customer. After a model or
+prompt change, that's the first thing to look at.
+
+**Decision.**
+- **Warehouse.** A new table, `RAW.GUARDRAIL_EVENTS`: one row per event, with the turn it
+  happened on, `KIND`, `REASON` and the turn's time. Never the words. `load_warehouse` reads
+  it from `transcript_turns.metadata -> 'guardrail'`, which the runtime already stores (D59).
+  It's a RAW table because it is what happened in the call, not what the crew made of it, so
+  it loads for calls the crew hasn't analysed too. The Snowflake DDL declares it.
+- **API and dashboard.** The warehouse API returns a call's events by kind with its analysis,
+  and per customer on the QA overview it returns events and calls by kind plus the calls
+  loaded. The call page has a Guardrail section (kind, count, what it means), and the QA page
+  has a table per customer (kind, events, calls, share of calls).
+- **Grafana.** The voice runtime dashboard gets "Guardrail rewrite rate" next to the counts by
+  kind: rewrites per guardrail check, per deployment, over time. The metric's help text now
+  lists every kind.
+
+**Trade-offs.**
+- The Grafana rate is per checked clause, not per reply, because there is no reply counter.
+  `reasoning_leak` and `repeated_question` count once per reply, so the rate mixes units
+  slightly. It's for spotting changes over time, not for an absolute figure.
+- The QA share of calls uses every loaded call as the base, not only analysed ones.
+
+**Tested.** `test_warehouse.py` (events load, replace on reload, count per call and per
+customer, unanalysed calls included, no file means no events), `test_api.py` (events with the
+call and per customer, an empty warehouse), `test_activities.py` (an event stored on a turn
+reaches the warehouse through the real workflow), the dashboard tests (the call page's table,
+most first, with what each kind means, "nothing changed" for a clean call, the QA page's
+table with share of calls, and "no events"), and `test_dashboards.py` (the rate panel's
+query, unit and place next to the counts).
+
 ## D71. Each model failure the guardrail fixed is replayed in the fake-LLM gate
 
 **Context.** D63, D67 and D68 fixed failures seen live: a time no search offered, "booked"
