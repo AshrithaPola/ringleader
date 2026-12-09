@@ -7,7 +7,15 @@ from typing import Any
 import pytest
 
 from voice_runtime.config import DeploymentConfigError, load_deployment
-from voice_runtime.readback import ReadbackError, confirmed, prefer_spelling, render, spelled_words
+from voice_runtime.readback import (
+    ReadbackError,
+    confirmed,
+    match_time,
+    named_times,
+    prefer_spelling,
+    render,
+    spelled_words,
+)
 
 ROOT = Path(__file__).parents[3]
 SLOT = {"starts_at": "2030-03-05T15:30:00+00:00", "provider_name": "Dr. Adaeze Okafor"}
@@ -98,3 +106,68 @@ def test_confirm_needs_a_readback(tmp_path: Path) -> None:
     end = text.index("      confirm: [book_appointment]")
     with pytest.raises(DeploymentConfigError, match=r"confirm: needs a readback"):
         load_deployment(_with(tmp_path, text[start:end], ""))
+
+
+# -- the caller naming one of the offered times (D60) ------------------------------------------
+
+TZ = "America/New_York"
+OFFERED = {  # Tuesday 10, 11 and 2 PM, and Wednesday 10, in the clinic's zone
+    "tue10": {"starts_at": "2030-03-05T10:00:00-05:00"},
+    "tue11": {"starts_at": "2030-03-05T11:00:00-05:00"},
+    "tue14": {"starts_at": "2030-03-05T14:00:00-05:00"},
+    "wed10": {"starts_at": "2030-03-06T10:00:00-05:00"},
+}
+TUESDAY = {k: v for k, v in OFFERED.items() if k.startswith("tue")}
+
+
+@pytest.mark.parametrize(
+    ("said", "times"),
+    [
+        ("The ten o'clock works.", [(10, 0, None)]),
+        ("I\u2019ll take the 2 o\u2019clock", [(2, 0, None)]),
+        ("Two PM.", [(2, 0, "pm")]),
+        ("10:30 in the morning", [(10, 30, "am")]),
+        ("Eleven thirty", [(11, 30, None)]),
+        ("Not ten. Eleven is better.", [(11, 0, None)]),  # "not ten" is left out
+        ("born January second nineteen eighty", []),  # not "nine", "eight"
+        ("Wait. No. The afternoon one.", []),  # "one" as a pronoun
+        ("at one please", [(1, 0, None)]),
+        ("March 5th", []),  # a date, not a time
+        ("noon", [(12, 0, "pm")]),
+    ],
+)
+def test_named_times_are_the_times_a_caller_means(said: str, times: list[Any]) -> None:
+    assert named_times(said) == times
+
+
+@pytest.mark.parametrize(
+    ("said", "items", "chosen"),
+    [
+        ("The ten o'clock works.", TUESDAY, "tue10"),
+        ("Not ten. Eleven is better.", TUESDAY, "tue11"),
+        ("Yes. Two PM.", TUESDAY, "tue14"),
+        ("2 o'clock", TUESDAY, "tue14"),  # no AM or PM: the offered one
+        ("11 PM", TUESDAY, None),  # not the 11 AM slot
+        ("10 AM", TUESDAY, "tue10"),
+        ("Tuesday at ten.", OFFERED, "tue10"),  # the weekday settles it
+        ("Ten, please.", OFFERED, None),  # Tuesday or Wednesday: ambiguous
+        ("Thursday at ten.", OFFERED, None),
+        ("Ten or eleven, either.", TUESDAY, None),
+        ("Is ten the earliest?", TUESDAY, None),  # a question
+        ("Do you have anything at ten", TUESDAY, None),  # still looking
+        ("Something later, maybe eleven", TUESDAY, None),
+        ("Eleven thirty", TUESDAY, None),  # not offered
+        ("Tuesday morning if you have it.", TUESDAY, None),  # no time named
+    ],
+)
+def test_a_reply_chooses_only_when_exactly_one_offer_fits(
+    said: str, items: dict[str, Any], chosen: str | None
+) -> None:
+    assert match_time(said, items, "starts_at", TZ) == chosen
+
+
+def test_by_time_needs_exactly_one_pick(tmp_path: Path) -> None:
+    old = "          to: confirm_booking\n          pick: { slot_id: slots }"
+    new = "          to: confirm_booking"
+    with pytest.raises(DeploymentConfigError, match="by_time: needs exactly one pick"):
+        load_deployment(_with(tmp_path, old, new))

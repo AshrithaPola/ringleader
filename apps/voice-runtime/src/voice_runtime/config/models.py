@@ -395,6 +395,10 @@ class FlowChoice(BaseModel):
     """
     Arguments the choice takes, each an id that must come from the named offers list ({argument: offers}); anything else is refused (D31).
     """
+    by_time: Annotated[str | None, Field(pattern="^[a-z][a-z0-9_]{1,63}$")] = None
+    """
+    A date-time field of the picked items. When the caller's reply names a time (and weekday, if any) that fits exactly one offered item, the runtime makes this choice itself, before the LLM runs (D60). Needs exactly one pick.
+    """
 
 
 class FlowOfferSource(BaseModel):

@@ -798,3 +798,35 @@ def test_verification_uses_the_callers_spelling_over_what_the_llm_heard() -> Non
     call = Call(script).run("Book me in.", "It's Jordan Tesswell, t e s t w e l l, born Jan 2.")
     verify = [body for tool, body in call.gateway.calls if tool == "verify_caller"]
     assert verify and verify[0]["full_name"] == "Jordan Testwell"
+
+
+# -- the caller naming an offered time makes the choice in code (D60) -------------------------
+
+OFFERS_ONLY = {  # the LLM searches and offers, and never calls choose_slot itself
+    **HAPPY_BOOKING,
+    "offer_slots": [("call", "search_open_slots", {"date_from": "2030-03-05"}),
+                    ("say", "I have 10 AM, 11 AM or 2 PM on Tuesday. Which works?")],
+}  # fmt: skip
+
+
+def test_naming_an_offered_time_chooses_it_and_the_runtime_reads_it_back() -> None:
+    call = Call(OFFERS_ONLY).run("Book me in.", "The eleven o'clock, please.", "Yes.")
+    assert call.fm.state["picked"]["slot_id"] == SLOTS[1]["slot_id"]  # 11, from the words
+    assert READBACK.replace("10:00 AM", "11:00 AM") in call.tts.said
+    # The LLM never ran on that turn: two runs in offer_slots (search, offer), none after.
+    assert [n for n, _ in call.llm.seen].count("offer_slots") == 2
+    assert call.gateway.tools_called()[-1] == "book_appointment"
+
+
+def test_an_ambiguous_or_questioning_reply_is_left_to_the_llm() -> None:
+    for said in ("Ten or eleven, either.", "Is ten the earliest?"):
+        call = Call(OFFERS_ONLY).run("Book me in.", said)
+        assert "slot_id" not in call.fm.state["picked"]
+        assert call.nodes()[-1] == "offer_slots"
+        assert [n for n, _ in call.llm.seen].count("offer_slots") == 3  # the LLM answers
+
+
+def test_the_choice_needs_offers_first() -> None:
+    script = {**OFFERS_ONLY, "offer_slots": [("say", "When would you like to come in?")]}
+    call = Call(script).run("Book me in.", "Tuesday at ten.")
+    assert call.nodes()[-1] == "offer_slots" and "slot_id" not in call.fm.state["picked"]

@@ -17,8 +17,6 @@ from pydantic_core import ErrorDetails
 from voice_runtime import safe_ids
 from voice_runtime.config.models import Deployment
 from voice_runtime.knowledge import KnowledgeDocError, doc_paths, load_docs
-from voice_runtime.readback import FIELD
-from voice_runtime.readback import fields as readback_fields
 
 # Limits of the providers/models the runtime wires, which the provider-neutral schema can't know.
 AURA_SPEED_RANGE = (0.7, 1.5)
@@ -183,6 +181,10 @@ def _semantic_problems(d: Deployment) -> list[str]:
 def _flow_problems(d: Deployment) -> list[str]:
     """A YAML conversation graph (D26, D31) must be closed, use enabled tools, keep every tool
     that needs a verified caller behind verification, and only pick or fill from what exists."""
+    # Here, not at the top: readback needs hours, which needs this package (a cycle otherwise).
+    from voice_runtime.readback import FIELD
+    from voice_runtime.readback import fields as readback_fields
+
     flow = d.flow
     problems = []
     catalog = _tool_catalog()
@@ -231,6 +233,8 @@ def _flow_problems(d: Deployment) -> list[str]:
             for arg, wanted in (choice.pick or {}).items():
                 if wanted not in offers:
                     problems.append(f"{where}.choices.{i}.pick.{arg}: no offers list {wanted!r}")
+            if choice.by_time and len(choice.pick or {}) != 1:
+                problems.append(f"{where}.choices.{i}.by_time: needs exactly one pick")
         for tool, fields in (node.fill or {}).items():
             if tool not in tools:
                 problems.append(f"{where}.fill: {tool!r} is not one of this node's tools")

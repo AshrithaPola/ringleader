@@ -22,7 +22,7 @@ gateway (D23), not only in prompts:
 import asyncio
 import re
 import time
-from collections.abc import Awaitable, Callable, Coroutine
+from collections.abc import Awaitable, Callable, Coroutine, Mapping
 from datetime import datetime
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -42,7 +42,7 @@ from voice_runtime.hours import is_open
 from voice_runtime.knowledge import Embedder, local_embedder
 from voice_runtime.observability import PREFETCH, TRANSFERS, TURN_LATENCY
 from voice_runtime.pipeline import system_prompt
-from voice_runtime.readback import confirmed, prefer_spelling, render
+from voice_runtime.readback import confirmed, match_time, prefer_spelling, render
 from voice_runtime.redaction import PLACEHOLDERS, redactor_for
 from voice_runtime.tools import call_tool, llm_parameters, name_fields
 from voice_runtime.tracing import tracer
@@ -627,14 +627,34 @@ class ConfigFlow(BaseFlow):
                     # The LLM can only choose what the gateway offered in this call.
                     message = f"Only one of the {offer} offered in this call can be chosen."
                     return _result(error=message), None
-            for arg, offer in picks.items():
-                fm.state["picked"][arg] = str(args[arg])
-                fm.state["chosen"][offer] = fm.state["offers"][offer][str(args[arg])]
-            if choice.label:
-                fm.state["request_label"] = choice.label
-            return None, self.node(choice.to, fm)
+            return None, self._apply_choice(choice, {a: str(args[a]) for a in picks}, fm)
 
         return self._fn(choice.name, choice.description, properties, list(picks), handle)
+
+    def _apply_choice(self, choice: Any, ids: Mapping[str, str], fm: FlowManager) -> NodeConfig:
+        """Record what was chosen ({argument: offered id}) and build the choice's next node."""
+        for arg, offer in (choice.pick or {}).items():
+            fm.state["picked"][arg] = ids[arg]
+            fm.state["chosen"][offer] = fm.state["offers"][offer][ids[arg]]
+        if choice.label:
+            fm.state["request_label"] = choice.label
+        return self.node(choice.to, fm)
+
+    def named_choice(self, fm: FlowManager, reply: str) -> NodeConfig | None:
+        """The current node's `by_time` choice, made in code when the caller's reply names a
+        time that fits exactly one offered item (D60): the model can't skip the choice and
+        read a slot back itself, or call it booked. None when nothing fits (the LLM goes on)."""
+        spec = self.flow.nodes.get(str(fm.current_node or ""))
+        for choice in (spec.choices or []) if spec else []:
+            if not choice.by_time or len(choice.pick or {}) != 1:
+                continue
+            ((arg, offer),) = (choice.pick or {}).items()
+            items = fm.state["offers"].get(offer) or {}
+            item_id = match_time(reply, items, choice.by_time, self.d.business_hours.timezone)
+            if item_id is not None:
+                logger.info("choice made from the caller's words", choice=choice.name)
+                return self._apply_choice(choice, {arg: item_id}, fm)
+        return None
 
     def _offer(self, name: str) -> FlowOffer:
         return (self.flow.offers or {})[name]
