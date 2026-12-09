@@ -14,6 +14,9 @@ gateway (D23), not only in prompts:
   (`_require_verified` raises otherwise), and only a verification tool's handler sets that.
 - A choice can only pick an id the gateway offered in this call (`offers` + `pick`), and the
   tools that change records take those ids from code (`fill`), never from the LLM.
+- A node's `readback` is said by the runtime from the chosen items (the gateway's data), and
+  its `confirm` tools run only after the caller's reply to it is a clear yes (readback.py).
+- A verification tool's name fields take the caller's spelling over what the LLM heard.
 """
 
 import asyncio
@@ -39,6 +42,7 @@ from voice_runtime.hours import is_open
 from voice_runtime.knowledge import Embedder, local_embedder
 from voice_runtime.observability import PREFETCH, TRANSFERS, TURN_LATENCY
 from voice_runtime.pipeline import system_prompt
+from voice_runtime.readback import confirmed, prefer_spelling, render
 from voice_runtime.redaction import PLACEHOLDERS, redactor_for
 from voice_runtime.tools import call_tool, llm_parameters, name_fields
 from voice_runtime.tracing import tracer
@@ -488,6 +492,8 @@ class ConfigFlow(BaseFlow):
         fm.state.update(
             offers={name: {} for name in self.flow.offers or {}},  # list -> id -> item
             picked={},  # pick argument -> id, chosen by the caller from an offers list
+            chosen={},  # offers list -> the item chosen from it (for read-backs)
+            readback=None,  # {"node", "replies_before"}: the read-back said, awaiting a yes
         )
 
     def initial_node(self) -> NodeConfig:
@@ -512,14 +518,21 @@ class ConfigFlow(BaseFlow):
                 "pre_actions": [{"type": "tts_say", "text": opening(self.d)}],
                 "respond_immediately": False,
             }
+        elif spec.readback and fm is not None:
+            # Said from the chosen items, then wait: the caller's answer decides (confirm).
+            line = render(spec.readback, fm.state["chosen"], self.d.business_hours.timezone)
+            fm.state["readback"] = {"node": name, "replies_before": len(_caller_replies(fm))}
+            extra = {"pre_actions": [{"type": "tts_say", "text": line}],
+                     "respond_immediately": False}  # fmt: skip
         task = f"{note.strip()} {spec.task}" if note else spec.task
         return self._node(name, task, functions, **extra)
 
     def _forget_choices(self, spec: FlowNode, fm: FlowManager) -> None:
         """Entering a node undoes what its choices would set: the caller is choosing again."""
         for choice in spec.choices or []:
-            for arg in choice.pick or {}:
+            for arg, offer in (choice.pick or {}).items():
                 fm.state["picked"].pop(arg, None)
+                fm.state["chosen"].pop(offer, None)
             if choice.label:
                 fm.state["request_label"] = None
 
@@ -552,7 +565,20 @@ class ConfigFlow(BaseFlow):
         async def handle(args: FlowArgs, fm: FlowManager) -> tuple[Any, NodeConfig | None]:
             if entry.get("requires_verified_caller") and not fm.state.get("verified"):
                 return _result(error="Verify the caller first."), None  # also refused upstream
+            if tool in (spec.confirm or []):
+                refusal = self._unconfirmed(node_name, fm)
+                if refusal:
+                    logger.info("tool refused: not confirmed", tool=tool, node=node_name)
+                    return _result(error=refusal), None
             body = {k: v for k, v in args.items() if k not in fills}
+            if entry.get("verifies"):
+                heard = self._heard + _caller_replies(fm)
+                for field in names:  # the caller's spelling beats what the LLM heard
+                    if isinstance(body.get(field), str):
+                        spelled = prefer_spelling(body[field], heard)
+                        if spelled != body[field]:
+                            logger.info("name taken from the caller's spelling", field=field)
+                            body[field] = spelled
             for field, pick in fills.items():
                 if pick not in fm.state["picked"]:
                     return _result(error=f"Nothing has been chosen for {field} yet."), None
@@ -601,8 +627,9 @@ class ConfigFlow(BaseFlow):
                     # The LLM can only choose what the gateway offered in this call.
                     message = f"Only one of the {offer} offered in this call can be chosen."
                     return _result(error=message), None
-            for arg in picks:
+            for arg, offer in picks.items():
                 fm.state["picked"][arg] = str(args[arg])
+                fm.state["chosen"][offer] = fm.state["offers"][offer][str(args[arg])]
             if choice.label:
                 fm.state["request_label"] = choice.label
             return None, self.node(choice.to, fm)
@@ -611,6 +638,34 @@ class ConfigFlow(BaseFlow):
 
     def _offer(self, name: str) -> FlowOffer:
         return (self.flow.offers or {})[name]
+
+    def _unconfirmed(self, node_name: str, fm: FlowManager) -> str | None:
+        """Why a `confirm` tool can't run yet, or None: the read-back must have been said in
+        this node, and the caller's latest reply since must be a clear yes."""
+        said = fm.state.get("readback")
+        if not said or said["node"] != node_name:
+            return "Nothing has been read back to the caller yet."
+        replies = _caller_replies(fm)[said["replies_before"] :]
+        if not replies:
+            return "Wait for the caller to answer the read-back."
+        if not confirmed(replies[-1]):
+            return ("The caller hasn't clearly said yes to the read-back. Ask them to confirm, "
+                    "or use another choice if they want something different.")  # fmt: skip
+        return None
+
+
+def _caller_replies(fm: FlowManager) -> list[str]:
+    """The caller's messages in the conversation so far, in order (what the LLM was told)."""
+    out = []
+    for message in fm.get_current_context():
+        if message.get("role") != "user":
+            continue
+        content = message.get("content")
+        if isinstance(content, list):
+            content = " ".join(str(p.get("text", "")) for p in content if isinstance(p, dict))
+        if content:
+            out.append(str(content))
+    return out
 
 
 def flow_for(

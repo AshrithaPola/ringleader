@@ -1935,4 +1935,41 @@ pattern, so "You’re all set" was spoken after nothing was booked and the crew 
 booking; the rule-pass redaction missed gpt-oss's `1980‑01‑02` (non-breaking hyphens) and a
 spoken letter-prefixed employee id and last four. Still open: gpt-oss used the misheard
 surname over the caller's spelling and read a slot back without choosing it (prompt-only
-rules, D53 item 1).
+rules, D53 item 1); both are now enforced in code (D55).
+
+## D55. The booking path is enforced in code, not the prompt
+
+**Context.** On the first live calls (D54) gpt-oss read a slot back that it had never chosen
+and verified the caller with a misheard surname, although the caller had spelled it. Both
+were prompt-only rules. A rule an LLM can skip under load is not one to rely on before a
+record changes.
+
+**Decision.** Three checks move into the runtime, configured per node in deployment.yaml
+(generic, no customer code):
+
+- **Slot choice** was already a tool that takes only ids from this call's `offers` list
+  (`pick`); the chosen item is now also kept in flow state (`chosen`), and cleared with the
+  offer when the caller wants another option.
+- **`readback`** on a node: on entering it the runtime says the line itself (a `tts_say`
+  pre-action), filled from the chosen item (`{slots.starts_at:date}`, `{…:time}`,
+  `{slots.provider_name}`), and waits for the caller. The LLM never writes the read-back.
+  The loader rejects placeholders that name no picked offers list.
+- **`confirm`** lists tools that run only once that read-back was said and the caller's latest
+  reply since is a clear yes (a yes word and no hedge or no word: "Hmm, let me check" is not
+  a yes). Otherwise the handler refuses before the gateway with a message telling the LLM to
+  ask, and nothing is booked, moved or cancelled.
+- **Spelled names.** For a tool that verifies identity, each name word the caller spelled out
+  (`T E S T W E L L`) replaces a similar word the LLM passed (`Tesswell`); the latest spelling
+  wins. A word the caller didn't spell is kept as the LLM heard it.
+
+The clinic's three confirm nodes use this. The prompt rule stays as a second layer.
+
+**Trade-offs.** The yes check is a word list: an unusual yes ("let's do it then, mate") costs
+one extra question; a hedged yes is refused on purpose. The read-back has a fixed wording per
+node. Spelling only overrides a similar word, so a caller who spells a completely different
+name than the LLM heard isn't caught here (verification fails, and the agent asks again).
+
+**Tested.** `test_readback.py` (rendering, the yes table, spelled words, loader errors),
+`test_flows.py` (read-back said by the runtime, booking refused until a yes, spelling over
+the LLM's name), and fake scenarios `clinic/misheard_name` and `clinic/books_without_yes`.
+Not yet verified live: tomorrow's re-run of the booking scenarios (LIVE_VERIFICATION step 3).
