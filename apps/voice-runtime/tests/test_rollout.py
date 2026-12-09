@@ -8,7 +8,7 @@ from datetime import datetime
 from typing import Any
 
 import httpx
-from test_flows import APPT, CLINIC, HAPPY_BOOKING, OPEN, SLOTS, Call, FakeGateway
+from test_flows import APPT, CLINIC, HAPPY_BOOKING, LONG_YES, OPEN, SLOTS, Call, FakeGateway
 
 from voice_runtime.flows import HOLD_LINE
 from voice_runtime.gateway import TIMEOUT_S, GatewayClient, GatewaySettings, hold_seconds
@@ -73,7 +73,7 @@ def test_an_assisted_write_may_wait_for_its_approval_and_a_read_may_not() -> Non
 
 def test_shadow_a_routed_booking_stays_put_and_backs_no_claim() -> None:
     call = Call(HAPPY_BOOKING, FakeGateway(book_appointment=[ROUTED]), d=SHADOW)
-    call.run("I'd like to book a check-up.", "Yes, that's right.")
+    call.run("I'd like to book a check-up.", LONG_YES)
     assert call.gateway.tools_called()[-1] == "book_appointment"
     assert "wrap_up" not in call.nodes()  # not done: the LLM tells the caller the team follows up
     assert HOLD_LINE not in call.tts.said  # nothing waits in shadow
@@ -105,7 +105,7 @@ def test_the_hold_line_is_in_the_transcript() -> None:
 def test_assisted_a_rejected_or_expired_booking_backs_no_claim() -> None:
     for refusal in (REJECTED, TIMED_OUT):
         call = Call(HAPPY_BOOKING, FakeGateway(book_appointment=[refusal]), d=ASSISTED)
-        call.run("I'd like to book a check-up.", "Yes, that's right.")
+        call.run("I'd like to book a check-up.", LONG_YES)
         assert HOLD_LINE in call.tts.said
         assert "wrap_up" not in call.nodes()
         assert not check(BOOKED, call.flow.evidence).ok
