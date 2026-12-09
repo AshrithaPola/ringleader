@@ -422,3 +422,16 @@ def test_a_reload_replaces_the_calls_guardrail_events(wh: LocalWarehouse) -> Non
 def test_no_guardrail_events_without_a_warehouse(tmp_path: Path) -> None:
     empty = LocalWarehouse(tmp_path / "none.duckdb")
     assert empty.guardrail_counts("c1") == {} and empty.guardrail_by_customer() == []
+
+
+def test_every_string_literal_in_the_snowflake_sql_is_closed() -> None:
+    # An apostrophe inside a comment ('The crew's ...') ended the string early, so
+    # 01_tables.sql failed on a real account. Strip $$ blocks and -- comments, then the
+    # quotes that remain ('' is an escaped one) must pair up.
+    for path in sorted(SNOWFLAKE.glob("*.sql")):
+        sql = re.sub(r"\$\$.*?\$\$", "", path.read_text(), flags=re.S)
+        for n, line in enumerate(sql.splitlines(), 1):
+            code = line.split("--", 1)[0] if "'" not in line.split("--", 1)[0] else line
+            if code.lstrip().startswith("--"):
+                continue
+            assert code.replace("''", "").count("'") % 2 == 0, f"{path.name}:{n}: {line}"
