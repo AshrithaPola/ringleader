@@ -170,7 +170,9 @@ EMPLOYEE_CONTEXT = re.compile(r"\b(?:employee|staff|badge)\s*(?:id|number|no|#)?
 SSN_CONTEXT = re.compile(r"\b(?:social(?:\s+security)?|ssn|s\s?s\s?n)\b", re.I)
 CARD_CONTEXT = re.compile(r"\b(?:card\s+number|credit\s+card|debit\s+card|visa|mastercard)\b", re.I)
 PHONE_CONTEXT = re.compile(
-    r"\b(?:phone|number|call|reach|cell|mobile|callback|last\s+(?:four|4))\b", re.I
+    # "last": "last four, twelve thirty four", where "four" starts the run itself (found live).
+    r"\b(?:phone|number|call|reach|cell|mobile|callback|last)\b",
+    re.I,
 )
 # One letter before spoken digits ("E nine nine nine nine nine"): a letter-prefixed id as Flux
 # writes it (found live). "a" and "I" are words, not prefixes.
