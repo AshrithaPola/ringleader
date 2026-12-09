@@ -108,6 +108,15 @@ def test_groq_request_carries_the_model_effort_and_budget(clinic: Deployment) ->
     assert said == ["We're on Maple Grove Avenue."]
 
 
+def test_groq_is_asked_not_to_return_gpt_oss_reasoning(clinic: Deployment) -> None:
+    # D68: Groq leaves reasoning out of the response with include_reasoning false. gpt-oss
+    # doesn't take reasoning_format, and the two can't be sent together.
+    sent, said = _groq_request(clinic, [groq_text("We're on Maple Grove Avenue.")])
+    assert sent[0]["include_reasoning"] is False
+    assert "reasoning_format" not in sent[0]
+    assert said == ["We're on Maple Grove Avenue."]
+
+
 def test_claude_services_come_from_config(claude: Deployment) -> None:
     _, llm, _ = build_services(claude, KEYS, now=NOW)
     assert isinstance(llm, AnthropicLLMService)
@@ -241,6 +250,7 @@ def test_a_non_reasoning_groq_model_sends_effort_none(clinic: Deployment) -> Non
     sent, said = _groq_request(qwen, [groq_text("We're on Maple Grove Avenue.")])
     assert sent[0]["model"] == "qwen/qwen3.8-27b"
     assert sent[0]["reasoning_effort"] == "none"
+    assert "include_reasoning" not in sent[0]  # a gpt-oss setting only
     assert said == ["We're on Maple Grove Avenue."]
 
 
