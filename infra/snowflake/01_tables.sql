@@ -34,6 +34,16 @@ create table if not exists RAW.TOOL_EVENTS (
     CALLED_AT   timestamp_tz
 ) comment = 'Tool calls in order, outcome only (requests stay in Postgres, redacted)';
 
+create table if not exists RAW.GUARDRAIL_EVENTS (
+    CALL_ID     varchar,
+    CUSTOMER_ID varchar,
+    SEQ         number(38,0),
+    TURN_SEQ    number(38,0),
+    KIND        varchar,
+    REASON      varchar,
+    SPOKEN_AT   timestamp_tz
+) comment = 'Output guardrail events per agent turn: kind and reason only, never the words';
+
 create table if not exists CURATED.CALL_SUMMARIES (
     CALL_ID           varchar,
     CUSTOMER_ID       varchar,

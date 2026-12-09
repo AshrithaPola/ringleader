@@ -1,4 +1,4 @@
-import { api, type QaCustomer } from "../api";
+import { api, GUARDRAIL_KINDS, type QaCustomer } from "../api";
 import { useAsync } from "../useAsync";
 import { formatScore } from "./Analysis";
 
@@ -34,6 +34,7 @@ function Customer({ c }: { c: QaCustomer }) {
             : `${c.contradicted} call${c.contradicted === 1 ? "" : "s"} with a summary or follow-up claiming a change that no tool made.`}
         </p>
       )}
+      <GuardrailSummary c={c} />
       {c.calls === 0 ? (
         <p>No audited calls yet.</p>
       ) : (
@@ -63,5 +64,38 @@ function Customer({ c }: { c: QaCustomer }) {
         </table>
       )}
     </>
+  );
+}
+
+/** Output guardrail events by kind for one customer, with the share of calls they hit (D70). */
+function GuardrailSummary({ c }: { c: QaCustomer }) {
+  const kinds = Object.entries(c.guardrail ?? {}).sort(([a, x], [b, y]) => y.events - x.events || a.localeCompare(b));
+  if (c.loaded_calls === 0) return null;
+  if (kinds.length === 0) {
+    return <p aria-label={`Guardrail events for ${c.customer_id}`}>No guardrail events in {c.loaded_calls} call{c.loaded_calls === 1 ? "" : "s"}.</p>;
+  }
+  return (
+    <table aria-label={`Guardrail events for ${c.customer_id}`}>
+      <thead>
+        <tr>
+          <th>Guardrail</th>
+          <th>Events</th>
+          <th>Calls</th>
+          <th>Share of calls</th>
+        </tr>
+      </thead>
+      <tbody>
+        {kinds.map(([kind, g]) => (
+          <tr key={kind}>
+            <td title={GUARDRAIL_KINDS[kind]}>{kind}</td>
+            <td>{g.events}</td>
+            <td>
+              {g.calls} / {c.loaded_calls}
+            </td>
+            <td>{formatScore(g.calls / c.loaded_calls)}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
   );
 }
