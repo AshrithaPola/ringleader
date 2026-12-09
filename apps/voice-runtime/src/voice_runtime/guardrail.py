@@ -408,6 +408,28 @@ def reasoning_in(sentence: str) -> tuple[str, list[str]]:
     return "", found
 
 
+# Words that carry no "what" in a question ("Could you tell me...", "Sure, ...").
+QUESTION_FILLER = {"could", "tell", "like", "sure", "please", "want", "you'd", "let", "know"}
+
+
+def same_question(a: str, b: str) -> bool:
+    """Do two questions ask the same thing? gpt-oss asked for the time three ways in one reply
+    (D68). At least two content words shared, and half of the shorter one's, unless they name
+    different times or numbers ("Would 10 AM work? Or would 11 AM work better?")."""
+    a, b = a.translate(APOSTROPHES), b.translate(APOSTROPHES)
+    if atoms(a) != atoms(b):
+        return False
+    wa, wb = _asks(a), _asks(b)
+    shared = len(wa & wb)
+    return shared >= 2 and shared * 2 >= min(len(wa), len(wb))
+
+
+def _asks(question: str) -> set[str]:
+    """A question's content words, three letters and up ("day" counts)."""
+    return {_stem(w.lower()) for w in WORD_RE.findall(question)
+            if len(w) >= 3 and w.lower() not in STOPWORDS | QUESTION_FILLER}  # fmt: skip
+
+
 # -- the check -------------------------------------------------------------------------------
 
 
@@ -638,6 +660,9 @@ class OutputGuardrail(FrameProcessor):
         self._leaks: list[str] = []  # what reasoning this reply leaked, as categories
         self._leak_words = 0
         self._leak_after_spoken = False
+        self._asked: list[str] = []  # questions this reply has said
+        self._repeats = 0  # questions dropped as asked already
+        self._repeat_words = 0
 
     def _flush_leak(self) -> None:
         """One event per reply that leaked reasoning (D68): categories and counts, no words."""
@@ -653,6 +678,18 @@ class OutputGuardrail(FrameProcessor):
         if self._on_rewrite:
             self._on_rewrite(event)
 
+    def _flush_repeats(self) -> None:
+        """One event per reply that asked the same question more than once (categories only)."""
+        if not self._repeats:
+            return
+        event = {"kind": "repeated_question", "claims": [], "reason": "asked_already",
+                 "source": {"questions": self._repeats, "words": self._repeat_words}}  # fmt: skip
+        self._repeats = 0
+        GUARDRAIL.labels(self.d.customer.id, "rewrite", "repeated_question").inc()
+        logger.info("guardrail dropped a repeated question", **event)
+        if self._on_rewrite:
+            self._on_rewrite(event)
+
     def _leaked(self, found: list[str], dropped: str) -> None:
         if not self._leaks:
             self._leak_after_spoken = bool(self._spoken)
@@ -665,6 +702,7 @@ class OutputGuardrail(FrameProcessor):
             await self.push_frame(frame, direction)
         elif isinstance(frame, LLMFullResponseStartFrame | InterruptionFrame):
             self._flush_leak()
+            self._flush_repeats()
             self._reset()
             await self.push_frame(frame, direction)
         elif isinstance(frame, LLMTextFrame) and not frame.skip_tts:
@@ -675,6 +713,7 @@ class OutputGuardrail(FrameProcessor):
             if not self._blocked:
                 await self._release(final=True)
             self._flush_leak()
+            self._flush_repeats()
             self._reset()
             await self.push_frame(frame, direction)
         else:
@@ -712,6 +751,15 @@ class OutputGuardrail(FrameProcessor):
                 if not segment.strip():
                     self._sentence = "" if ends else sentence
                     continue
+            if ends and _is_question(sentence):
+                if any(same_question(sentence, q) for q in self._asked):  # said already
+                    self._repeats += 1
+                    self._repeat_words += len(WORD_RE.findall(segment))
+                    self._sentence = ""
+                    if final and not self._buffer.strip():
+                        return
+                    continue
+                self._asked.append(sentence)
             verdict = self._timed_check(sentence)
             if not verdict.ok:
                 await self._rewrite(verdict, sentence)
@@ -725,7 +773,9 @@ class OutputGuardrail(FrameProcessor):
     def _next_boundary(self) -> int | None:
         # After a leak, or for a sentence that may be reasoning ("Today is ..., so ..."), only
         # whole sentences are released, so none of it is said before it can be judged (D68).
-        whole = bool(self._leaks) or (not self._sentence and SUSPECT_START.match(self._buffer))
+        # So is every sentence after a question, so a second one asking the same is never begun.
+        whole = (bool(self._leaks) or bool(self._asked)
+                 or (not self._sentence and SUSPECT_START.match(self._buffer)))  # fmt: skip
         for m in BOUNDARY.finditer(self._buffer):
             before = self._buffer[: m.start()]
             if m.group() == "." and (

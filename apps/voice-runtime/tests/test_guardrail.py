@@ -36,6 +36,7 @@ from voice_runtime.guardrail import (
     atoms,
     check,
     reasoning_in,
+    same_question,
 )
 from voice_runtime.hours import describe_hours
 from voice_runtime.knowledge import load_docs
@@ -613,10 +614,8 @@ LEAKED_LIVE = (
     "We\u2019ll book you for Tuesday, March ... (need date). Today is Monday March 4th, so "
     "Tuesday is March 5th. Ask time. Could you tell me the time you\u2019d like on Tuesday?"
 )
-LEAK_SPOKEN = (
-    "Sure, do you have a preferred time on Tuesday? What time on Tuesday works best for you? "
-    "We\u2019ll book you for Tuesday, Could you tell me the time you\u2019d like on Tuesday?"
-)
+# One clear question: the reasoning is out, and so are the two later questions asking the same.
+LEAK_SPOKEN = "Sure, do you have a preferred time on Tuesday?"
 
 
 def chunked(text: str, n: int) -> list[str]:
@@ -629,11 +628,13 @@ def test_the_live_reasoning_leak_is_taken_out_before_tts(size: int) -> None:
     guard = OutputGuardrail(CLINIC, evidence(), on_rewrite=events.append)
     said = spoken(guard, stream(*chunked(LEAKED_LIVE, size)))
     assert said == LEAK_SPOKEN  # however the model streamed it
-    assert events == [{
-        "kind": "reasoning_leak", "claims": [], "reason": "reasoning_stripped",
-        "source": {"parts": ["date_math", "note", "plan"], "sentences": 3, "words": 15,
-                   "after_spoken": True},
-    }]  # fmt: skip
+    assert events == [
+        {"kind": "reasoning_leak", "claims": [], "reason": "reasoning_stripped",
+         "source": {"parts": ["date_math", "note", "plan"], "sentences": 3, "words": 21,
+                    "after_spoken": True}},
+        {"kind": "repeated_question", "claims": [], "reason": "asked_already",
+         "source": {"questions": 2, "words": 18}},
+    ]  # fmt: skip
 
 
 @pytest.mark.parametrize(
@@ -723,3 +724,44 @@ def test_the_live_reasoning_leak_never_reaches_tts_in_a_call() -> None:
     assert LEAK_SPOKEN in _text(call)
     for leaked in ("(need date)", "Today is Monday", "Ask time."):
         assert leaked not in _text(call)
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "same"),
+    [
+        # From the Night 3 line: the time on Tuesday, asked three ways.
+        ("Sure, do you have a preferred time on Tuesday?",
+         "What time on Tuesday works best for you?", True),
+        ("Sure, do you have a preferred time on Tuesday?",
+         "Could you tell me the time you\u2019d like on Tuesday?", True),
+        ("Can I help with anything else?", "Is there anything else I can help with?", True),
+        # Different things, or different times: both are asked.
+        ("Which day works for you?", "Which time works for you?", False),
+        ("Would 10 AM work?", "Or would 11 AM work better?", False),
+        ("Do you want the morning?", "Do you want the afternoon?", False),
+        ("What's your date of birth?", "Can you spell your last name?", False),
+        ("Is that the right appointment?", "Shall I book that?", False),
+    ],
+)  # fmt: skip
+def test_questions_asking_the_same_thing(first: str, second: str, same: bool) -> None:
+    assert same_question(first, second) is same
+
+
+def test_only_the_first_of_repeated_questions_is_said() -> None:
+    events: list[dict[str, object]] = []
+    guard = OutputGuardrail(CLINIC, evidence(), on_rewrite=events.append)
+    text = ("What day works best for you? We have openings most mornings. "
+            "Which day would work best for you? Would 10 AM or 11 AM be better?")  # fmt: skip
+    said = spoken(guard, stream(*chunked(text, 4)))
+    assert said == (
+        "What day works best for you? We have openings most mornings. "
+        "Would 10 AM or 11 AM be better?"
+    )
+    assert [e["kind"] for e in events] == ["repeated_question"]
+
+
+def test_the_same_question_in_the_next_reply_is_asked_again() -> None:
+    # Only within one reply: asking again after the caller answered something else is fine.
+    guard = OutputGuardrail(CLINIC, evidence())
+    q = "What time on Tuesday works best for you?"
+    assert spoken(guard, [*stream(q), *stream(q)]) == q + q
