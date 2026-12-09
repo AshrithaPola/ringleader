@@ -139,19 +139,38 @@ def saver(dsn: str, s: Scenario) -> Callable[[Transcript], Awaitable[None]]:
     return save
 
 
+def _tokens(usage: dict[str, Any]) -> int:
+    return int(usage.get("llm_input_tokens", 0)) + int(usage.get("llm_output_tokens", 0))
+
+
+def over_budget(spent: int, s: Scenario, max_tokens: int | None) -> bool:
+    """Would one more call of `s` take the run past `max_tokens` LLM tokens? Judged on the
+    estimate (cost.estimate, which errs high), before the call is made."""
+    if max_tokens is None:
+        return False
+    est = cost.estimate(s)
+    return spent + est.llm_input_tokens + est.llm_output_tokens > max_tokens
+
+
 async def _live(
     scenarios: list[Scenario], runs: int, conditions: list[audio.Condition],
     throttles: Throttles | None = None, dsn: str | None = None,
+    max_tokens: int | None = None,
 ) -> list[tuple[str, Scenario, Record]]:  # fmt: skip
     key = os.environ["DEEPGRAM_API_KEY"]
     voices = {c.voice: DeepgramCallerVoice(key, model=c.voice) for c in conditions}
     throttles = throttles or Throttles(None, True, 4)
-    out = []
+    out: list[tuple[str, Scenario, Record]] = []
     try:
         for s in scenarios:
             limiter, http = throttles.for_scenario(s)
             for c in conditions:
                 for n in range(1, runs + 1):
+                    spent = sum(_tokens(r.usage) for _, _, r in out)
+                    if over_budget(spent, s, max_tokens):
+                        print(f"SKIPPED {s.name}: {spent:,} LLM tokens spent; another call would "
+                              f"pass --max-tokens {max_tokens:,}", file=sys.stderr)  # fmt: skip
+                        continue
                     await limiter.pace()  # a full minute's budget for each call
                     waited, limited = limiter.stats.waited_s, limiter.stats.rate_limited
                     record = await run_live(
@@ -173,7 +192,8 @@ async def _live(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
-    parser.add_argument("--scenario", default="*")
+    parser.add_argument("--scenario", default="*",
+                        help="a glob, or several comma-separated (clinic/slot_taken,clinic/interruption)")  # fmt: skip
     parser.add_argument("--mode", choices=["fake", "live"], default="fake")
     parser.add_argument(
         "--runs", type=int, default=1, help="live: runs (repeats) per scenario; 1 on the free plan"
@@ -203,6 +223,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--conditions", default="clean",
                         help=f"live: audio conditions, comma-separated or 'all' "
                              f"({', '.join(audio.CONDITIONS)})")  # fmt: skip
+    parser.add_argument(
+        "--max-tokens", type=int, metavar="N",
+        help="live: stop starting calls once another would take the run past N LLM tokens "
+             "(spent so far plus the next call's estimate)",
+    )  # fmt: skip
     parser.add_argument("--json", type=Path)
     parser.add_argument(
         "--save-calls", action="store_true",
@@ -225,7 +250,11 @@ def main(argv: list[str] | None = None) -> int:
     if (args.llm_rpm is None) != (args.llm_tpm is None):
         print("--llm-rpm and --llm-tpm go together", file=sys.stderr)
         return 2
-    scenarios = discover(args.scenario)
+    scenarios = list({s.name: s for p in args.scenario.split(",") if p.strip()
+                      for s in discover(p.strip())}.values())  # fmt: skip
+    if not scenarios:
+        print(f"no scenario matches {args.scenario!r}", file=sys.stderr)
+        return 2
     if args.mode == "live":
         scenarios = sample(scenarios, args.sample)
         print(cost.plan(scenarios, args.runs, conditions))
@@ -243,7 +272,7 @@ def main(argv: list[str] | None = None) -> int:
             print("--save-calls needs DATABASE_URL", file=sys.stderr)
             return 2
         traced = setup_tracing(os.environ)  # one trace per call, as in production (D27)
-        runs = asyncio.run(_live(scenarios, args.runs, conditions, throttles, dsn))
+        runs = asyncio.run(_live(scenarios, args.runs, conditions, throttles, dsn, args.max_tokens))
         if traced:
             flush_tracing()
     else:
