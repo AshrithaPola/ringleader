@@ -483,6 +483,14 @@ export interface FlowNode {
   on_error?: {
     [k: string]: FlowErrorRoute | undefined;
   };
+  /**
+   * Said by the runtime on entering the node, never by the LLM: filled from the items the caller chose ({list.field}, {list.field:date}, {list.field:time}, where list is a flow.offers list). The node then waits for the caller.
+   */
+  readback?: string;
+  /**
+   * Tools that only run once this node's readback has been said and the caller's latest reply since is a clear yes (enforced in code).
+   */
+  confirm?: ToolName[];
 }
 /**
  * This interface was referenced by `Deployment`'s JSON-Schema
