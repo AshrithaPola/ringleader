@@ -32,7 +32,12 @@ Finish with a summary at the top of this log and a line `NIGHT3 COMPLETE` at the
   also showed a gap in D63: gpt-oss never took `book`, so "Tuesday, please." wasn't searched.
   Fixed with tests in PR #61 (D66). Items 3 and 4 went next; live runs to be retried later.
 - **3, contradiction flags** (PR #59, D64): merged after CI passed on 938683d (bf997c6).
-- **4, Loki** (PR #60, D65): rebased onto main after #59, waiting for CI.
+- **4, Loki** (PR #60, D65): rebased onto main after #59; merged after CI passed on c0b91ee.
+- **D66** (PR #61): merged after CI passed on e4ab2b0.
+- **2, live re-run, second try (03:08):** `clinic/entity_correction` again hit Groq's
+  tokens-per-day 429 during `verify` (used 198,718 of 200,000). The 2026-12-08 evening and
+  2026-12-09 early-morning runs stay in Groq's rolling 24-hour window until this evening, so
+  only a little frees up each hour. Next try near 06:30.
 
 ## Morning summary: Night 2 (2026-12-04)
 
