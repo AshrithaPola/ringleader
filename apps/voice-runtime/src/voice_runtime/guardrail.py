@@ -13,6 +13,15 @@ clause is checked (together with the rest of its sentence so far) before it goes
   "no fee" style wording must too, open/closed on a weekday must match the hours, and a
   sentence about a policy with none of those must mostly reuse the approved wording.
 
+- **Opening hours are the runtime's** (D79): a statement of the hours ("we're open until 5",
+  "our hours are ...") is replaced with the hours said from `business_hours` in code, so the
+  model's version is never heard (live, gpt-oss-20b got Friday and Saturday wrong). If the
+  runtime said the hours this turn already (ChoiceShortcut), the model's is just dropped.
+- **Policies need a source** (D79): "we don't accept walk-ins", "we only see adults" and the
+  like (we/the clinic + accept, take, allow, require, offer, see, ...) are knowledge claims, and
+  most of their words must be in approved or retrieved knowledge. Live, gpt-oss-20b answered a
+  search that found nothing about walk-ins with an invented policy.
+
 - **Dates and times in booking** (D63): in a node with `offered_times_only`, every date or
   clock time a sentence states (questions too) must belong to an item this call offered (a
   slot from a search, an appointment looked up, the chosen one) or a day it searched. "Would
@@ -67,7 +76,7 @@ from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 
 from voice_runtime.config import Deployment
 from voice_runtime.gateway import catalog
-from voice_runtime.hours import DAY_NAMES, DAYS, describe_hours, describe_now
+from voice_runtime.hours import DAY_NAMES, DAYS, describe_hours, describe_now, spoken_hours
 from voice_runtime.observability import GUARDRAIL, TURN_LATENCY
 from voice_runtime.spoken_dates import stated_days, stated_times, time_fits
 from voice_runtime.tracing import tracer
@@ -137,6 +146,28 @@ POLARITY = re.compile(
     r"\b(?:free|no charge|no fee|no cost|waived?|refund(?:s|able)?|deposit|discount)\b", re.I
 )
 POLICY = re.compile(r"\bpolic(?:y|ies)\b", re.I)
+# A statement of what the clinic does or doesn't do: a policy, even without the word (D79).
+POLICY_CLAIM = re.compile(
+    r"\b(?:we|the\s+(?:clinic|office|practice|doctors?))\s+(?:do(?:n't|\s+not)\s+|does(?:n't|\s+not)\s+"
+    r"|only\s+|always\s+|never\s+|also\s+|currently\s+)?(?:accept|take|allow|require|offer"
+    r"|provide|see|welcome|charge|bill|treat|perform|permit)s?\b|\bwalk[- ]?ins?\b",
+    re.I,
+)
+# Words a policy sentence may use without a source: they say nothing about what is allowed.
+POLICY_GENERIC = {"patient", "appointment", "visit", "clinic", "office", "practice", "here",
+                  "people", "anyone", "someone", "help", "happy", "currently", "always",
+                  "only", "also", "never"}  # fmt: skip
+# Hours said as fact, not a question or a plan ("if we're open"): the runtime's to say (D79).
+HOURS_STATEMENT = re.compile(
+    r"\b(?:we(?:'re|\s+are)\s+(?:open|closed)|we\s+(?:open|close)\b"
+    r"|the\s+(?:clinic|office)\s+(?:is\s+(?:open|closed)|opens|closes)\b"
+    r"|(?:our|opening|office|business|clinic)\s+hours|hours\s+are)",
+    re.I,
+)
+# "Feel free to call back" is an invitation, not a price (live: rewritten as "free", D79).
+FREE_IDIOM = re.compile(
+    r"\bfeel\s+free\b|\bfree\s+to\s+(?:call|ask|reach|contact|let|get|come)\b", re.I
+)
 OPEN_CLOSED = re.compile(r"\b(open|closed)\b", re.I)
 DAY_WORDS = {name.lower(): key for name, key in zip(DAY_NAMES, DAYS, strict=True)}
 DAY_RE = re.compile(r"\b(" + "|".join(DAY_WORDS) + r")s?\b", re.I)
@@ -281,6 +312,8 @@ class Evidence:
     offered_times: set[datetime] = field(default_factory=set)
     searched_days: set[date] = field(default_factory=set)
     offered_times_only: bool = False
+    # The runtime said the hours this turn (ChoiceShortcut, D79): the model's are dropped.
+    hours_said: bool = False
 
     def __post_init__(self) -> None:
         d = self.d
@@ -483,6 +516,10 @@ def check(sentence: str, ev: Evidence, before: str = "") -> Verdict:
             return Verdict(False, "time", ("time",), "time_not_offered", {"ungrounded": unoffered})
     if _is_question(sentence):
         return Verdict(True, "none")
+    hours = HOURS_STATEMENT.search(sentence)
+    if hours and not _hedged(sentence, hours.start()):
+        return Verdict(False, "hours", ("hours",), "hours_from_code")
+    sentence = FREE_IDIOM.sub("feel welcome", sentence)
     claims = []
     for name, pattern in ACTION_PATTERNS.items():
         m = pattern.search(sentence)
@@ -497,7 +534,7 @@ def check(sentence: str, ev: Evidence, before: str = "") -> Verdict:
             source = {"ungrounded": _kinds(unbacked)}
             return Verdict(False, "action", tuple(claims), "detail_not_in_result", source)
         return Verdict(True, "action", tuple(claims))
-    trigger = KNOWLEDGE_TRIGGER.search(sentence)
+    trigger = KNOWLEDGE_TRIGGER.search(sentence) or POLICY_CLAIM.search(sentence)
     if not trigger:
         return Verdict(True, "none")
     verdict = _check_knowledge(sentence, ev)
@@ -581,6 +618,10 @@ def _check_knowledge(sentence: str, ev: Evidence) -> Verdict:
         return fail("hours_mismatch")
     if POLICY.search(sentence) and not stated and not POLARITY.search(sentence):
         content = _content(sentence) - {"policy", "polic"}
+        if content and len(content & ev.knowledge_words) / len(content) < 0.75:
+            return fail("policy_not_approved")
+    if POLICY_CLAIM.search(sentence) and not stated:
+        content = _content(sentence) - {_stem(w) for w in POLICY_GENERIC}
         if content and len(content & ev.knowledge_words) / len(content) < 0.75:
             return fail("policy_not_approved")
     return Verdict(True, "knowledge", ("knowledge",))
@@ -712,6 +753,7 @@ class OutputGuardrail(FrameProcessor):
         elif isinstance(frame, LLMFullResponseEndFrame):
             if not self._blocked:
                 await self._release(final=True)
+            self.evidence.hours_said = False
             self._flush_leak()
             self._flush_repeats()
             self._reset()
@@ -761,6 +803,14 @@ class OutputGuardrail(FrameProcessor):
                     continue
                 self._asked.append(sentence)
             verdict = self._timed_check(sentence)
+            if verdict.kind == "hours" and self.evidence.hours_said:
+                # Said in code a moment ago: the model's version is just left out (D79).
+                self._note_hours(sentence, dropped=True)
+                self._dropping = not ends
+                self._sentence = "" if ends else self._sentence
+                if final and not self._buffer.strip():
+                    return
+                continue
             if not verdict.ok:
                 await self._rewrite(verdict, sentence)
                 return
@@ -821,10 +871,24 @@ class OutputGuardrail(FrameProcessor):
             logger.warning("guardrail over budget", check_ms=round(ms, 2), budget_ms=self.budget_ms)
         return verdict
 
+    def hours_line(self) -> str:
+        bh = self.d.business_hours
+        return spoken_hours(bh, self.evidence.now or datetime.now(ZoneInfo(bh.timezone)))
+
+    def _note_hours(self, sentence: str, *, dropped: bool) -> None:
+        event = {"kind": "hours", "claims": ["hours"], "reason": "said_in_code" if dropped
+                 else "hours_from_code", "source": {"words": len(WORD_RE.findall(sentence)),
+                 "after_spoken": bool(self._spoken)}}  # fmt: skip
+        GUARDRAIL.labels(self.d.customer.id, "rewrite", "hours").inc()
+        logger.info("guardrail: hours come from code", **event)  # categories only, never text
+        if self._on_rewrite:
+            self._on_rewrite(event)
+
     async def _rewrite(self, verdict: Verdict, sentence: str) -> None:
         self._blocked = True
         line = {"action": self.action_line, "instructions": self.instructions_line,
-                "time": self.time_line}.get(verdict.kind, self.knowledge_line)  # fmt: skip
+                "time": self.time_line, "hours": self.hours_line()}.get(
+            verdict.kind, self.knowledge_line)  # fmt: skip
         lead = " " if self._spoken else ""  # after anything released, even a full sentence
         await self.push_frame(LLMTextFrame(lead + line))
         # What was rewritten, as categories (D59): the sentence's shape and length, whether part

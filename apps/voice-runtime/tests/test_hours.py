@@ -65,3 +65,49 @@ def test_describe_now(hours: BusinessHours) -> None:
     closed = describe_now(hours, datetime(2026, 10, 30, 19, 45, tzinfo=NY))
     assert "closed right now" in closed
     assert "next opens Saturday, October 31st, 2026 at 9:00 AM" in closed
+
+
+# -- hours said by the runtime (D79) -----------------------------------------------------------
+
+
+def test_spoken_hours_say_the_week_from_config_and_whether_we_are_open(
+    hours: BusinessHours,
+) -> None:
+    from voice_runtime.hours import spoken_hours
+
+    monday_10 = spoken_hours(hours, datetime(2030, 3, 4, 10, 0, tzinfo=NY))
+    assert monday_10.startswith(
+        "We're open Monday, Tuesday and Thursday from 8 AM to 5 PM, Wednesday from 8 AM to 7 PM, "
+        "Friday from 8 AM to 4 PM, and Saturday from 9 AM to noon. We're closed on Sunday."
+    )
+    assert monday_10.endswith("We're open now, until 5 PM today.")
+    evening = spoken_hours(hours, datetime(2030, 3, 4, 21, 0, tzinfo=NY))
+    assert evening.endswith("We're closed right now; we open again tomorrow at 8 AM.")
+
+
+def test_spoken_hours_name_a_holiday_in_the_next_two_weeks(hours: BusinessHours) -> None:
+    from voice_runtime.hours import spoken_hours
+
+    said = spoken_hours(hours, datetime(2026, 12, 19, 13, 0, tzinfo=NY))  # Saturday afternoon
+    assert "we open again Monday at 8 AM" in said
+    assert said.endswith("closed for the holiday on Friday, December 25th and Friday, January 1st.")
+
+
+@pytest.mark.parametrize(
+    ("text", "asks", "only"),
+    [
+        ("What are your hours?", True, True),
+        ("Hi, what time do you close today?", True, True),
+        ("Are you open on Saturday?", True, True),
+        ("Is the office open tomorrow?", True, True),
+        ("When are you guys open?", True, True),
+        ("What are your hours? I'd also like to book a checkup.", True, False),
+        ("How much notice do you need, like 24 hours?", False, False),
+        ("Do you have anything open on Tuesday?", False, False),
+        ("Can I come in Saturday morning?", False, False),
+    ],
+)
+def test_hours_questions(text: str, asks: bool, only: bool) -> None:
+    from voice_runtime.hours import asks_hours, only_hours
+
+    assert (asks_hours(text), only_hours(text)) == (asks, only)

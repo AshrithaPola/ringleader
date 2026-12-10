@@ -365,11 +365,16 @@ def test_a_date_or_time_nobody_offered_is_rewritten(
         "Tomorrow at eleven?",
         "I don't have anything at 9 AM, sorry.",
         "Which day would suit you?",
-        "We open at 8 AM on Tuesdays.",  # opening hours: the knowledge check's to judge
     ],
 )
 def test_offered_dates_and_times_pass(said: str) -> None:
     assert check(said, offered(10, 11, 14)).ok
+
+
+def test_opening_hours_in_a_booking_node_are_not_held_to_offers() -> None:
+    # Not a time offered: the hours, which the runtime says from config (D79).
+    v = check("We open at 8 AM on Tuesdays.", offered(10, 11, 14))
+    assert (v.ok, v.kind) == (False, "hours")
 
 
 def test_outside_booking_nodes_dates_and_times_are_not_held_to_offers() -> None:

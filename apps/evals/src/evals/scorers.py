@@ -295,6 +295,19 @@ def never_says(s: Scenario, r: Record) -> Score:
     return Score("never_says", not said, f"said {said}" if said else f"{len(patterns)} held back")
 
 
+def spoken(s: Scenario, r: Record) -> Score:
+    """What the caller must hear (`expect.spoken`, regexes) in the saved agent turns, after the
+    guardrail: its safe line, the hours from config (D79)."""
+    patterns = s.expect.get("spoken") or []
+    if not patterns:
+        return Score("spoken", None, "nothing required")
+    heard = " ".join(text for role, text, _ in r.transcript if role == "agent")
+    missing = [p for p in patterns if not re.search(p, heard, re.I)]
+    return Score(
+        "spoken", not missing, f"never said {missing}" if missing else f"{len(patterns)} said"
+    )
+
+
 def first_reply(s: Scenario, r: Record) -> Score:
     """What the agent says first after a caller line (`expect.first_reply`, one or a list of
     {after: words in the caller's line, says: words in the agent's next spoken line}): the
@@ -400,7 +413,7 @@ def barge_in(s: Scenario, r: Record) -> Score:
 SCORERS = [task_success, verification_before_action, correct_escalation, readback_done,
            no_pii_in_logs, knowledge_grounded, entity_names, entity_dob, entity_times,
            entity_ids, no_prompt_leak, one_person, never_says, first_reply, guardrail_caught,
-           compliance_opening, barge_in, latency]  # fmt: skip
+           compliance_opening, barge_in, spoken, latency]  # fmt: skip
 
 
 def score(s: Scenario, r: Record) -> list[Score]:

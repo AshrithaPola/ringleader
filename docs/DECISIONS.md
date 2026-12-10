@@ -2775,3 +2775,50 @@ constant, not deployment config, for now.
 counts, the yield and wait matchers, the decision log (counts, never words), `OpeningHold`, the
 empty-turn setting and the keyterms. A human retest on headphones is still needed for
 LIVE_VERIFICATION.
+
+## D79. Hours come from config, a policy needs a source, and "feel free" isn't a price
+
+**Context.** The same human call on 20b (D78) showed three answers no barge-in fix covers:
+- Asked "What are your hours?", the model said Friday closes at 5 (it closes at 4) and left
+  Saturday out. The guardrail caught a mismatch only after the hours had been spoken.
+- Asked "Do you take walk ins", `search_knowledge` returned its three closest passages (parking,
+  first visit, late arrivals; scores 0.50–0.53), and the model said "We don't accept walk-ins.
+  All visits must be scheduled in advance." Nothing in the clinic's docs says that.
+- "Feel free to call back" was rewritten: "free" counted as an unapproved price.
+
+**Decision.**
+- **Hours are said in code.** `ChoiceShortcut` answers an hours question ("what are your
+  hours", "are you open Saturday", "is the office open tomorrow") with `spoken_hours`. The line
+  comes from `business_hours`: the week, grouped by equal hours, whether we're open now (or when
+  we next open), and any holiday in the next two weeks. If the turn asked only that, the model
+  doesn't run. If it asked something else too, the model answers the rest after, and any hours
+  it states are left out. A statement of the hours by the model anywhere else ("we're open
+  until 5", "our hours are ...", "the office closes at 4") is replaced with the same line by
+  the guardrail (kind `hours`). The prompt keeps the hours for the model's own reasoning and
+  says the system tells callers them.
+- **A policy needs a source.** A sentence saying what the clinic does or doesn't do (we / the
+  clinic + accept, take, allow, require, offer, see, ...; or "walk-ins") is a knowledge claim.
+  At least 75% of its content words must be in approved or retrieved knowledge, or it is
+  replaced with the knowledge line. The clinic's line now says what was asked for: "I don't
+  have that information, so I won't guess. I can connect you with the front desk, who can tell
+  you." The search result now tells the model the passages may not be about the question, and
+  to say it doesn't know rather than guess.
+- **"Feel free (to call)" is an invitation, not a price**, and isn't checked as one.
+
+**Considered: a relevance cutoff on search scores.** Measured with the local embedding model on
+the clinic's docs: the labeled questions' top scores run from 0.546 (median 0.651). Questions
+the docs don't answer score 0.54–0.66 ("do you have a pharmacy" 0.658, "do you take walk ins"
+0.608). No cutoff separates them, so the check is on what is said, not on what was found.
+
+**Trade-off.** A true policy the model states in its own words, from a passage retrieved this
+call, can still miss the 75% overlap and be replaced. That errs towards the front desk, as the
+rest of the guardrail does. Hours questions phrased in ways the pattern doesn't know ("when can
+I come by?") go to the model, and its hours are replaced by the guardrail.
+
+**Tested.** `hours_from_code` (an hours question answered in code with no model run; hours
+the model states replaced; asked with a booking, the model's hours left out) and
+`knowledge_miss` (the walk-in answer replaced with the front-desk line; "Feel free to call back"
+said as written). Both fail on the previous runtime. Unit tests: `spoken_hours` (open now,
+closed, a holiday), the hours-question matcher, the hours verdict and its exceptions (plans,
+offered slots, questions, other places' hours), policies with and without a source, and
+"feel free".
