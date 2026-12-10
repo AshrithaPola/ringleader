@@ -91,6 +91,11 @@ SPOKEN_PLACEHOLDERS = {
 # Said before a write that waits for an operator's approval (assisted rollout, D46).
 HOLD_LINE = "One moment while I check that with the team."
 NOTE_CHARS = 200  # a choice's note, as long as book_appointment's reason may be (D69)
+ONLY_FROM_PASSAGES = (
+    "These are the closest passages, which may not be about the question. Answer only what one "
+    "of them says. If none answers it, say you don't have that information and offer to "
+    "connect the caller with the front desk. Never guess a policy."
+)
 NOT_THE_END = (
     "The caller asked you to wait, not to end the call. Say you're listening and let them speak."
 )
@@ -458,7 +463,9 @@ class BaseFlow:
             return _result(passages=[], note="Nothing in the knowledge base answers this."), None
         passages = [{"chunk_id": c["chunk_id"], "section": c["section"], "text": c["text"]}
                     for c in chunks]  # fmt: skip
-        return _result(passages=passages), None
+        # The closest passages come back even when none is about the question: their scores
+        # don't tell a miss from a hit (D79), so the model is told, and the guardrail checks.
+        return _result(passages=passages, note=ONLY_FROM_PASSAGES), None
 
     # -- helpers ---------------------------------------------------------------------------
 
