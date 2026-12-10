@@ -10,12 +10,29 @@ appointment line. The second, an IT helpdesk, ships with **no runtime code chang
 
 ```mermaid
 flowchart LR
-    caller((Caller)) -->|phone| twilio[Twilio] <-->|audio WS| rt[voice-runtime<br/>FastAPI + Pipecat]
-    rt <--> ai[STT · LLM · TTS]
-    rt <-->|typed tools| gw[tool-gateway<br/>NestJS] <--> pg[(Postgres)]
-    cfg[/deployment.yaml/] --> rt & gw
-    rt --> prom[Prometheus/Grafana]
-    pg -.->|post-call, redacted| sf[(Snowflake Cortex)]
+    caller((Caller)) -->|phone| twilio[Twilio]
+    browser((Browser)) -->|WebRTC| rt
+    twilio <-->|media stream WS| rt
+    subgraph live["Live call path (300–800 ms a turn)"]
+        rt["voice-runtime<br/>FastAPI + Pipecat Flows"]
+        stt["Deepgram Flux<br/>STT"] --> rt
+        rt --> llm["Groq gpt-oss-120b<br/>(20b fallback)"]
+        rt --> guard["output guardrail<br/>+ code-made choices"]
+        guard --> tts["Deepgram Aura<br/>TTS"]
+        rt <-->|typed, audited tools| gw["tool-gateway<br/>NestJS"]
+        gw <--> pg[("Postgres<br/>calls · turns · audit log")]
+    end
+    cfg[/"deployment.yaml<br/>one per customer"/] --> rt & gw
+    rt -->|warm transfer + briefing| desk((Front desk))
+    subgraph post["Post-call plane (after hang-up)"]
+        tmp["Temporal workflow<br/>per call"] --> pres["Presidio<br/>2nd redaction"]
+        pres --> crew["CrewAI crew<br/>summary · QA · follow-up"]
+        crew --> wh[("DuckDB or<br/>Snowflake + Cortex Analyst")]
+    end
+    pg -->|call ended| tmp
+    wh --> dash["React dashboard"]
+    pg --> dash
+    rt -.-> obs["Prometheus · Grafana<br/>Tempo · Loki"]
 ```
 
 The live path never touches the warehouse: a voice turn has ~300–800 ms, a warehouse query
@@ -32,15 +49,60 @@ New to the code? [docs/WALKTHROUGH.md](docs/WALKTHROUGH.md) follows one phone ca
 whole system. Running it for a customer: [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md); what was
 checked for security: [docs/SECURITY.md](docs/SECURITY.md).
 
+## Quick start (5 minutes)
+
+Needs [uv](https://docs.astral.sh/uv/), Node.js 24+, Docker and `make`; for a voice call, a
+free Groq key and a Deepgram key.
+
+```bash
+git clone https://github.com/AshrithaPola/ringleader && cd ringleader
+make up          # creates .env from .env.example, installs deps, starts Postgres, the gateway,
+                 # Temporal and the Grafana stack
+make seed        # migrations, synthetic patients and employees, knowledge index
+make evals       # 33 scenarios through the real pipeline with a scripted fake LLM: no keys
+```
+
+To talk to Ava, put `GROQ_API_KEY` and `DEEPGRAM_API_KEY` in `.env`, run `make talk`, open
+http://localhost:8000/client and click Connect (use headphones). `make dashboard` shows the
+calls. The full setup is under [Quickstart](#quickstart) below.
+
+## Where it stands
+
+**Numbers (2026-12-09, main):**
+- **Tests:** 1,125 Python tests (`make test`: unit, Postgres and contract), 139 tool-gateway
+  tests, 35 post-call crew tests, 25 dashboard tests. All run in CI.
+- **Evals:** 33 fake-LLM scenarios gate CI (both customers, the red team, and replays of
+  model failures found live). Live samples on Groq's free plan are below.
+- **Snowflake:** on a trial account the setup and table SQL ran; the real loader wrote 123 rows
+  for 8 live calls and a re-load changed no counts; the semantic view was created; and Cortex
+  Analyst answered all three verified questions with SQL that matched hand-written queries.
+- **Post-call:** Temporal workflows completed for every saved live call, each activity once
+  (also after a crew worker restart); payloads are encrypted in Temporal and readable through
+  the codec server; the crew ran on Groq with provider-reported usage; Presidio's second pass
+  redacted a name, date of birth, phone, email and address said in one turn.
+
+**Verified vs needs a paid account:**
+
+| | Status |
+|---|---|
+| Browser calls (`make talk`) | Verified live: greeting and a two-way conversation. The rest of the step 1 checklist (booking by voice, the helpdesk, the guardrail by ear) is pending |
+| Live evals (real Flux, gpt-oss, Aura; simulated gateway) | Running on Groq's free plan; results below |
+| Traces in Tempo and post-call logs in Loki, no transcript text in either | Verified on scripted live calls. The runtime's own Loki lines are pending a `make talk` call |
+| Post-call plane (Temporal, Presidio, CrewAI on Groq) | Verified on saved live calls |
+| Snowflake loader, tables, semantic view, Cortex Analyst | Verified on a Snowflake trial |
+| Barge-in by a human voice | Pending a person on `make talk` ([LIVE_VERIFICATION](docs/LIVE_VERIFICATION.md) step 1) |
+| **Twilio phone path and warm transfer** | **Needs a paid Twilio number.** A trial number sends webhooks without signatures and never opens the media stream, so no call gets past Twilio's trial message (D73). Covered by tests with a mocked Twilio client |
+| **Cortex AI_\* functions** (`AI_CLASSIFY`, `AI_SENTIMENT`, `AI_AGG`, `AI_SUMMARIZE_AGG`) | **Need a paid Snowflake account:** trial accounts refuse them. The SQL is in [`infra/snowflake/02_cortex_examples.sql`](infra/snowflake/02_cortex_examples.sql) |
+
 ## Roadmap
 
 | Phase | Scope | Status |
 |---|---|---|
 | 0 | Monorepo, `deployment.yaml` schema, Postgres schema + synthetic seed, CI | ✅ |
-| 1 | Twilio → Pipecat pipeline, barge-in, per-turn latency metrics, transcripts | ⏳ built and tested with mocks; first live phone call pending |
+| 1 | Twilio → Pipecat pipeline, barge-in, per-turn latency metrics, transcripts | ⏳ browser path verified live; the phone path is built and tested with mocks and needs a paid Twilio number (a trial number can't stream audio, D73) |
 | 2 | TypeScript tool gateway: verify/lookup/search/book/reschedule/cancel/escalate, auth, audit log; true warm transfer (Ava briefs the front desk in a Twilio conference before connecting the caller) alongside Pipecat Flows | ⏳ built and tested with mocks (gateway, Flows graph, warm transfer); live checks pending ([LIVE_VERIFICATION](docs/LIVE_VERIFICATION.md)) |
-| 3 | Evals: simulated callers, p50/p95 time-to-first-audio, task success, escalation P/R | ⏳ harness, scenarios and scorers built; CI gates on the fake-LLM run; live samples run on Groq's free plan since 2026-12-08 (results below), three booking scenarios left to re-run (`make live-tonight`) |
-| 4 | Post-call plane: Temporal workflow per call, Presidio second redaction pass, CrewAI crew (summary, QA audit against each deployment's checklist, follow-up draft), warehouse (DuckDB locally, Snowflake with Cortex and a Cortex Analyst semantic view) | ✅ done in code, tested with fakes and mocks (D28, D32, D34–D38); real model, real transcripts and a Snowflake account pending ([LIVE_VERIFICATION](docs/LIVE_VERIFICATION.md) step 7) |
+| 3 | Evals: simulated callers, p50/p95 time-to-first-audio, task success, escalation P/R | ⏳ harness, scenarios and scorers built; CI gates on the fake-LLM run; live samples run on Groq's free plan since 2026-12-08 (results below); `slot_taken`, `interruption` and `no_availability` to re-run after D77 (`make live-tonight`) |
+| 4 | Post-call plane: Temporal workflow per call, Presidio second redaction pass, CrewAI crew (summary, QA audit against each deployment's checklist, follow-up draft), warehouse (DuckDB locally, Snowflake with Cortex and a Cortex Analyst semantic view) | ✅ verified on saved live calls with the crew on Groq, and on a Snowflake trial (loader, semantic view, Cortex Analyst); Cortex AI_* functions need a paid account ([LIVE_VERIFICATION](docs/LIVE_VERIFICATION.md) step 7) |
 | 5 | React dashboard: live calls, transcripts, outcomes, per-customer config | ⏳ calls list, call detail (redacted transcript, outcome, transfers, trace link), config viewer on the gateway's admin API (`make dashboard`, D30), per-call QA and a QA overview from the warehouse (D38), a staged-rollout approval queue (D46); live updates and sign-in not started |
 
 ## Evals
@@ -225,16 +287,16 @@ into a warehouse through one interface, `WarehouseSink` (D36). Each deployment p
 
 - `sink: local`: a DuckDB file (`WAREHOUSE_PATH`, default `data/warehouse.duckdb`). Dev and CI;
   both demos use it, and the dashboard reads it.
-- `sink: snowflake`: Snowflake with key-pair auth. Tested with a mocked connector only.
+- `sink: snowflake`: Snowflake with key-pair auth. Verified on a trial account (2026-12-09).
 
 Both use the same tables: `RAW.CALLS`, `RAW.TRANSCRIPT_TURNS`, `RAW.TOOL_EVENTS`,
 `CURATED.CALL_SUMMARIES`, `CURATED.QA_SCORES`, `CURATED.QA_CHECKS` and
 `CURATED.FOLLOWUP_DRAFTS`. Loading a call twice replaces its rows rather than duplicating them.
 
-### Snowflake setup (not yet verified)
+### Snowflake setup
 
-> **Not yet verified.** These steps and the SQL in [`infra/snowflake/`](infra/snowflake) follow
-> Snowflake's documentation as of 2026-11-27 but have not been run against a real account.
+> **Verified on a 30-day trial (2026-12-09)**: these steps, the real loader and Cortex Analyst.
+> The AI_* queries in step 6 need a paid account; a trial refuses them.
 
 1. **Account.** Sign up for a free trial at https://signup.snowflake.com (30 days of credits).
    Pick a region where Cortex AI functions run (for example AWS us-west-2 or us-east-1), or
@@ -446,8 +508,9 @@ uv run --env-file .env python scripts/test_call.py --calls 5   # in another
 
 ### Phone calls (Twilio)
 
-> **Not yet verified on a live call.** Every step below is covered by tests with a mocked
-> Twilio client and fake speech providers, but no real phone call has gone through it yet.
+> **Needs a paid Twilio number.** Every step below is covered by tests with a mocked Twilio
+> client, but a trial number can't run it: its webhooks arrive unsigned and Twilio never opens
+> the media stream (tried 2026-12-09, D73).
 
 How it works: Twilio POSTs `/twilio/voice` when your number is called; the server checks the
 request signature and answers with TwiML that streams the call's audio to the `/twilio/stream`
