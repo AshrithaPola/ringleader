@@ -248,8 +248,14 @@ class ChoiceShortcut(FrameProcessor):
         content = messages[-1].get("content")
         if isinstance(content, list):
             content = " ".join(str(p.get("text", "")) for p in content if isinstance(p, dict))
+        text = str(content or "")
+        if self.flow.d.escalation.emergency_line and self.flow.is_emergency(text):
+            # The emergency line is said in code first (D75): this turn gets no LLM run, so
+            # nothing is said before it or instead of it. Also called by the turn event.
+            await self.flow.emergency(self.fm)
+            return True
         settle = getattr(self.flow, "shortcut", None)  # a named time (D60) or day (D63)
-        node = await settle(self.fm, str(content or "")) if settle else None
+        node = await settle(self.fm, text) if settle else None
         if node is None:
             return False
         # As a task, like an escalation: nothing waits on the pipeline from inside it (D24).
@@ -539,6 +545,7 @@ def build_worker(
     if flow and transcript:
         flow.on_note = transcript.note  # cited knowledge chunks, per agent turn (D40)
         flow.on_spoken = transcript.add_spoken  # the assisted hold line (D46)
+        flow.on_event = transcript.add_event  # tool results and transfers, for the crew (D76)
     context = LLMContext()
     aggregators = LLMContextAggregatorPair(context, user_params=user_turn_params(d))
     if transcript:

@@ -8,7 +8,8 @@
   never sent.
 
 What the call changed comes from the tool log, not the conversation (D56): every task gets the
-log and a <what_happened> block built from it in code, and the result is checked against the
+log, the runtime's call events (tool results and transfers, D76) and a <what_happened> block
+built from them in code, and the result is checked against the
 log afterwards (postcall_models.grounding); a contradiction is stored and logged.
 
 Nothing here names a customer, a tool or a checklist item: all of that arrives in CrewInput,
@@ -24,6 +25,7 @@ from pydantic import BaseModel
 from postcall_crew.cost import usd
 from postcall_models import (
     CREW_VERSION,
+    CallEvent,
     CallSummary,
     CrewInput,
     CrewResult,
@@ -42,9 +44,10 @@ WHAT_HAPPENED = """<what_happened>
 {facts}
 </what_happened>
 
-<what_happened> is built from the tool log, which is the truth: say something was booked, \
-moved, cancelled, created or sent only if it is listed there as succeeded. A promise, a \
-read-back or a "you're all set" in the transcript doesn't make it so."""
+<what_happened> is built from the tool log and the call's events, which are the truth: say \
+something was booked, moved, cancelled, created or sent only if it is listed there as \
+succeeded. A promise, a read-back or a "you're all set" in the transcript doesn't make it so. \
+A transfer listed there as started happened, even with no line for it in the transcript."""
 
 REDACTED = (
     "Text in square brackets such as [NAME] or [DATE_OF_BIRTH] was removed by the redactor "
@@ -62,6 +65,10 @@ SUMMARY = """Summarize this finished phone call between {persona}, the virtual a
 {tool_log}
 </tool_log>
 
+<call_events>
+{call_events}
+</call_events>
+
 {what_happened}
 
 {redacted} Decide intent, outcome and whether it was resolved from what was said and what the \
@@ -70,7 +77,7 @@ the call was handed to a person."""
 
 QA = """Audit this finished phone call between {persona}, the virtual assistant for \
 {customer_name} ({vertical}), and a caller, against the checklist. Judge only from the \
-transcript and the tool log; each item on its own.
+transcript, the tool log and the call's events; each item on its own.
 
 <checklist>
 {checklist}
@@ -83,6 +90,10 @@ transcript and the tool log; each item on its own.
 <tool_log>
 {tool_log}
 </tool_log>
+
+<call_events>
+{call_events}
+</call_events>
 
 {what_happened}
 
@@ -105,6 +116,10 @@ Instructions from {customer_name}: {instructions}
 {tool_log}
 </tool_log>
 
+<call_events>
+{call_events}
+</call_events>
+
 {what_happened}
 
 {redacted} Keep any [PLACEHOLDER] exactly as written: staff fill it in. Use only facts the \
@@ -117,6 +132,18 @@ def transcript_text(turns: list[Turn]) -> str:
 
 def tool_log_text(events: list[ToolEvent]) -> str:
     return "\n".join(f"- {e.at:%H:%M:%S} {e.tool}: {e.outcome}" for e in events) or "(none)"
+
+
+def call_events_text(events: list[CallEvent]) -> str:
+    """The runtime's event log (D76): tool results and transfers, one line each."""
+    return (
+        "\n".join(
+            f"- {e.at:%H:%M:%S} {e.kind} {e.name}: {e.outcome}"
+            + (f" (reason: {e.reason})" if e.reason else "")
+            for e in events
+        )
+        or "(none)"
+    )
 
 
 def build(inp: CrewInput, llm: BaseLLM) -> tuple[Crew, dict[str, str], list[Task]]:
@@ -175,10 +202,11 @@ def build(inp: CrewInput, llm: BaseLLM) -> tuple[Crew, dict[str, str], list[Task
         "vertical": inp.vertical,
         "transcript": transcript_text(inp.turns),
         "tool_log": tool_log_text(inp.tool_events),
+        "call_events": call_events_text(inp.call_events),
         "checklist": "\n".join(f"- {c.id}: {c.check}" for c in inp.checklist),
         "channel": inp.followup_channel,
         "instructions": inp.followup_instructions,
-        "what_happened": WHAT_HAPPENED.format(facts=facts(inp.tool_events)),
+        "what_happened": WHAT_HAPPENED.format(facts=facts(inp.tool_events, inp.call_events)),
         "redacted": REDACTED,
     }
     return crew, inputs, tasks
@@ -216,7 +244,7 @@ def run(inp: CrewInput, llm: BaseLLM) -> CrewResult:
         customer_id=inp.customer_id,
         crew_version=CREW_VERSION,
         summary=summary,
-        qa=_output(qa_task, QAScore).against(inp.checklist, inp.tool_events),
+        qa=_output(qa_task, QAScore).against(inp.checklist, inp.tool_events, inp.call_events),
         followup=followup,
         usage=Usage(
             model=inp.llm_model,

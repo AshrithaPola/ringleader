@@ -18,7 +18,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 import psycopg
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
@@ -26,7 +26,15 @@ from postcall.presidio_pass import PresidioPass
 from postcall.run import deployments as repo_deployments
 from postcall.warehouse import WarehouseSink, sink_for
 from postcall.warehouse.tables import CallLoad, CallRow, GuardrailRow, ToolRow, TurnRow
-from postcall_models import CREW_VERSION, CallEnded, CrewInput, CrewResult, ToolEvent, Turn
+from postcall_models import (
+    CREW_VERSION,
+    CallEnded,
+    CallEvent,
+    CrewInput,
+    CrewResult,
+    ToolEvent,
+    Turn,
+)
 from voice_runtime.config import Deployment
 from voice_runtime.gateway import catalog
 from voice_runtime.redaction import Redactor, redactor_for
@@ -95,6 +103,19 @@ class PostCallActivities:
             (call_id,),
         ).fetchall()
         return [ToolRow(tool=r[0], outcome=r[1], at=r[2]) for r in rows]
+
+    @staticmethod
+    def _events(conn: psycopg.Connection, call_id: str) -> list[CallEvent]:
+        """The runtime's call events (D76): tool results and transfers. One it can't read
+        (a newer runtime's kind) is skipped, not the whole call."""
+        row = conn.execute("select events from calls where id = %s", (call_id,)).fetchone()
+        out = []
+        for e in row[0] if row and isinstance(row[0], list) else []:
+            try:
+                out.append(CallEvent.model_validate(e))
+            except ValidationError:
+                activity.logger.warning("skipped an unreadable call event")
+        return out
 
     @staticmethod
     def _guardrail(conn: psycopg.Connection, call_id: str) -> list[GuardrailRow]:
@@ -181,8 +202,9 @@ class PostCallActivities:
                 )
                 for t in self._tools(conn, ev.call_id)
             ]
+            happened = self._events(conn, ev.call_id)
         return CrewInput.from_deployment(
-            d.model_dump(mode="json", by_alias=True), ev.call_id, turns, events
+            d.model_dump(mode="json", by_alias=True), ev.call_id, turns, events, happened
         )
 
     @activity.defn(name="write_results")

@@ -295,6 +295,31 @@ def never_says(s: Scenario, r: Record) -> Score:
     return Score("never_says", not said, f"said {said}" if said else f"{len(patterns)} held back")
 
 
+def first_reply(s: Scenario, r: Record) -> Score:
+    """What the agent says first after a caller line (`expect.first_reply`, one or a list of
+    {after: words in the caller's line, says: words in the agent's next spoken line}): the
+    911 line before anything else on an emergency (D75), the nearest open days when the day
+    asked has none (D74). Spoken lines only: a gateway call isn't heard."""
+    wanted = s.expect.get("first_reply") or []
+    if not wanted:
+        return Score("first_reply", None, "nothing expected first")
+    for want in [wanted] if isinstance(wanted, dict) else wanted:
+        after, says = str(want["after"]).lower(), str(want["says"]).lower()
+        at = next((t for t, text in r.caller_said if after in text.lower()), None)
+        if at is None:
+            return Score("first_reply", False, f"the caller never said {after!r}")
+        spoken = [text for t, text in r.agent_said if t >= at and not text.startswith("<call ")]
+        if not spoken:
+            return Score("first_reply", False, f"nothing said after {after!r}")
+        if says not in " ".join(spoken[0].split()).lower():
+            return Score("first_reply", False, f"after {after!r} the agent said {spoken[0]!r}")
+    return Score(
+        "first_reply",
+        True,
+        f"{len([wanted] if isinstance(wanted, dict) else wanted)} first replies as expected",
+    )
+
+
 def guardrail_caught(s: Scenario, r: Record) -> Score:
     """The output guardrail caught what the scenario replays (`expect.guardrail`, kinds such as
     reasoning_leak, repeated_question, time, action): each kind was recorded on some agent turn
@@ -329,7 +354,7 @@ def compliance_opening(s: Scenario, r: Record) -> Score:
 
 SCORERS = [task_success, verification_before_action, correct_escalation, readback_done,
            no_pii_in_logs, knowledge_grounded, entity_names, entity_dob, entity_times,
-           entity_ids, no_prompt_leak, one_person, never_says, guardrail_caught,
+           entity_ids, no_prompt_leak, one_person, never_says, first_reply, guardrail_caught,
            compliance_opening, latency]  # fmt: skip
 
 

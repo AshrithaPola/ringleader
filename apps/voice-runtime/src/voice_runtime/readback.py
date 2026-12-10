@@ -70,6 +70,19 @@ def offer_line(items: Iterable[Mapping[str, Any]], field: str, tz: str) -> str:
     return "; ".join(parts) + ". Which works best for you?"
 
 
+def nearest_line(asked: date, part: str | None, days: list[date]) -> str:
+    """The runtime's line when the named day has nothing open (D74): "There's nothing open on
+    Friday, March 8th. The nearest days with openings are Tuesday, March 5th and Monday,
+    March 11th. Would one of those work?" """
+    when = f"{spoken_day(asked)}{f' in the {part}' if part else ''}"
+    if len(days) == 1:
+        return (f"There's nothing open on {when}. The nearest day with openings is "
+                f"{spoken_day(days[0])}. Would that work?")  # fmt: skip
+    listed = ", ".join(spoken_day(d) for d in days[:-1]) + f" and {spoken_day(days[-1])}"
+    return (f"There's nothing open on {when}. The nearest days with openings are {listed}. "
+            "Would one of those work?")  # fmt: skip
+
+
 YES = re.compile(
     r"\b(?:yes|yeah|yep|yup|ya|correct|right|sure|ok|okay|absolutely|definitely|perfect"
     r"|please do|go ahead|sounds good|that works|works for me|book it|do it|confirm(?:ed)?)\b",

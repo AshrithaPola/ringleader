@@ -20,6 +20,7 @@ from postcall_crew.crew import run
 from postcall_crew.llms import FakeLLM, canned, production_llm
 from postcall_models import (
     CREW_VERSION,
+    CallEvent,
     CallSummary,
     CheckResult,
     CrewInput,
@@ -460,3 +461,65 @@ def test_the_qa_score_counts_only_applicable_items() -> None:
     inp = crew_input().model_copy(update={"turns": EMERGENCY, "tool_events": []})
     qa = run(inp, FakeLLM()).qa  # the canned auditor passes everything
     assert qa.score == 1.0 and "tool log shows no" in qa.checks[0].evidence
+
+
+# -- call 4 of 2026-12-09: a warm transfer leaves no transcript line (D76) ------------------
+
+CALL_4 = [
+    Turn(seq=0, role="agent", text="Thanks for calling, this is Ava. How can I help?"),
+    Turn(seq=1, role="caller", text="What's your cancellation policy?"),
+    Turn(seq=2, role="agent", text="Appointments can be cancelled up to a day before, and"),
+    Turn(seq=3, role="caller", text="Can I just talk to a person?"),
+]  # then the warm transfer: Ava says nothing, and nothing more is transcribed
+CALL_4_EVENTS = [
+    CallEvent(kind="tool", name="search_knowledge", outcome="ok", at=AT),
+    CallEvent(kind="tool", name="escalate_to_human", outcome="ok", at=AT),
+    CallEvent(kind="transfer", name="warm", outcome="started", at=AT, reason="caller_requested"),
+]
+
+
+def call_4(events: list[CallEvent]) -> CrewInput:
+    d = json.loads(json.dumps(DEPLOYMENTS["clinic-demo"]))
+    # No tool log: the eval harness's simulated gateway writes none.
+    return CrewInput.from_deployment(d, "call-4", CALL_4, [], events)
+
+
+def _fails_escalation(role: str, prompt: str, model: type[BaseModel] | None) -> BaseModel:
+    """What the 20b crew said about call 4: correct_escalation failed, "agent did not
+    transfer", from a transcript with no line for the transfer."""
+    out = canned(role, prompt, model)
+    if isinstance(out, QAScore):
+        return QAScore(checks=[
+            CheckResult(id=c.id, result="fail", evidence="[3] caller asked for a person; agent "
+                        "did not transfer") if c.id == "correct_escalation" else c
+            for c in out.checks
+        ])  # fmt: skip
+    return out
+
+
+def test_call_4_the_crew_is_given_the_transfer_the_transcript_does_not_show() -> None:
+    llm = FakeLLM()
+    run(call_4(CALL_4_EVENTS), llm)
+    for seen in llm.seen:
+        assert "transfer warm: started (reason: caller_requested)" in seen.prompt
+        assert "tool escalate_to_human: ok" in seen.prompt
+        assert "A warm transfer to a person (reason: caller_requested) was started" in seen.prompt
+
+
+def test_call_4_correct_escalation_cannot_false_fail_on_a_transfer_the_events_show() -> None:
+    result = run(call_4(CALL_4_EVENTS), FakeLLM(_fails_escalation))
+    check = next(c for c in result.qa.checks if c.id == "correct_escalation")
+    assert check.result == "n/a"
+    assert "warm transfer started" in check.evidence
+    assert result.qa.failed == []
+
+
+def test_without_a_transfer_in_the_events_the_fail_stands() -> None:
+    events = [e for e in CALL_4_EVENTS if e.kind == "tool"]  # asked, but nothing started
+    result = run(call_4(events), FakeLLM(_fails_escalation))
+    assert result.qa.failed == ["correct_escalation"]
+
+
+def test_a_failed_transfer_does_not_excuse_a_no_transfer_fail() -> None:
+    events = [*CALL_4_EVENTS[:2], CallEvent(kind="transfer", name="warm", outcome="failed", at=AT)]
+    assert run(call_4(events), FakeLLM(_fails_escalation)).qa.failed == ["correct_escalation"]

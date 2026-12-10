@@ -4,7 +4,7 @@ from datetime import UTC, datetime
 
 import pytest
 
-from postcall_models import CrewResult, ToolEvent
+from postcall_models import CallEvent, CrewResult, ToolEvent
 from postcall_models.grounding import changed_records, claims_in, contradictions, done, facts
 
 AT = datetime(2026, 3, 2, 15, 0, tzinfo=UTC)
@@ -109,3 +109,18 @@ def test_a_check_applies_only_when_the_log_shows_its_kind_of_tool() -> None:
     assert not changes.applies([VERIFY]) and changes.applies([BOOK_FAILED])
     assert not verified.applies([VERIFY]) and verified.applies([gated])
     assert always.applies([])
+
+
+# -- the runtime's call events (D76) ---------------------------------------------------------
+
+
+def test_facts_name_a_transfer_the_transcript_cannot_show() -> None:
+    started = CallEvent(kind="transfer", name="warm", outcome="started", at=AT,
+                        reason="caller_requested")  # fmt: skip
+    failed = CallEvent(kind="transfer", name="cold", outcome="failed", at=AT)
+    tool = CallEvent(kind="tool", name="escalate_to_human", outcome="ok", at=AT)
+    text = facts([VERIFY], [tool, started, failed])
+    assert "A warm transfer to a person (reason: caller_requested) was started" in text
+    assert "A cold transfer to a person failed" in text
+    assert "escalate_to_human" not in text  # tool events are in the call_events block
+    assert "transfer" not in facts([VERIFY])

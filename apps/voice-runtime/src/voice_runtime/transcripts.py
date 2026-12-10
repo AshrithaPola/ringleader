@@ -39,6 +39,8 @@ class Transcript:
     turns: list[Turn] = field(default_factory=list)
     trace_id: str | None = None  # the call's trace (D27), for the dashboard's link (D30)
     compliance: ComplianceRecord | None = None  # the opening's disclosures (D45)
+    # Tool results and transfers as the runtime saw them (D76), for the post-call crew.
+    events: list[dict[str, Any]] = field(default_factory=list)
     # Metadata for the agent turn being spoken; attached when that turn ends.
     _pending: dict[str, list[Any]] = field(default_factory=dict)
     _opening_echoed: bool = False
@@ -60,6 +62,15 @@ class Transcript:
         turn = Turn("agent", text, datetime.now(UTC), metadata={kind: True})
         self.turns.append(turn)
         return turn
+
+    def add_event(self, kind: str, name: str, outcome: str, reason: str | None = None) -> None:
+        """A tool result or a transfer (D76), for the whole call: not per turn, as a transfer
+        after the last agent turn would have no turn to attach to. No PHI: names only."""
+        event = {"kind": kind, "name": name, "outcome": outcome,
+                 "at": datetime.now(UTC).isoformat()}  # fmt: skip
+        if reason:
+            event["reason"] = reason
+        self.events.append(event)
 
     def note_guardrail(self, event: dict[str, Any]) -> None:
         self.note("guardrail", event)
@@ -127,7 +138,7 @@ def save_transcript(dsn: str, t: Transcript, redactor: Redactor) -> None:
         compliance = Jsonb(t.compliance.as_json() if t.compliance else {})
         conn.execute(
             "insert into calls (id, customer_id, channel, started_at, ended_at, trace_id,"
-            " compliance) values (%s, %s, %s, %s, %s, %s, %s)",
+            " compliance, events) values (%s, %s, %s, %s, %s, %s, %s, %s)",
             (
                 t.call_id,
                 t.customer_id,
@@ -136,6 +147,7 @@ def save_transcript(dsn: str, t: Transcript, redactor: Redactor) -> None:
                 datetime.now(UTC),
                 t.trace_id,
                 compliance,
+                Jsonb(t.events),
             ),
         )
         with conn.cursor() as cur:

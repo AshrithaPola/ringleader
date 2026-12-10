@@ -63,15 +63,23 @@ GUARDED = {"kind": "reasoning_leak", "claims": [], "reason": "reasoning_stripped
            "source": {"parts": ["note"], "sentences": 1, "words": 2, "after_spoken": True}}  # fmt: skip
 
 
+# What the runtime records (D76); the second is from a newer runtime this worker can't read.
+CALL_EVENTS = [
+    {"kind": "transfer", "name": "warm", "outcome": "started", "at": "2026-12-09T22:04:05+00:00",
+     "reason": "caller_requested"},
+    {"kind": "hold_music", "name": "x", "outcome": "ok", "at": "2026-12-09T22:04:06+00:00"},
+]  # fmt: skip
+
+
 @pytest.fixture
 def call_id() -> Iterator[str]:
     cid = str(uuid.uuid4())
     now = datetime.now(UTC)
     with psycopg.connect(dsn()) as conn:
         conn.execute(
-            "insert into calls (id, customer_id, channel, started_at, ended_at)"
-            " values (%s, 'clinic-demo', 'phone', %s, %s)",
-            (cid, now - timedelta(minutes=2), now),
+            "insert into calls (id, customer_id, channel, started_at, ended_at, events)"
+            " values (%s, 'clinic-demo', 'phone', %s, %s, %s)",
+            (cid, now - timedelta(minutes=2), now, Jsonb(CALL_EVENTS)),
         )
         for seq, (role, text) in enumerate(
             [
@@ -215,6 +223,10 @@ async def test_a_whole_call_runs_through_and_reruns_never_duplicate(
     )
     assert not search.requires_verified_caller
     assert [c.id for c in inp.checklist] == [c.id for c in CLINIC.post_call.qa_checklist]
+    # The runtime's call events reach the crew; one it can't read is skipped (D76).
+    [transfer] = inp.call_events
+    assert (transfer.kind, transfer.name, transfer.outcome, transfer.reason) == (
+        "transfer", "warm", "started", "caller_requested")  # fmt: skip
 
     first_db, first_wh = table_counts(call_id), {t: wh.count(t) for t in TABLES}
     assert first_db == {"redacted_transcripts": 3, "call_analyses": 1}
