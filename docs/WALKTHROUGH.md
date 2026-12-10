@@ -105,8 +105,13 @@ transport.input() → stt → aggregators.user() → shortcut → llm → guardr
 - **The guardrail** sits between the LLM and TTS (step 6).
 - **TTS** is Deepgram Aura (`WatchedDeepgramTTS`).
 - `user_turn_params` and `turn_taking.InterruptWordsUserTurnStartStrategy` decide when the
-  caller may interrupt while Ava speaks: two or more words, or one of a short list like
-  "stop" and "wait", so an "mm-hmm" doesn't cut her off (D13).
+  caller may interrupt while Ava speaks: two or more words that aren't fillers, or one of a
+  short list like "stop" and "wait", so "mm-hmm" or "yeah, okay" doesn't cut her off (D13,
+  D78). The interrupt words are also Flux keyterms. Each decision is logged at INFO (`barge-in:
+  Ava interrupted` / `kept talking`, with counts), and so is when Ava starts and stops speaking
+  (`SpeechLog`). A turn with no transcript gets no answer. A turn that only says stop or wait
+  gets "Sure, go ahead." from the shortcut, and `end_call` is refused while the caller's newest
+  words ask Ava to wait (D78).
 
 When the transport connects, **`greet`** runs: `flow.initial_state`, then
 `flow.start_prefetch(caller_number)` as a background task, then the first node. *Why a task:*
@@ -116,7 +121,9 @@ Its result is held back until the caller verifies (step 4).
 **The opening** (`compliance.py`, D45) is spoken first: the greeting's statements, the AI
 disclosure and the recording notice, then the greeting's question. While it plays the caller
 is muted, so they can't talk over the disclosure, but `OpeningEmergencyWatch` still listens
-for escalation keywords, and an emergency cuts the opening short (D50). `ComplianceRecord`
+for escalation keywords, and an emergency cuts the opening short (D50). What they say over it
+isn't lost: `OpeningHold`, between STT and the user aggregator, keeps it and replays it as
+their first turn once the opening has played (D78). `ComplianceRecord`
 stores whether the disclosures were delivered, on the call record.
 
 ## 4. The conversation graph: `flows.py`

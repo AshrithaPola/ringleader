@@ -22,14 +22,20 @@ import httpx
 from loguru import logger
 from pipecat.flows import FlowManager
 from pipecat.frames.frames import (
+    BotStartedSpeakingFrame,
+    BotStoppedSpeakingFrame,
     Frame,
     FunctionCallFromLLM,
+    InterimTranscriptionFrame,
     InterruptionFrame,
     LLMContextFrame,
     LLMFullResponseEndFrame,
     LLMFullResponseStartFrame,
     LLMMessagesAppendFrame,
     LLMTextFrame,
+    ProposedUserStartedSpeakingFrame,
+    ProposedUserStoppedSpeakingFrame,
+    TranscriptionFrame,
     TTSAudioRawFrame,
     TTSSpeakFrame,
 )
@@ -40,6 +46,7 @@ from pipecat.processors.aggregators.llm_response_universal import (
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 from pipecat.services.llm_service import LLMService
 from pipecat.transports.base_transport import BaseTransport
+from pipecat.utils.time import time_now_iso8601
 from pipecat.workers.runner import WorkerRunner
 
 from evals.scenario import Scenario
@@ -51,6 +58,10 @@ from voice_runtime.pipeline import build_worker
 from voice_runtime.transcripts import Transcript
 
 SETTLE_S = 0.25
+# After a `hear` step: Pipecat ends a turn 0.5 s after its final transcript (its external stop
+# strategy's settle time), so the next step must not land inside that window (D78).
+HEAR_SETTLE_S = 0.75
+WORD_S = 0.05  # between a `hear` step's frames
 LOG_LEVEL = "INFO"
 AUDIO = b"\x00\x40" * 800
 
@@ -292,17 +303,67 @@ class PassSTT(FrameProcessor):
 
 
 class SayTTS(FrameProcessor):
-    def __init__(self, record: Record) -> None:
+    """The fake TTS. With `speak_s` (a scenario's `sim: {speak_s: ...}`, D78) it also plays the
+    output transport's part: each thing said keeps Ava speaking for that long, with
+    BotStarted/StoppedSpeaking both ways (the mute and barge-in rules read them), and an
+    interruption stops her at once. A reply's end is held until she stops, as the real output
+    holds it behind the audio, so an interrupted reply is saved as interrupted."""
+
+    def __init__(self, record: Record, speak_s: float | None = None) -> None:
         super().__init__()
         self.record = record
+        self.speak_s = speak_s
+        self._speaking = False
+        self._timer: asyncio.Task[None] | None = None
+        self._held_end: LLMFullResponseEndFrame | None = None
 
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
         await super().process_frame(frame, direction)
         if isinstance(frame, TTSSpeakFrame):  # greeting, fillers, goodbye
             self.record.agent_said.append((time.monotonic(), frame.text))
             await self.push_frame(TTSAudioRawFrame(AUDIO, 8000, 1))
-        else:
+            await self._speak()
+            return
+        if self.speak_s is None or direction is not FrameDirection.DOWNSTREAM:
             await self.push_frame(frame, direction)
+            return
+        if isinstance(frame, InterruptionFrame):
+            self._held_end = None  # cleared with the rest of the reply's audio
+            await self._stop()
+        elif isinstance(frame, LLMTextFrame) and frame.text.strip():
+            await self.push_frame(frame, direction)
+            await self._speak()
+            return
+        elif isinstance(frame, LLMFullResponseEndFrame) and self._speaking:
+            self._held_end = frame
+            return
+        await self.push_frame(frame, direction)
+
+    async def _speak(self) -> None:
+        if self.speak_s is None:
+            return
+        if not self._speaking:
+            self._speaking = True
+            await self.broadcast_frame(BotStartedSpeakingFrame)
+        if self._timer is not None:
+            self._timer.cancel()
+        self._timer = asyncio.create_task(self._finish(self.speak_s))
+
+    async def _finish(self, after_s: float) -> None:
+        await asyncio.sleep(after_s)
+        self._timer = None
+        if self._held_end is not None:
+            end, self._held_end = self._held_end, None
+            await self.push_frame(end)
+        await self._stop()
+
+    async def _stop(self) -> None:
+        if self._timer is not None:
+            self._timer.cancel()
+            self._timer = None
+        if self._speaking:
+            self._speaking = False
+            await self.broadcast_frame(BotStoppedSpeakingFrame)
 
 
 class Passthrough(FrameProcessor):
@@ -387,9 +448,11 @@ async def run_scenario(scenario: Scenario, mode: str = "fake", timeout_s: float 
     flow, client, call_id = flow_and_client(scenario, gateway, record)
     transport = SimTransport()
     transcript = Transcript(call_id, scenario.deployment.customer.id, "webrtc")
+    speak_s = scenario.sim.get("speak_s")
+    tts = SayTTS(record, float(speak_s) if speak_s is not None else None)
     worker = build_worker(
         transport, scenario.deployment, {}, transcript,
-        services=lambda _d, _e: (PassSTT(), agent, SayTTS(record)), flow=flow, call_id=call_id,
+        services=lambda _d, _e: (PassSTT(), agent, tts), flow=flow, call_id=call_id,
     )  # fmt: skip
     with record_logs(record):
         try:
@@ -403,6 +466,19 @@ async def run_scenario(scenario: Scenario, mode: str = "fake", timeout_s: float 
     record.turn_metadata = [t.metadata for t in transcript.turns]
     record.compliance = transcript.compliance.as_json() if transcript.compliance else {}
     return record
+
+
+def heard(text: str, *, final: bool) -> list[Frame]:
+    """A caller turn as Flux reports it: a proposed start, the transcript growing word by word,
+    the final transcript (empty for `hear_partial`: speech Flux couldn't make out by the end of
+    the turn) and a proposed stop."""
+    words = text.split()
+    frames: list[Frame] = [ProposedUserStartedSpeakingFrame()]
+    frames += [InterimTranscriptionFrame(" ".join(words[: i + 1]), "", time_now_iso8601())
+               for i in range(len(words))]  # fmt: skip
+    frames.append(TranscriptionFrame(text if final else "", "", time_now_iso8601(), finalized=True))
+    frames.append(ProposedUserStoppedSpeakingFrame())
+    return frames
 
 
 async def _drive(
@@ -422,9 +498,21 @@ async def _drive(
             if task.done():
                 break
             kind, text = next(iter(step.items()))
+            if kind == "pause":  # let Ava finish (or the caller think): seconds
+                await asyncio.sleep(float(text))
+                continue
             injected = time.monotonic()
-            record.caller_said.append((injected, text))
-            if kind == "turn":
+            record.caller_said.append((injected, str(text)))
+            if kind in ("hear", "hear_partial"):
+                # As Flux reports speech (D78): through the real STT -> aggregator path, so the
+                # opening's mute, the barge-in rule and empty turns are what production runs.
+                # Over time, as Flux sends them: queued at once, the interruption a turn's
+                # start broadcasts would clear the rest of the turn from the queues upstream.
+                for frame in heard(str(text), final=kind == "hear"):
+                    await worker.queue_frame(frame)
+                    await asyncio.sleep(WORD_S)
+                await asyncio.sleep(HEAR_SETTLE_S)
+            elif kind == "turn":
                 await _user_aggregator(worker)._call_event_handler(
                     "on_user_turn_stopped", None, UserTurnStoppedMessage(content=text, timestamp="")
                 )

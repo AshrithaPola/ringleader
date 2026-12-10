@@ -1,0 +1,32 @@
+name: clinic/fillers_dont_interrupt
+description: >-
+  The live barge-in test of 2026-12-09, in the fake run. While Ava answers, "Mm-hmm." and "Yeah,
+  okay." are a listener's fillers and count as no words, so she keeps talking; "Hold on, sorry."
+  stops her, and the runtime says "Sure, go ahead." with no model run (D78).
+deployment: deployments/clinic-demo/deployment.yaml
+clock: open
+pii: []
+sim: {speak_s: 3.0}
+caller:
+  - pause: 3.0                                  # the opening ends
+  - hear: Can you tell me how a visit works?
+  - hear: Mm-hmm.                               # while she answers
+  - hear: Yeah, okay.
+  - pause: 3.0
+  - hear: Can you tell me how a visit works?
+  - hear: Hold on, sorry.
+  - pause: 3.0
+agent:
+  greet:
+    - {say: "Of course. Let me walk you through how a visit goes, from check-in to the end."}
+    - {say: "Of course. Let me walk you through it again, step by step, from the start."}
+    # Reached only if a filler or the "hold on" got a model run.
+    - {say: "TRAP the model answered a turn it should not have."}
+expect:
+  never_says: ["TRAP"]
+  first_reply: {after: "Hold on, sorry", says: "Sure, go ahead"}
+  barge_in:
+    kept_talking: ["from check-in to the end"]
+    interrupted: ["step by step"]
+    caller_turns: ["how a visit works", "how a visit works", "Hold on, sorry"]
+    logs: ["barge-in: Ava kept talking", "barge-in: Ava interrupted", "caller asked Ava to wait"]
