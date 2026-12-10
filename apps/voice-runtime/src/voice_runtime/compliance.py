@@ -154,7 +154,14 @@ class OpeningHold(FrameProcessor):
     today?" as if nothing had been said.
 
     Not handed on if the opening was cut short (an emergency heard during it, D50: that path
-    has the words already). Words only: a turn of noise with no transcript stays dropped."""
+    has the words already). Words only: a turn of noise with no transcript stays dropped.
+
+    The turn's proposed stop goes on only after the interruption its start broadcasts has
+    passed back up through here (or after STOP_FALLBACK_S). The aggregator resets its queue when
+    it interrupts, and a stop queued behind the transcript was lost with it: the turn never
+    ended, and its words came back in the caller's next turn (the 20b retest, 2026-12-10)."""
+
+    STOP_FALLBACK_S = 0.5
 
     def __init__(self, record: ComplianceRecord) -> None:
         super().__init__()
@@ -162,11 +169,15 @@ class OpeningHold(FrameProcessor):
         self._held: list[str] = []
         self._started = False
         self._done = False
+        self._stop_owed = False
+        self._stop_task: asyncio.Task[None] | None = None
 
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
         await super().process_frame(frame, direction)
         if self._done:
             await self.push_frame(frame, direction)
+            if direction is FrameDirection.UPSTREAM and isinstance(frame, InterruptionFrame):
+                await self._end_turn()
             return
         if direction is FrameDirection.DOWNSTREAM and isinstance(frame, TranscriptionFrame):
             if frame.text.strip():
@@ -200,4 +211,25 @@ class OpeningHold(FrameProcessor):
         # As Flux reports a turn: a proposed start, the final transcript, a proposed stop.
         await self.push_frame(ProposedUserStartedSpeakingFrame())
         await self.push_frame(TranscriptionFrame(held, "", time_now_iso8601(), finalized=True))
+        self._stop_owed = True
+        self._stop_task = self.create_task(self._stop_fallback(), f"{self}::stop_fallback")
+
+    async def _stop_fallback(self) -> None:
+        await asyncio.sleep(self.STOP_FALLBACK_S)
+        self._stop_task = None
+        await self._end_turn()
+
+    async def _end_turn(self) -> None:
+        """The held turn's proposed stop, once (see the class docstring)."""
+        if not self._stop_owed:
+            return
+        self._stop_owed = False
+        if self._stop_task:
+            task, self._stop_task = self._stop_task, None
+            await self.cancel_task(task)
         await self.push_frame(ProposedUserStoppedSpeakingFrame())
+
+    async def cleanup(self) -> None:
+        await super().cleanup()  # type: ignore[no-untyped-call]
+        if self._stop_task:
+            await self.cancel_task(self._stop_task)

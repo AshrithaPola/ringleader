@@ -23,10 +23,26 @@ from pipecat.turns.user_start import MinWordsUserTurnStartStrategy
 
 _WORD = re.compile(r"[a-z']+")
 
-# Said by someone listening, not someone taking the turn. "mm-hmm" and "uh-huh" are split by
-# the word pattern into "mm"/"hmm" and "uh"/"huh", so the parts are listed.
+# Filler spellings vary with the transcriber: Flux wrote "mm-hmm" as "Mhmm" in the 20b retest
+# (2026-12-10), which wasn't listed, so it counted as a word. Each family is rewritten to one
+# spelling before words are counted. "uh-uh" (no) is not "uh-huh" and is left alone.
+_FILLER_SPELLINGS = [
+    (re.compile(r"\bm+(?:[\s-]*h+m+)+\b"), "mhm"),  # mhm, mhmm, mmhmm, mm-hmm, mm hmm
+    (re.compile(r"\bu+h*[\s-]*h+u+h+\b"), "uhhuh"),  # uh huh, uh-huh, uhhuh
+    (re.compile(r"\bh+m+\b"), "hmm"),
+    (re.compile(r"\bu+m+\b"), "um"),
+    (re.compile(r"\bu+h+\b"), "uh"),
+    (re.compile(r"\bm{2,}\b"), "mm"),
+    (re.compile(r"\ba+h+\b"), "ah"),
+    (re.compile(r"\bo+h+\b"), "oh"),
+    (re.compile(r"\by+e+a+h*\b"), "yeah"),  # yea, yeahh
+    (re.compile(r"\by+u+p+\b"), "yep"),
+    (re.compile(r"\b(?:o+k+a+y+|okey|m'?kay|kay)\b"), "okay"),
+]
+
+# Said by someone listening, not someone taking the turn (after _FILLER_SPELLINGS).
 FILLERS = frozenset({
-    "mm", "mmm", "hmm", "hm", "mhm", "mmhmm", "uh", "huh", "um", "umm", "ah", "oh", "aha",
+    "mhm", "uhhuh", "mm", "hmm", "uh", "huh", "um", "ah", "oh", "aha",
     "yeah", "yep", "yes", "ok", "okay", "right", "sure", "alright",
 })  # fmt: skip
 
@@ -38,9 +54,23 @@ YIELD_WORDS = YIELD_CORE | FILLERS | frozenset({
 })  # fmt: skip
 YIELD_LINE = "Sure, go ahead."
 
+# How the transcriber mishears yield words at the end of a turn ("Stop. Wait." came back as
+# "Stop. We" in the 20b retest, 2026-12-10). Only in a turn that already has a YIELD_CORE word:
+# "We." alone is not a request to wait.
+YIELD_SOUNDALIKES = frozenset({
+    "we", "way", "weight", "weigh", "wade", "wake",  # wait ("Wait, what?" is a question)
+    "old", "hole", "holed", "hold's",  # hold
+    "stopped", "stops", "top", "stuff",  # stop
+    "hand", "hung",  # hang
+    "paws", "pose",  # pause
+})  # fmt: skip
+
 
 def words(text: str) -> list[str]:
-    return _WORD.findall(text.lower().replace("\u2019", "'"))
+    lowered = text.lower().replace("\u2019", "'")
+    for spelling, filler in _FILLER_SPELLINGS:
+        lowered = spelling.sub(filler, lowered)
+    return _WORD.findall(lowered)
 
 
 def counted_words(text: str) -> int:
@@ -49,9 +79,12 @@ def counted_words(text: str) -> int:
 
 
 def only_yield(text: str) -> bool:
-    """The turn only asks Ava to stop and listen: never a reason to end the call (D78)."""
-    said = words(text)
-    return bool(said) and set(said) <= YIELD_WORDS and bool(YIELD_CORE & set(said))
+    """The turn only asks Ava to stop and listen: never a reason to end the call (D78). With a
+    YIELD_CORE word heard, a sound-alike of one counts too ("Stop. We")."""
+    said = set(words(text))
+    if not said or not YIELD_CORE & said:
+        return False
+    return said <= YIELD_WORDS | YIELD_SOUNDALIKES
 
 
 ASK_TO_WAIT = re.compile(r"\b(?:stop|wait|pause|hold on|hang on)\b")

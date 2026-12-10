@@ -233,6 +233,13 @@ class WatchedFluxSTT(DeepgramFluxSTTService):
         await super()._process_message(message)
 
 
+def _text(message: Any) -> str:
+    content = message.get("content")
+    if isinstance(content, list):
+        content = " ".join(str(p.get("text", "")) for p in content if isinstance(p, dict))
+    return str(content or "")
+
+
 class ChoiceShortcut(FrameProcessor):
     """Between the caller's turn and the LLM (D60, D63): a reply that names exactly one offered
     item makes the node's `by_time` choice in code, and one that names a day runs the node's
@@ -245,6 +252,7 @@ class ChoiceShortcut(FrameProcessor):
         self.flow = flow
         self.fm: Any = None  # set once the flow manager exists (it needs the pipeline)
         self._replies = 0
+        self._yielded: tuple[int, str] | None = None  # the caller turn answered with YIELD_LINE
 
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
         await super().process_frame(frame, direction)
@@ -256,16 +264,24 @@ class ChoiceShortcut(FrameProcessor):
     async def _chose(self, frame: LLMContextFrame) -> bool:
         messages = [m for m in frame.context.get_messages() if isinstance(m, dict)]
         replies = [m for m in messages if m.get("role") == "user"]
-        if len(replies) <= self._replies:
-            return False  # not a new caller turn (a tool result, a node's first run)
-        self._replies = len(replies)
         # The newest caller message, even if a line the runtime spoke (a read-back) was
         # committed to the context after it: live, that order made the shortcut skip a clear
         # "Yes. Book it." and leave it to the LLM (D77).
-        content = replies[-1].get("content")
-        if isinstance(content, list):
-            content = " ".join(str(p.get("text", "")) for p in content if isinstance(p, dict))
-        text = str(content or "")
+        text = _text(replies[-1]) if replies else ""
+        if (
+            self._yielded
+            and self._yielded[0] == len(replies)
+            and (text != self._yielded[1] or messages[-1].get("role") == "user")
+        ):
+            # The turn answered with "Sure, go ahead." is run again: Flux predicted its end
+            # ("Stop."), the caller went on, and the committed turn ("Stop. We") came back as
+            # the same turn. Live, it went to the model, which said a second line (20b retest,
+            # 2026-12-10). It never does: the caller has been told to go ahead.
+            logger.info("turn already answered with the yield line; no model run")
+            return True
+        if len(replies) <= self._replies:
+            return False  # not a new caller turn (a tool result, a node's first run)
+        self._replies = len(replies)
         if self.flow.d.escalation.emergency_line and self.flow.is_emergency(text):
             # The emergency line is said in code first (D75): this turn gets no LLM run, so
             # nothing is said before it or instead of it. Also called by the turn event.
@@ -287,6 +303,7 @@ class ChoiceShortcut(FrameProcessor):
             # "Stop. Wait." asks Ava to listen (D78): live, gpt-oss-20b took it as the end of
             # the call and said goodbye. Said in code, kept in the context, and no LLM run.
             logger.info("caller asked Ava to wait; yielding", words=len(text.split()))
+            self._yielded = (len(replies), text)
             await self.push_frame(TTSSpeakFrame(YIELD_LINE))
             return True
         settle = getattr(self.flow, "shortcut", None)  # a named time (D60) or day (D63)

@@ -97,7 +97,8 @@ speech services.
       too_few_words`). "Wait, sorry" and "Stop. Wait." said mid-answer did stop her
       (`interrupted`, `interrupt_word: wait` / `stop`), she said "Sure, go ahead." (`caller
       asked Ava to wait; yielding`), and there was no goodbye and no `end_call`. Found along
-      the way, not yet fixed:
+      the way, fixed in D80 (fake-LLM replays: `opening_words_one_turn`, `filler_spellings`,
+      `yield_answered_once`), not yet retested live:
       - The opening's held turn never logs `caller turn ended`, and its words are counted
         again in the next turn. So an hours question asked right after is not treated as a
         whole hours turn. The hours are read correctly from code, but then the model runs

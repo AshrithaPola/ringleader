@@ -163,10 +163,19 @@ def _hold_run(
         if direction is FrameDirection.DOWNSTREAM:
             sent.append(frame)
 
+    async def cancel(task: asyncio.Task[None], *_: object) -> None:
+        task.cancel()
+
     async def run() -> None:
         hold.push_frame = push  # type: ignore[method-assign]
+        hold.create_task = lambda coro, *_: asyncio.create_task(coro)  # type: ignore[method-assign,assignment]
+        hold.cancel_task = cancel  # type: ignore[method-assign,assignment]
         for frame, direction in frames:
+            if isinstance(frame, float):  # a pause
+                await asyncio.sleep(frame)
+                continue
             await OpeningHold.process_frame(hold, frame, direction)  # type: ignore[arg-type]
+        await asyncio.sleep(0)
 
     asyncio.run(run())
     return sent
@@ -181,12 +190,28 @@ def _said(text: str) -> TranscriptionFrame:
 
 def test_words_said_over_the_opening_are_the_first_turn_once_it_ends() -> None:
     sent = _hold_run([(BotStartedSpeakingFrame(), UP), (_said("Hi,"), DOWN),
-                      (_said("I need an appointment."), DOWN), (BotStoppedSpeakingFrame(), UP)],
+                      (_said("I need an appointment."), DOWN), (BotStoppedSpeakingFrame(), UP),
+                      (InterruptionFrame(), UP)],  # the turn's start, back from the aggregator
                      ComplianceRecord.for_deployment(CLINIC))  # fmt: skip
     kinds = [type(f).__name__ for f in sent]
     assert kinds == ["ProposedUserStartedSpeakingFrame", "TranscriptionFrame",
                      "ProposedUserStoppedSpeakingFrame"]  # fmt: skip
     assert sent[1].text == "Hi, I need an appointment."  # type: ignore[attr-defined]
+
+
+def test_the_held_turn_ends_after_the_interruption_its_start_broadcasts() -> None:
+    """The aggregator resets its queue when it interrupts: a stop sent before the interruption
+    was lost, and the held words came back in the next turn (20b retest, 2026-12-10)."""
+    record = ComplianceRecord.for_deployment(CLINIC)
+    before = _hold_run([(BotStartedSpeakingFrame(), UP), (_said("Hi."), DOWN),
+                        (BotStoppedSpeakingFrame(), UP)], record)  # fmt: skip
+    assert [type(f).__name__ for f in before] == ["ProposedUserStartedSpeakingFrame",
+                                                  "TranscriptionFrame"]  # fmt: skip
+    # No interruption at all: the stop still comes, after STOP_FALLBACK_S, and only once.
+    late = _hold_run([(BotStartedSpeakingFrame(), UP), (_said("Hi."), DOWN),
+                      (BotStoppedSpeakingFrame(), UP), (OpeningHold.STOP_FALLBACK_S + 0.2, UP),
+                      (InterruptionFrame(), UP)], record)  # fmt: skip
+    assert [type(f).__name__ for f in late].count("ProposedUserStoppedSpeakingFrame") == 1
 
 
 def test_after_the_opening_everything_passes_through() -> None:
