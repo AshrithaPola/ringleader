@@ -79,6 +79,14 @@ speech services.
 - [ ] Barge-in: two words interrupt Ava; "mm-hmm" doesn't; "stop" does.
       **Needs a real human test:** the scripted caller's interruption reached Ava (it was transcribed and escalated), but synthesized audio says nothing about how a person's
       barge-in feels.
+      **First human test, 2026-12-09 22:45 EST on 20b: failed.** Talking over the opening didn't
+      cut it off (call 1 `"delivered": true`; hanging up mid-opening gave `"delivered": false`),
+      but the words were dropped. "Mm-hmm" was never transcribed, "wait, sorry" was heard as
+      "Great. Sorry.", and "Stop. Wait." got a goodbye from the model. A no-text turn then got
+      "I'll end the call now". Fixed in D78 (fake-LLM replays: `opening_words_kept`,
+      `fillers_dont_interrupt`, `stop_wait_never_ends`, `no_text_turn_dropped`). The log now
+      shows every barge-in decision (`barge-in: Ava interrupted` / `kept talking`) and when
+      Ava started and stopped speaking. Retest on headphones.
 - [ ] `turn timing` JSON lines appear; http://localhost:8000/metrics shows
       `ringleader_turn_latency_seconds`.
 

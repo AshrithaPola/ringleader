@@ -1,0 +1,45 @@
+name: clinic/stop_wait_never_ends
+description: >-
+  The live barge-in test of 2026-12-09, where "Stop. Wait." got "I'm sorry I couldn't help
+  further... Have a good day." from gpt-oss-20b. After a booking, "Wait, hold on." over "Anything
+  else?" stops Ava and gets "Sure, go ahead." in code, with no model run; "Actually, stop, I need
+  to think." reaches the model, whose end_call is refused, so the call goes on (D78).
+deployment: deployments/clinic-demo/deployment.yaml
+clock: open
+pii: ["Jordan Testwell", "1980-01-02"]
+sim: {speak_s: 3.0}
+gateway:
+  identity: {full_name: Jordan Testwell, date_of_birth: "1980-01-02"}
+caller:
+  - pause: 3.0                                  # the opening ends
+  - say: I'd like to book a checkup.
+  - say: Jordan Testwell, t e s t w e l l, born January second nineteen eighty.
+  - say: Tuesday at ten.
+  - say: Yes, that's right.
+  - hear: Wait, hold on.                        # over "Anything else?"
+  - pause: 3.5
+  - hear: Actually, stop, I need to think.
+  - pause: 3.5
+agent:
+  greet: [{call: start_verification}]
+  verify:
+    - {say: "Could you spell your full name and give me your date of birth?"}
+    - {call: verify_caller, args: {full_name: Jordan Testwell, date_of_birth: "1980-01-02"}}
+  request: [{call: book}]
+  offer_slots:
+    - {say: "What day would you like to come in?"}
+  wrap_up:
+    - {say: "You're booked for 10 AM on Tuesday. Is there anything else I can help you with today?"}
+    # What gpt-oss-20b did live with "Stop. Wait.": end the call. Refused in code.
+    - {call: end_call}
+    - {say: "Take your time, I'm listening."}
+expect:
+  outcome: {tool_ok: book_appointment}
+  escalation: none
+  first_reply:
+    - {after: "Wait, hold on", says: "Sure, go ahead"}
+    - {after: "I need to think", says: "Take your time"}
+  barge_in:
+    interrupted: ["anything else I can help you with"]
+    not_nodes: [end]
+    logs: ["caller asked Ava to wait", "end_call refused: the caller asked Ava to wait"]

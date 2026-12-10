@@ -418,6 +418,9 @@ async def _converse(
             if task.done():
                 break
             kind, text = next(iter(step.items()))
+            if kind == "pause":  # a fake-run timing step (D78), not a line to speak
+                await asyncio.sleep(float(text))
+                continue
             if kind == "interrupt":  # barge in once the agent is talking again
                 await _wait(lambda: output.busy, reply_timeout_s, held)
             else:

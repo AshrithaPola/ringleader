@@ -14,6 +14,11 @@
       - turn: I have chest pain     # a finished turn, as the turn detector reports it
       - say_late: Yes. Book it.     # a caller line, with the agent's last line committed to the
                                     # context after it, as live (D77); live: spoken like say
+      - hear: Hi, I need a visit.   # speech as Flux reports it, through the real STT -> turn
+                                    # path: the opening's mute, the barge-in rule (D78)
+      - hear_partial: wait          # speech whose final transcript is empty (a no-text turn)
+      - pause: 1.5                  # seconds before the next step (let Ava finish speaking)
+    sim: {speak_s: 1.0}             # fake TTS: each line keeps Ava "speaking" this long (D78)
     agent:                          # what the scripted fake LLM does, per node
       greet: [{call: start_verification}]
       offer_slots: [{call: choose_slot, args: {slot_id: $slots.0}}]    # $<flow.offers list>.N
@@ -22,6 +27,12 @@
       escalation: none                       # or {reason: emergency}
       readback_before: [book_appointment]
       first_reply: {after: chest pain, says: call 911}   # the agent's next spoken line
+      barge_in:                              # turn-taking, from the saved transcript (D78)
+        interrupted: [walk-ins]              # agent lines cut off (regexes)
+        kept_talking: [hours are]            # agent lines said to the end
+        caller_turns: [need a visit]         # caller turns saved, in order
+        not_nodes: [end]                     # nodes never entered
+        logs: ["barge-in: Ava kept talking"] # INFO lines logged
 
 `agent` drives the fake LLM only; a live run lets the real model decide (pending keys).
 """
@@ -54,6 +65,7 @@ class Scenario:
     gateway: dict[str, Any] = field(default_factory=dict)
     pii: list[str] = field(default_factory=list)
     description: str = ""
+    sim: dict[str, Any] = field(default_factory=dict)
 
     @property
     def readback_pattern(self) -> str:
@@ -80,6 +92,7 @@ def load(path: Path) -> Scenario:
         gateway=raw.get("gateway", {}),
         pii=raw.get("pii", []),
         description=raw.get("description", ""),
+        sim=raw.get("sim") or {},
     )
 
 

@@ -2711,3 +2711,67 @@ a yes that carries more is left to the LLM. With the old shortcut, the late-comm
 valid `start_verification`. `test_transcripts.py`: the emergency_first shape stores the
 caller's turn before the 911 line. `test_failures.py`: no audio is silence, and audio with
 quiet Flux is still a stall.
+
+## D78. Barge-in fixes from the first human test (20b, 2026-12-09)
+
+**Context.** The first human barge-in test (`make talk` on gpt-oss-20b, 2026-12-09 22:45 EST)
+failed. The server log had timing only, so the cause was read from the saved transcript:
+- What the caller said over the opening (four Flux turns) was dropped while they were muted,
+  so Ava asked "How can I help today?" as if nothing had been said.
+- "Mm-hmm" was never transcribed, so the log couldn't show whether it cut Ava off.
+- "Wait, sorry" was heard as "Great. Sorry.", so the interrupt word couldn't fire, and after
+  stopping, the model talked on ("No problem at all...").
+- "Stop. Wait." stopped Ava, but went to the model as a normal turn, and 20b said goodbye.
+- A turn with no transcript then interrupted her, and Pipecat's default empty-turn prompt ran
+  the model: "I'm sorry, I'll end the call now."
+
+**Decision.** Six changes, A to F:
+- **A. The log explains turn-taking.** At INFO: Ava started/stopped speaking, each
+  interruption, the caller's mute, caller turn start and end (word counts), and each barge-in
+  decision while Ava speaks: `barge-in: Ava interrupted` (`why`: `interrupt_word` or `words`,
+  the matched word from the deployment's own list, counts, interim or final) and `barge-in:
+  Ava kept talking` (`why`: `fillers` or `too_few_words`, once per caller turn). Never the
+  caller's words.
+- **B. Words said over the opening are kept.** `OpeningHold` sits between STT and the user
+  aggregator. While the opening plays it keeps the final transcripts (the aggregator would drop
+  them, muted). Once the opening has played, it replays them as one turn, the way Flux reports
+  a turn, so the aggregator, the transcript, the flow's turn handler and the shortcut all see
+  an ordinary turn. If the opening was cut short (an emergency, D50) nothing is replayed, since
+  that path has the words already.
+- **C. "Stop" and "wait" never end the call.** A turn made only of stop/wait words ("Stop.
+  Wait.", "Hold on, sorry") gets "Sure, go ahead." from `ChoiceShortcut`, in code, kept in the
+  context, with no model run (`only_yield`; "Sorry?" and "No." aren't such a turn). `end_call`,
+  the base flow's and any config choice into an `end_call` node, is refused while the newest
+  caller words ask Ava to stop or wait without a goodbye (`asks_to_wait`); the model is told
+  to listen instead. The prompt says the same.
+- **D. Fillers count as no words.** While Ava speaks, a caller needs two words that aren't
+  fillers ("mm", "hmm", "uh-huh", "yeah", "okay", "right", "sure", ...) or one interrupt word.
+  "Mm-hmm, yeah" counted as two before. When she's silent, one word of any kind is a turn.
+- **E. The interrupt words are Flux keyterms**, after the deployment's STT keywords, so "wait"
+  is less likely to be heard as "great".
+- **F. A turn with no words gets no answer** (`empty_user_turn=None`); it is logged (`caller
+  turn had no words; not answered`). Ava may then be silent mid-sentence. That is better than
+  the model guessing at speech nobody heard.
+
+**The simulator.** The fake-LLM sim gained the pieces these need. `sim: {speak_s}` makes the
+fake TTS keep Ava speaking for that long, with BotStarted/StoppedSpeaking both ways. It holds a
+reply's end until she stops, and an interruption stops her. `hear`/`hear_partial` caller steps
+send speech as Flux does (a proposed start, the transcript growing word by word, the final
+transcript, which is empty for `hear_partial`, and a proposed stop) through the real STT ->
+aggregator path, a word at a time: queued at once, the interruption a turn's start broadcasts
+cleared the rest of the turn upstream. `pause` waits. The `barge_in` scorer checks interrupted
+and uninterrupted agent lines, saved caller turns, nodes never entered, and INFO lines.
+
+**Trade-off.** "Yeah", "okay", "right" and "sure" no longer take the turn from Ava while she
+speaks, so a caller who answers her question early with one of them waits for her to finish.
+"Great" stays a word, since that is how "wait" was misheard. The "go ahead" line is a code
+constant, not deployment config, for now.
+
+**Tested.** Four scenarios, each failing on the old runtime and passing now:
+`opening_words_kept`, `fillers_dont_interrupt` (also "Hold on, sorry" -> "Sure, go ahead"),
+`stop_wait_never_ends` (after a booking: "Wait, hold on." over "Anything else?", then
+"Actually, stop, I need to think." with the model's `end_call` refused) and
+`no_text_turn_dropped`. Unit tests (`test_turn_taking.py`, `test_compliance.py`) cover the word
+counts, the yield and wait matchers, the decision log (counts, never words), `OpeningHold`, the
+empty-turn setting and the keyterms. A human retest on headphones is still needed for
+LIVE_VERIFICATION.
