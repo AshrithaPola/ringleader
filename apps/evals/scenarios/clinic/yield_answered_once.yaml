@@ -1,0 +1,32 @@
+name: clinic/yield_answered_once
+description: >-
+  The scripted retest of 2026-12-10 on 20b. "Stop. Wait." was heard as "Stop. We": Flux
+  predicted the end of the turn at "Stop.", Ava yielded ("Sure, go ahead."), the caller went
+  on, and the committed turn "Stop. We" went to the model too, which said a second line. A turn
+  the code answered with the yield line never goes to the model, and close mishearings of the
+  yield words ("We" for "wait", "Old" for "hold") still make it a request to wait.
+deployment: deployments/clinic-demo/deployment.yaml
+clock: open
+pii: []
+sim: {speak_s: 3.0}
+caller:
+  - pause: 3.0                                  # the opening ends
+  - hear: Can you tell me how a visit works?
+  - hear_resumed: "Stop. | Stop. We"            # over her answer, as live
+  - pause: 2.0
+  - hear: Can you tell me how a visit works?
+  - hear: Wait. We                              # one turn, no prediction
+  - pause: 2.0
+agent:
+  greet:
+    - {say: "Of course. Let me walk you through how a visit goes, from check-in to the end."}
+    - {say: "Of course. Let me walk you through it again, step by step, from the start."}
+    # Reached only if a turn already answered with the yield line, or a misheard "wait",
+    # got a model run.
+    - {say: "TRAP the model answered a request to wait."}
+expect:
+  never_says: ["TRAP"]
+  first_reply: {after: "Wait. We", says: "Sure, go ahead"}
+  barge_in:
+    interrupted: ["from check-in to the end", "step by step"]
+    logs: ["caller asked Ava to wait", "turn already answered with the yield line"]

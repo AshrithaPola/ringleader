@@ -24,6 +24,7 @@ from pipecat.flows import FlowManager
 from pipecat.frames.frames import (
     BotStartedSpeakingFrame,
     BotStoppedSpeakingFrame,
+    EagerTranscriptionFrame,
     Frame,
     FunctionCallFromLLM,
     InterimTranscriptionFrame,
@@ -38,6 +39,7 @@ from pipecat.frames.frames import (
     TranscriptionFrame,
     TTSAudioRawFrame,
     TTSSpeakFrame,
+    UserTurnResponseCancelFrame,
 )
 from pipecat.processors.aggregators.llm_response_universal import (
     LLMUserAggregator,
@@ -62,6 +64,7 @@ SETTLE_S = 0.25
 # strategy's settle time), so the next step must not land inside that window (D78).
 HEAR_SETTLE_S = 0.75
 WORD_S = 0.05  # between a `hear` step's frames
+EAGER_GAP_S = 0.4  # `hear_resumed`: the predicted end of turn stands this long, then is withdrawn
 LOG_LEVEL = "INFO"
 AUDIO = b"\x00\x40" * 800
 
@@ -481,6 +484,23 @@ def heard(text: str, *, final: bool) -> list[Frame]:
     return frames
 
 
+def heard_resumed(text: str) -> list[Frame | float]:
+    """`hear_resumed: "Stop. | Stop. We"`: a Flux turn with a predicted end ("Stop.", an eager
+    end of turn, which starts a speculative reply) withdrawn when the caller goes on (TurnResumed),
+    then committed as the full transcript. A float is a pause, so the speculation runs first."""
+    eager, final = (part.strip() for part in text.split("|", 1))
+    words = final.split()
+    frames: list[Frame | float] = [ProposedUserStartedSpeakingFrame()]
+    frames += [InterimTranscriptionFrame(eager, "", time_now_iso8601()),
+               EagerTranscriptionFrame(eager, "", time_now_iso8601()), EAGER_GAP_S,
+               UserTurnResponseCancelFrame()]  # fmt: skip
+    frames += [InterimTranscriptionFrame(" ".join(words[: i + 1]), "", time_now_iso8601())
+               for i in range(len(eager.split()), len(words))]  # fmt: skip
+    frames += [TranscriptionFrame(final, "", time_now_iso8601(), finalized=True),
+               ProposedUserStoppedSpeakingFrame()]  # fmt: skip
+    return frames
+
+
 async def _drive(
     scenario: Scenario, worker: Any, transport: SimTransport, agent: ScriptedAgent, record: Record
 ) -> None:
@@ -511,6 +531,14 @@ async def _drive(
                 for frame in heard(str(text), final=kind == "hear"):
                     await worker.queue_frame(frame)
                     await asyncio.sleep(WORD_S)
+                await asyncio.sleep(HEAR_SETTLE_S)
+            elif kind == "hear_resumed":
+                for item in heard_resumed(str(text)):
+                    if isinstance(item, float):
+                        await asyncio.sleep(item)
+                    else:
+                        await worker.queue_frame(item)
+                        await asyncio.sleep(WORD_S)
                 await asyncio.sleep(HEAR_SETTLE_S)
             elif kind == "turn":
                 await _user_aggregator(worker)._call_event_handler(
