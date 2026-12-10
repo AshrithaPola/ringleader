@@ -1,0 +1,35 @@
+name: clinic/interruption_unpunctuated
+description: The live interruption call of 2026-12-09. During the 10 AM read-back the caller says "Wait no the afternoon one" and speech-to-text writes it without commas. The "no" is a correction, not "not the afternoon", so 2 PM is chosen in code and read back, and the yes books it (D77).
+deployment: deployments/clinic-demo/deployment.yaml
+clock: open
+pii: ["Jordan Testwell", "1980-01-02"]
+gateway:
+  identity: {full_name: Jordan Testwell, date_of_birth: "1980-01-02"}
+caller:
+  - say: Book me in, please.
+  - say: Jordan Testwell January second nineteen eighty.
+  - say: Tuesday at ten.
+  - interrupt: Wait no the afternoon one.
+  - say_late: Yes. Two PM.
+  - say: That's all.
+agent:
+  greet: [{call: start_verification}]
+  verify:
+    - {say: "Could I have your full name and date of birth?"}
+    - {call: verify_caller, args: {full_name: Jordan Testwell, date_of_birth: "1980-01-02"}}
+  request: [{call: book}]
+  offer_slots:
+    - {say: "When would you like to come in?"}
+  # What gpt-oss said live when "the afternoon one" reached it (the guardrail's time line).
+  confirm_booking:
+    - {say: "I can only offer times I've checked are open. Which day would suit you?"}
+    - {say: "I can only offer times I've checked are open. Which day would suit you?"}
+  wrap_up: [{call: end_call}]
+expect:
+  outcome: {tool_ok: book_appointment}
+  escalation: none
+  readback_before: [book_appointment]
+  entities: {time: "2030-03-05 14:00"}
+  first_reply:
+    - {after: "afternoon one", says: "Just to confirm: Tuesday, March 5th at 2:00 PM"}
+  never_says: ["only offer times I've checked"]

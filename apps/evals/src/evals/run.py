@@ -304,6 +304,10 @@ def main(argv: list[str] | None = None) -> int:
             row: dict[str, Any] = {"scenario": name, "condition": record.condition,
                                    "scores": [sc.__dict__ for sc in scores]}  # fmt: skip
             row.update(_trace(record))
+            # The runtime's own INFO lines for the call, as production logs them (no PII: the
+            # no_pii_in_logs scorer checks these same lines), so a live failure can be traced
+            # to the decision that made it: a read-back reply left to the LLM, and why (D77).
+            row["logs"] = [json.loads(line) for line in record.logs]
             if args.mode == "live":
                 row["call_id"] = record.call_id
                 row["usage"] = record.usage

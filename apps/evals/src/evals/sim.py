@@ -428,6 +428,13 @@ async def _drive(
                 await _user_aggregator(worker)._call_event_handler(
                     "on_user_turn_stopped", None, UserTurnStoppedMessage(content=text, timestamp="")
                 )
+            elif kind == "say_late":
+                # Live order (D77): the line the agent last spoke is committed to the context
+                # after the caller's reply to it. The sim's TTS commits nothing, so it is added.
+                spoken = [t for _, t in record.agent_said if not t.startswith("<call ")]
+                msgs: list[Any] = [{"role": "user", "content": text},
+                                   {"role": "assistant", "content": spoken[-1] if spoken else ""}]  # fmt: skip
+                await worker.queue_frame(LLMMessagesAppendFrame(msgs, run_llm=True))
             else:
                 if kind == "interrupt":
                     await worker.queue_frame(InterruptionFrame())

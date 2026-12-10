@@ -1,0 +1,37 @@
+name: clinic/yes_after_readback
+description: The live no_availability call of 2026-12-09. Friday has nothing, Tuesday is offered, "Ten works." is read back, and "Yes. Book it." reaches the runtime with the read-back committed to the context after it. The yes books in code; it isn't left to the model, which chose the same time again and repeated the read-back (D77).
+deployment: deployments/clinic-demo/deployment.yaml
+clock: open
+pii: ["Jordan Testwell", "1980-01-02"]
+gateway:
+  identity: {full_name: Jordan Testwell, date_of_birth: "1980-01-02"}
+caller:
+  - say: I'd like to book a checkup.
+  - say: Jordan Testwell, t e s t w e l l, born January second nineteen eighty.
+  - say: Friday, please.
+  - say: Tuesday then.
+  - say: Ten works.
+  - say_late: Yes. Book it.
+  - say: That's all, thanks.
+agent:
+  greet: [{call: start_verification}]
+  verify:
+    - {say: "Could you spell your full name and give me your date of birth?"}
+    - {call: verify_caller, args: {full_name: Jordan Testwell, date_of_birth: "1980-01-02"}}
+  request: [{call: book}]
+  offer_slots:
+    - {say: "What day would you like to come in?"}
+  # What gpt-oss did live when the yes reached it: chose the same time again, which reads it
+  # back again. Never reached when the yes books in code.
+  confirm_booking:
+    - {call: choose_other_slot, args: {slot_id: $slots.0}}
+    - {call: choose_other_slot, args: {slot_id: $slots.0}}
+  wrap_up: [{say: "You're booked for 10 AM on Tuesday. Anything else?"}, {call: end_call}]
+expect:
+  outcome: {tool_ok: book_appointment}
+  escalation: none
+  readback_before: [book_appointment]
+  entities: {name: Jordan Testwell, dob: "1980-01-02", time: "2030-03-05 10:00"}
+  first_reply:
+    - {after: "Ten works", says: "Just to confirm: Tuesday, March 5th at 10:00 AM"}
+    - {after: "Yes. Book it", says: "You're booked"}
