@@ -21,7 +21,7 @@ from test_guardrail import SpeechTTS, spoken
 
 from voice_runtime.flows import wants_new_booking
 from voice_runtime.guardrail import DEFAULT_TIME_LINE, Evidence, OutputGuardrail, check
-from voice_runtime.readback import match_time, offer_line
+from voice_runtime.readback import match_time, offer_line, only_yes
 from voice_runtime.spoken_dates import named_day, stated_days, stated_times
 
 MONDAY = date(2030, 3, 4)
@@ -535,3 +535,53 @@ def test_the_note_is_optional_for_the_model() -> None:
     choice = call.flow._choice(start)
     assert choice.properties["visit_reason"]["maxLength"] == 200
     assert "visit_reason" not in choice.required
+
+
+# -- a yes to the read-back books, as the caller says it (D77) ----------------------------------
+
+NO_LLM_HERE = {**ENTITY_CORRECTION, "offer_slots": [("say", "Which day?")] * 3,
+               # What gpt-oss did live when the yes reached it: chose the same time again.
+               "confirm_booking": [("call", "choose_other_slot", {"slot_id": SLOTS[0]["slot_id"]})] * 3}  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    "yes",
+    [
+        "Yes. Book it.",
+        "Yes please, book it, thank you so much.",
+        "Yes, that's perfect, please go ahead and book it for me.",
+        "!then_said Yes. Book it.",  # the read-back committed after the reply, as live
+    ],
+)
+def test_a_yes_to_the_read_back_books_in_code(yes: str) -> None:
+    call = Call(NO_LLM_HERE).run("Book me in.", "Tuesday, please.", "Ten works.", yes)
+    assert [b["slot_id"] for b in _booked(call)] == [SLOTS[0]["slot_id"]]
+    assert call.tts.said.count(READBACK.format("10:00 AM")) == 1  # not read back again
+
+
+def test_no_availability_live_shape_books_after_the_nearest_day() -> None:
+    """Live 2026-12-09: Friday had nothing, Tuesday was offered, "Ten works." was read back,
+    and "Yes. Book it." got the read-back again instead of a booking."""
+    gateway = FakeGateway(search_open_slots=[(200, {"slots": []}), (200, {"slots": SLOTS})])
+    call = Call(NO_LLM_HERE, gateway).run(
+        "Book me in.", "Friday, please.", "Tuesday then.", "Ten works.", "!then_said Yes. Book it."
+    )
+    assert [b["slot_id"] for b in _booked(call)] == [SLOTS[0]["slot_id"]]
+
+
+def test_interruption_live_shape_wait_no_without_commas_picks_the_afternoon() -> None:
+    """Live 2026-12-09: speech-to-text wrote "Wait no the afternoon one." with no commas, and
+    "no" was read as "not the afternoon"."""
+    call = Call(NO_LLM_HERE).run(
+        "Book me in.", "Tuesday at ten.", "Wait no the afternoon one.", "Yes. Two PM."
+    )
+    assert READBACK.format("2:00 PM") in call.tts.said
+    assert [b["slot_id"] for b in _booked(call)] == [SLOTS[2]["slot_id"]]
+
+
+@pytest.mark.parametrize(
+    "reply",
+    ["Yes, and it's for my knee.", "Yes? Is that with the doctor?", "Yes, but make it eleven."],
+)
+def test_a_yes_that_carries_more_is_left_to_the_llm(reply: str) -> None:
+    assert not only_yes(reply)

@@ -244,6 +244,12 @@ class Call:
                             "on_user_turn_stopped", None,
                             UserTurnStoppedMessage(content=line[6:], timestamp=""),
                         )  # fmt: skip
+                    elif line.startswith("!then_said "):
+                        # Live order (D77): the read-back the runtime spoke is committed to the
+                        # context after the caller's reply to it.
+                        msgs = [{"role": "user", "content": line[11:]},
+                                {"role": "assistant", "content": self.tts.said[-1]}]  # fmt: skip
+                        await self.worker.queue_frame(LLMMessagesAppendFrame(msgs, run_llm=True))
                     else:
                         msg = {"role": "user", "content": line}
                         await self.worker.queue_frame(LLMMessagesAppendFrame([msg], run_llm=True))
@@ -301,8 +307,9 @@ def first_offered(fm: FlowManager) -> tuple[Any, ...]:
     return ("call", "choose_slot", {"slot_id": next(iter(fm.state["offers"]["slots"]))})
 
 
-# A yes too long for the runtime to act on itself (D67): the scripted LLM makes the call.
-LONG_YES = "Yes, that's right, please go ahead with that one."
+# A yes that says more than yes, so the runtime leaves it to the LLM (D67, D77): the scripted
+# LLM makes the call. Still a clear yes, so the confirm tool may run.
+LONG_YES = "Yes, that's right, it's for my yearly checkup with the doctor."
 
 HAPPY_BOOKING: dict[str, list[Action]] = {
     "greet": [("call", "start_verification", {})],

@@ -50,6 +50,7 @@ from voice_runtime.readback import (
     match_time,
     nearest_line,
     offer_line,
+    only_yes,
     prefer_spelling,
     render,
     spoken_day,
@@ -89,7 +90,6 @@ SPOKEN_PLACEHOLDERS = {
 # Said before a write that waits for an operator's approval (assisted rollout, D46).
 HOLD_LINE = "One moment while I check that with the team."
 NOTE_CHARS = 200  # a choice's note, as long as book_appointment's reason may be (D69)
-CONFIRM_WORDS = 6  # a longer yes may carry more (a reason, a change): the LLM handles it
 
 
 class FlowGateError(RuntimeError):
@@ -718,7 +718,10 @@ class ConfigFlow(BaseFlow):
             for arg, offer in picks.items()
         }  # fmt: skip
         notes: dict[str, str] = choice.notes or {}
-        properties |= {arg: {"type": "string", "maxLength": NOTE_CHARS, "description": what}
+        # Optional, so null is allowed: gpt-oss sends "visit_reason": null for "not said", and
+        # Groq refused the whole call over it (live, 2026-12-09; D77).
+        properties |= {arg: {"type": ["string", "null"], "maxLength": NOTE_CHARS,
+                             "description": what}
                        for arg, what in notes.items()}  # fmt: skip
 
         async def handle(args: FlowArgs, fm: FlowManager) -> tuple[Any, NodeConfig | None]:
@@ -781,10 +784,16 @@ class ConfigFlow(BaseFlow):
         (tool,) = spec.confirm or []
         _, _, required = llm_parameters(tool)
         fills = (spec.fill or {}).get(tool, {})
-        short = len(reply.split()) <= CONFIRM_WORDS and not reply.rstrip().endswith("?")
-        if any(f not in fills for f in required) or not short or not confirmed(reply):
-            return None
-        if self._unconfirmed(name, fm) is not None:
+        why = (
+            "fields" if any(f not in fills for f in required)
+            else "not_only_yes" if not only_yes(reply)
+            else "unconfirmed" if self._unconfirmed(name, fm) is not None
+            else None
+        )  # fmt: skip
+        if why is not None:
+            # Why the LLM gets this reply instead (D77): reason codes only, never the words.
+            logger.info("read-back reply left to the LLM", node=name, why=why,
+                        words=len(reply.split()))  # fmt: skip
             return None
         logger.info("confirmed from the caller's yes", tool=tool, node=name)
         handler: Any = self._tool(name, tool).handler  # (args, fm), as the LLM's call runs it

@@ -404,18 +404,21 @@ runs higher, about 1.5x). 498 s held by the per-minute limit, no 429s. $0.27, al
 Guardrail: one `reasoning_leak` stripped in `interruption`, no `repeated_question`.
 
 Notes:
-- Open: a yes to the read-back didn't book in `no_availability` ("Yes. Book it." got the
-  read-back again) or in `interruption`. The code path for a short yes (D67) logged nothing
-  in any call, and this run's log has no INFO lines from the runtime to show why. Not
-  diagnosed yet.
+- A yes to the read-back didn't book in `no_availability` ("Yes. Book it." got the read-back
+  again) or in `interruption`. Found and fixed in D77: the read-back committed to the context
+  after the caller's yes made the shortcut skip it, and "Wait no the afternoon one" without
+  commas read as "not the afternoon". Live runs now keep the runtime's INFO lines (D77). Not
+  yet verified live.
 - gpt-oss sent `start_verification` with a null `visit_reason` three times; Groq refused the
-  tool call and the runtime's one retry went through each time.
+  tool call and the runtime's one retry went through each time. Optional fields accept null
+  now (D77).
 - Each long call ended with "provider stalled", an STT reconnect and "provider failure;
-  escalating" after the scripted caller ran out of lines. Not investigated; it didn't change
-  any score.
+  escalating" after the scripted caller ran out of lines. It didn't change any score. The
+  caller's audio had stopped; that is now logged as silence, not a provider failure (D77).
 - The saved transcript lists the 911 line before the caller's "chest pain" turn: the caller's
   turn is stored when it ends, and the line is spoken before that. The timing scorer
-  (`first_reply`) has the real order. The crew reads the stored order.
+  (`first_reply`) has the real order. The crew read the stored order; caller turns are now
+  stored by when they started (D77).
 
 ---
 

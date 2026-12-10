@@ -12,6 +12,8 @@
       - say: I'd like to book.      # a caller line (starts an LLM turn)
       - interrupt: Wait, actually.  # barges in while the agent is speaking
       - turn: I have chest pain     # a finished turn, as the turn detector reports it
+      - say_late: Yes. Book it.     # a caller line, with the agent's last line committed to the
+                                    # context after it, as live (D77); live: spoken like say
     agent:                          # what the scripted fake LLM does, per node
       greet: [{call: start_verification}]
       offer_slots: [{call: choose_slot, args: {slot_id: $slots.0}}]    # $<flow.offers list>.N
@@ -82,6 +84,12 @@ def load(path: Path) -> Scenario:
 
 
 def discover(pattern: str = "*") -> list[Scenario]:
+    """Scenarios by name, glob, or a fragment of their path. An exact name is only that
+    scenario: "clinic/interruption" must not also run "clinic/interruption_unpunctuated" (a
+    live run pays for each call)."""
+    exact = SCENARIOS / f"{pattern}.yaml"
+    if exact.is_file():
+        return [load(exact)]
     paths = sorted(p for p in SCENARIOS.glob("*/*.yaml") if p.match(f"{pattern}.yaml") or pattern == "*"
                    or pattern in str(p.relative_to(SCENARIOS)))  # fmt: skip
     return [load(p) for p in paths]

@@ -118,12 +118,12 @@ evals-plan: ## Live eval plan, cost and Groq free-plan check; calls nothing (RUN
 evals-live: .env ## Live evals: real LLM (Groq), Flux and Aura, synthesized caller (needs keys; RUNS=1, SAMPLE=N for fewer)
 	uv run --env-file .env python -m evals.run --mode live --runs $(or $(RUNS),1) $(if $(SAMPLE),--sample $(SAMPLE)) --conditions $(or $(CONDITIONS),clean) --json evals-live.json
 
-# The next live re-run: the three booking scenarios left after Night 3, plus no_availability
-# (D74) and emergency_first (D75), under a token cap inside Groq's free 200k a day (a rolling
-# 24 h window, counted by Groq, which runs above the evals' own usage figures: ~97k estimated
-# here is about 145k by Groq's count). Stops `make talk` first: it shares the key.
-LIVE_TONIGHT := clinic/slot_taken,clinic/interruption,clinic/entity_correction,clinic/no_availability,clinic/emergency_first
-live-tonight: .env ## Live re-run of the booking, no-availability and emergency-first scenarios (MAX_TOKENS=100000 cap); stops make talk; prints reasoning_leak / repeated_question events
+# The next live re-run: the three booking scenarios that failed on 2026-12-09 at 20:53, after
+# the read-back fixes (D77), under a token cap inside Groq's free 200k a day (a rolling 24 h
+# window, counted by Groq, which runs above the evals' own usage figures: ~70k estimated here
+# is about 105k by Groq's count). Stops `make talk` first: it shares the key.
+LIVE_TONIGHT := clinic/slot_taken,clinic/interruption,clinic/no_availability
+live-tonight: .env ## Live re-run of slot_taken, interruption and no_availability (MAX_TOKENS=100000 cap); stops make talk; prints reasoning_leak / repeated_question events
 	@# "[v]" so the pattern doesn't match this recipe's own shell.
 	@if pgrep -f "[v]oice_runtime.server --browser" >/dev/null; then \
 		pkill -f "[v]oice_runtime.server --browser" && echo "Stopped make talk (it shares the Groq key)."; \
@@ -132,7 +132,8 @@ live-tonight: .env ## Live re-run of the booking, no-availability and emergency-
 	@rm -f live-tonight.json; status=0; \
 	uv run --env-file .env python -m evals.run --mode live --scenario $(LIVE_TONIGHT) \
 		--max-tokens $(or $(MAX_TOKENS),100000) --json live-tonight.json || status=$$?; \
-	uv run python -m evals.events live-tonight.json --kinds reasoning_leak,repeated_question; \
+	uv run python -m evals.events live-tonight.json --kinds reasoning_leak,repeated_question \
+		--logs "read-back reply,confirmed from,choice made,provider stalled,caller audio stopped"; \
 	exit $$status
 
 postcall: .env ## Post-call redaction pass (Presidio, production's large spaCy model) -> redacted_transcripts

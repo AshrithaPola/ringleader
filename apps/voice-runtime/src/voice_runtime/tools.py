@@ -56,11 +56,26 @@ def llm_parameters(tool: str) -> tuple[str, dict[str, Any], list[str]]:
     # Fields the runtime fills from another (an embedding, its model): never the LLM's (D40).
     embeds = entry.get("embeds") or {}
     hidden = {embeds.get("into"), embeds.get("model_field")} - {None}
+    required = [r for r in params.get("required", []) if r not in hidden]
+    properties = {k: v for k, v in params.get("properties", {}).items() if k not in hidden}
     return (
         request.get("description", tool),
-        {k: v for k, v in params.get("properties", {}).items() if k not in hidden},
-        [r for r in params.get("required", []) if r not in hidden],
+        {k: v if k in required else nullable(v) for k, v in properties.items()},
+        required,
     )
+
+
+def nullable(schema: dict[str, Any]) -> dict[str, Any]:
+    """An optional field the LLM may send as null (D77): gpt-oss sends `"visit_reason": null`
+    for "not given", and Groq refuses a tool call whose arguments don't match the schema.
+    call_tool drops nulls, so the gateway's contract never sees one."""
+    kind = schema.get("type")
+    if not isinstance(kind, str) or kind == "null":
+        return schema
+    out = {**schema, "type": [kind, "null"]}
+    if isinstance(schema.get("enum"), list) and None not in schema["enum"]:
+        out["enum"] = [*schema["enum"], None]
+    return out
 
 
 def name_fields(tool: str) -> list[str]:
@@ -77,6 +92,7 @@ def idempotency_key(client: GatewayClient, tool: str) -> str:
 
 async def call_tool(client: GatewayClient, tool: str, args: dict[str, Any]) -> dict[str, Any]:
     """Run a gateway tool. Always returns: the response, or {"error", "message", ...}."""
+    args = {k: v for k, v in args.items() if v is not None}  # an optional field left out (D77)
     if catalog()[tool]["changes_records"]:
         args = {**args, "idempotency_key": idempotency_key(client, tool)}
     attributes = {"tool.name": tool, "call.id": client.call_id}
