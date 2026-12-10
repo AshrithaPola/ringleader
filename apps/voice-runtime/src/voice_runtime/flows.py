@@ -26,7 +26,7 @@ import asyncio
 import re
 import time
 from collections.abc import Awaitable, Callable, Coroutine, Mapping
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -48,6 +48,7 @@ from voice_runtime.pipeline import system_prompt
 from voice_runtime.readback import (
     confirmed,
     match_time,
+    nearest_line,
     offer_line,
     prefer_spelling,
     render,
@@ -126,7 +127,9 @@ class BaseFlow:
         self._now = now or (lambda: datetime.now(ZoneInfo(d.business_hours.timezone)))
         # What this call has established, for the output guardrail (D39).
         self.evidence = Evidence(d, self._now())
-        self._keywords = [k.lower() for k in d.escalation.triggers.keywords or []]
+        self._keywords = [
+            k.lower().replace("\u2019", "'") for k in d.escalation.triggers.keywords or []
+        ]
         self._enabled = set(d.tools.enabled)
         # What the caller said, kept only so the briefing's redaction can learn their name.
         self._heard: list[str] = []
@@ -182,8 +185,26 @@ class BaseFlow:
         returns at once: nothing here waits on the pipeline (D24).
         """
         self._heard.append(text)
-        lowered = text.lower()
-        if fm.state.get("escalated") or not any(k in lowered for k in self._keywords):
+        if self.is_emergency(text):
+            await self.emergency(fm)
+
+    async def emergency(self, fm: FlowManager) -> None:
+        """An escalation keyword was heard. Called from the turn event and from ChoiceShortcut
+        (whichever sees the turn first) and safe to call twice: the emergency line is said once
+        and the transfer starts once. Nothing here waits on the pipeline (D24): queue_frame only
+        queues, and the escalation runs as a task."""
+        line = self.d.escalation.emergency_line
+        if line and not fm.state.get("emergency_said"):
+            # First, before verification, booking or the transfer, even mid-transfer (D75).
+            # The turn's LLM run is dropped by ChoiceShortcut, so nothing is said before it.
+            fm.state["emergency_said"] = True
+            logger.warning(
+                "escalation keyword heard; saying the emergency line", node=fm.current_node
+            )
+            await fm.worker.queue_frame(TTSSpeakFrame(line, append_to_context=False))
+            if self.on_spoken is not None:
+                self.on_spoken(line, "emergency")
+        if fm.state.get("escalated"):
             return
         fm.state["escalated"] = True
         logger.warning("escalation keyword heard; transferring", node=fm.current_node)
@@ -192,6 +213,12 @@ class BaseFlow:
             await fm.set_node_from_config(await self._escalate(fm, "emergency", None))
 
         self._spawn(escalate())
+
+    def is_emergency(self, text: str) -> bool:
+        """Does the caller's turn name an escalation keyword? Curly apostrophes count as
+        straight ones, as speech-to-text writes both."""
+        lowered = text.lower().replace("\u2019", "'")
+        return any(k in lowered for k in self._keywords)
 
     def _spawn(self, coro: Coroutine[Any, Any, None]) -> None:
         task = asyncio.create_task(coro)
@@ -791,8 +818,7 @@ class ConfigFlow(BaseFlow):
         if search is None or asked is None:
             return None
         day, part = asked
-        body = {field: day.isoformat() if source == "day" else part
-                for field, source in search.args.items() if source == "day" or part}  # fmt: skip
+        body = search_body(search.args, day, day, part)
         logger.info("searching the day the caller named", node=name, part_of_day=part)
         result = await call_tool(self.client, search.tool, body)
         self.evidence.record_tool(search.tool, result)
@@ -817,6 +843,9 @@ class ConfigFlow(BaseFlow):
                     return self._apply_choice(choice, {arg: item_id}, fm)
         what = spoken_day(day) + (f" ({part})" if part else "")
         if not found:
+            nearest = await self._nearest_days(name, fm, day, part)
+            if nearest is not None:
+                return nearest
             note = (f"{search.tool} found nothing open on {what}. Tell the caller, and ask "
                     "which other day would suit them.")  # fmt: skip
             return self.node(name, fm, note)
@@ -829,6 +858,52 @@ class ConfigFlow(BaseFlow):
                 f"{listed}. Wait for the caller to choose.")  # fmt: skip
         node = self.node(name, fm, note)
         node["pre_actions"] = [{"type": "tts_say", "text": line}]
+        node["respond_immediately"] = False
+        return node
+
+    async def _nearest_days(
+        self, name: str, fm: FlowManager, day: date, part: str | None
+    ) -> NodeConfig | None:
+        """Nothing open on the day the caller named (D74): one search of the node's
+        `nearest_days` either side of it (from today on), and the runtime says the nearest days
+        that have openings, so the call doesn't stall on "which other day?". The times found
+        join the offers list ("Tuesday at ten" then chooses in code). None when not configured,
+        the search failed or nothing is open in the range: the LLM tells the caller."""
+        search = self.flow.nodes[name].day_search
+        if search is None or not search.nearest_days:
+            return None
+        tz = ZoneInfo(self.d.business_hours.timezone)
+        today = self._now().astimezone(tz).date()
+        span = timedelta(days=search.nearest_days)
+        start, end = max(today, day - span), day + span
+        logger.info("nothing open that day; searching the nearest days", node=name)
+        result = await call_tool(
+            self.client, search.tool, search_body(search.args, start, end, part)
+        )
+        self.evidence.record_tool(search.tool, result)
+        if "error" in result:
+            return None
+        self._remember(search.tool, result, fm)
+        offer = self._offer(search.offers)
+        when = offer.when or ""
+        days: set[date] = set()
+        for source in offer.from_:
+            items = result.get(source.field) if source.tool == search.tool else None
+            for item in items if isinstance(items, list) else []:
+                if isinstance(item, dict) and item.get(offer.id) and item.get(when):
+                    days.add(datetime.fromisoformat(str(item[when])).astimezone(tz).date())
+        days.discard(day)
+        if not days:
+            return None
+        nearest = sorted(sorted(days, key=lambda d: (abs((d - day).days), d))[:NEAREST_SAID])
+        for found in nearest:
+            self.evidence.add_searched_day(found)
+        listed = ", ".join(spoken_day(d) for d in nearest)
+        note = (f"Nothing was open on {spoken_day(day)}{f' ({part})' if part else ''}. The "
+                f"system searched the days around it and just told the caller the nearest days "
+                f"with openings: {listed}. Wait for the caller to pick a day.")  # fmt: skip
+        node = self.node(name, fm, note)
+        node["pre_actions"] = [{"type": "tts_say", "text": nearest_line(day, part, nearest)}]
         node["respond_immediately"] = False
         return node
 
@@ -871,6 +946,19 @@ class ConfigFlow(BaseFlow):
 def _key(tool: str, body: Mapping[str, Any]) -> tuple[str, str]:
     """A verification attempt's details, to know whether this exact try already failed."""
     return tool, repr(sorted((k, str(v).lower()) for k, v in body.items()))
+
+
+NEAREST_SAID = 2  # how many of the nearest open days the runtime says (D74)
+
+
+def search_body(
+    args: Mapping[str, str], start: date, end: date, part: str | None
+) -> dict[str, str]:
+    """A day_search request (D63): `day` and `day_from` take the start, `day_to` the end (the
+    same day, except in the nearest-days search, D74), and `part_of_day` the part named."""
+    values = {"day": start.isoformat(), "day_from": start.isoformat(),
+              "day_to": end.isoformat(), "part_of_day": part}  # fmt: skip
+    return {field: str(values[source]) for field, source in args.items() if values.get(source)}
 
 
 _BOOK = re.compile(r"\b(book|booking|new appointment|make an appointment|schedule (a|an|me)\b)")

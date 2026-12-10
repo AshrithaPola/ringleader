@@ -258,6 +258,10 @@ class Escalation(BaseModel):
     """
     handoff_message: Annotated[str, Field(max_length=300, min_length=1)]
     triggers: Triggers
+    emergency_line: Annotated[str | None, Field(max_length=300, min_length=10)] = None
+    """
+    Said word for word by the runtime the moment a caller turn names an escalation keyword, before anything else: before verification, booking or the transfer, and even when a transfer is already under way. That turn's LLM run is dropped (D75). Unset: the keyword only starts the transfer.
+    """
     emergency_instruction: Annotated[str | None, Field(max_length=400, min_length=10)] = None
     """
     What to tell a caller who reports an emergency when nobody can take the call (after hours). Default: hang up and call 911.
@@ -399,10 +403,14 @@ class DaySearch(BaseModel):
     """
     args: dict[
         Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_]{1,63}$")],
-        Literal["day", "part_of_day"],
+        Literal["day", "day_from", "day_to", "part_of_day"],
     ]
     """
-    The tool's request fields and what the code fills them with: the named day (ISO date) or the part of the day the caller named (morning, afternoon, evening; left out if none).
+    The tool's request fields and what the code fills them with: the named day (ISO date), the start and end of the searched range (day_from, day_to: both the named day, except in the nearest_days search), or the part of the day the caller named (morning, afternoon, evening; left out if none).
+    """
+    nearest_days: Annotated[int | None, Field(ge=1, le=14)] = None
+    """
+    When the named day has nothing open, the runtime searches this many days either side of it (from today on; needs day_from and day_to in args) and says the nearest days that have openings, instead of leaving the caller to guess another day (D74).
     """
     max_offered: Annotated[int | None, Field(ge=1, le=5)] = 3
     """
