@@ -105,9 +105,19 @@ def test_save_transcript_round_trip() -> None:
         Turn("caller", "My name is Jane Doe, born March 5th, 1990.", now),
         Turn("agent", "Thanks, Jane, we're open", now, interrupted=True, metadata={"g": [1]}),
     ]
+    t.add_event("tool", "escalate_to_human", "ok")
+    t.add_event("transfer", "warm", "started", "caller_requested")
     save_transcript(dsn, t, redactor_for(CLINIC))
     with psycopg.connect(dsn) as conn:
         try:
+            (events,) = conn.execute(
+                "select events from calls where id = %s", (call_id,)
+            ).fetchone() or (None,)
+            assert [{k: v for k, v in e.items() if k != "at"} for e in events] == [
+                {"kind": "tool", "name": "escalate_to_human", "outcome": "ok"},
+                {"kind": "transfer", "name": "warm", "outcome": "started",
+                 "reason": "caller_requested"},
+            ]  # fmt: skip
             rows = conn.execute(
                 "select seq, role, text, interrupted, redacted, metadata from transcript_turns"
                 " where call_id = %s order by seq",

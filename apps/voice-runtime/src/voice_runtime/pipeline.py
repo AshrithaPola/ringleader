@@ -545,6 +545,7 @@ def build_worker(
     if flow and transcript:
         flow.on_note = transcript.note  # cited knowledge chunks, per agent turn (D40)
         flow.on_spoken = transcript.add_spoken  # the assisted hold line (D46)
+        flow.on_event = transcript.add_event  # tool results and transfers, for the crew (D76)
     context = LLMContext()
     aggregators = LLMContextAggregatorPair(context, user_params=user_turn_params(d))
     if transcript:

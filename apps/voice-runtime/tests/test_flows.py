@@ -222,6 +222,8 @@ class Call:
             self.transport, d, {}, services=services, flow=self.flow, caller_number=caller_number
         )
         self.fm: FlowManager | None = None
+        self.events: list[tuple[str, str, str, str | None]] = []
+        self.flow.on_event = lambda *e: self.events.append(e)
 
     def run(self, *caller: str, settle: float = 0.3) -> "Call":
         async def go() -> None:
@@ -655,6 +657,27 @@ def test_is_emergency_reads_keywords_whatever_the_case_or_apostrophe(said: str) 
     flow = ConfigFlow(CLINIC, GatewayClient(GatewaySettings("http://x", "t" * 32), "c"))
     assert flow.is_emergency(said)
     assert not flow.is_emergency("my chest is fine, just a checkup")
+
+
+def test_call_4_the_flow_records_the_transfer_the_transcript_cannot_show() -> None:
+    """D76: the warm transfer leaves no transcript line, so the call's events carry it."""
+    script = {"greet": [("call", "escalate_to_human", {"reason": "caller_requested"})]}
+    call = Call(script).run("Can I just talk to a person?")
+    assert call.events == [
+        ("tool", "escalate_to_human", "ok", None),
+        ("transfer", "warm", "started", "caller_requested"),
+    ]
+
+
+def test_a_failed_transfer_and_tool_errors_are_call_events() -> None:
+    script = {"greet": [("call", "escalate_to_human", {"reason": "caller_requested"})]}
+    call = Call(script, warm_fails=True).run("A person, please.")
+    assert call.events[-2:] == [
+        ("transfer", "warm", "started", "caller_requested"),
+        ("transfer", "warm", "failed", None),
+    ]
+    after = Call(script, now=CLOSED).run("A person, please.")
+    assert after.events[-1] == ("transfer", "after_hours", "not_started", "caller_requested")
 
 
 def test_escalation_after_hours_goes_to_the_after_hours_path() -> None:
