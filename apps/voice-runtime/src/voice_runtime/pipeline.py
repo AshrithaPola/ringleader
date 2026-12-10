@@ -50,7 +50,7 @@ from voice_runtime.config import Deployment
 from voice_runtime.config.models import LlmProvider
 from voice_runtime.failures import ProviderFailureHandler, Transfer
 from voice_runtime.guardrail import Evidence, OutputGuardrail
-from voice_runtime.hours import describe_hours, describe_now
+from voice_runtime.hours import asks_hours, describe_hours, describe_now, only_hours, spoken_hours
 from voice_runtime.llm_failover import FailoverLLM, LLMFailover
 from voice_runtime.observability import TurnLatencyObserver
 from voice_runtime.tracing import tracer
@@ -115,7 +115,10 @@ def confirmation_rules(d: Deployment) -> str:
 def system_prompt(d: Deployment, now: datetime) -> str:
     bh = d.business_hours
     prompt = d.agent.system_prompt.strip()
-    prompt += f"\n\nOpening hours:\n{describe_hours(bh, now.date())}\n{describe_now(bh, now)}"
+    prompt += (
+        "\n\nOpening hours (for your own reasoning: the system tells callers the hours, so never "
+        f"state them yourself):\n{describe_hours(bh, now.date())}\n{describe_now(bh, now)}"
+    )
     rules = confirmation_rules(d)
     if rules:
         prompt += f"\n\nGetting details right:\n{rules}"
@@ -268,6 +271,18 @@ class ChoiceShortcut(FrameProcessor):
             # nothing is said before it or instead of it. Also called by the turn event.
             await self.flow.emergency(self.fm)
             return True
+        if asks_hours(text):
+            # Opening hours are said from business_hours in code, never by the model (D79).
+            # Asked with something else ("... and can I book?"), the model answers the rest
+            # after, and any hours it states are left out by the guardrail.
+            line = spoken_hours(self.flow.d.business_hours, self.flow._now())
+            alone = only_hours(text)
+            logger.info("hours answered in code", whole_turn=alone)
+            await self.push_frame(TTSSpeakFrame(line))
+            if alone:
+                return True
+            self.flow.evidence.hours_said = True
+            return False
         if only_yield(text):
             # "Stop. Wait." asks Ava to listen (D78): live, gpt-oss-20b took it as the end of
             # the call and said goodbye. Said in code, kept in the context, and no LLM run.

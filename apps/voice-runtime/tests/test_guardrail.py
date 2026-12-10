@@ -88,13 +88,12 @@ def test_atoms_normalise_how_numbers_are_said() -> None:
         "We have a 48-hour cancellation policy.",  # the FAQ says 24
         "Cancellations are free.",  # nowhere in the knowledge
         "There's no fee for a late cancellation.",
-        "We're open until 9 PM tonight.",  # Monday closes at 5
-        "We're open on Sundays.",  # Sunday is closed
         "We accept Kaiser insurance.",  # not in the insurance FAQ
         "Our policy is that walk-ins without appointments are always welcome.",
     ],
 )
-def test_fabricated_policy_hours_or_price_is_rewritten(text: str) -> None:
+def test_fabricated_policy_or_price_is_rewritten(text: str) -> None:
+    # Hours, right or wrong, are replaced with the runtime's (D79): see below.
     assert verdict(text) == (False, "knowledge")
 
 
@@ -102,15 +101,12 @@ def test_fabricated_policy_hours_or_price_is_rewritten(text: str) -> None:
     "text",
     [
         "Please cancel at least 24 hours ahead, or there may be a 40 dollar fee.",
-        "We're open until 5:00 PM today.",
-        "We're open until 7 PM on Wednesdays.",
-        "We're closed on Sundays.",
         "We accept Aetna, Blue Cross and Cigna, plus Medicare.",
         "Free parking is in the garage behind the building.",
         "Our cancellation policy is to cancel at least a day ahead, or a late fee may be charged.",
     ],
 )
-def test_approved_policy_hours_and_prices_pass(text: str) -> None:
+def test_approved_policy_and_prices_pass(text: str) -> None:
     ok, kind = verdict(text)
     assert ok and kind == "knowledge", text
 
@@ -696,7 +692,8 @@ def test_a_suspect_sentence_is_held_whole_before_it_is_judged() -> None:
 def test_a_reply_without_reasoning_records_nothing() -> None:
     events: list[dict[str, object]] = []
     guard = OutputGuardrail(CLINIC, evidence(), on_rewrite=events.append)
-    text = "Sure, what day works for you? We're open Monday to Friday."
+    # Not an hours statement: those are the runtime's to say (D79).
+    text = "Sure, what day works for you? Mornings are usually quieter."
     assert spoken(guard, stream(*chunked(text, 5))) == text
     assert events == []
 
@@ -765,3 +762,85 @@ def test_the_same_question_in_the_next_reply_is_asked_again() -> None:
     guard = OutputGuardrail(CLINIC, evidence())
     q = "What time on Tuesday works best for you?"
     assert spoken(guard, [*stream(q), *stream(q)]) == q + q
+
+
+# -- D79: hours from code, policies need a source, "feel free" -------------------------------
+
+
+def _through(guard: OutputGuardrail, reply: str) -> str:
+    return spoken(
+        guard, [LLMFullResponseStartFrame(), LLMTextFrame(reply), LLMFullResponseEndFrame()]
+    )
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "Our hours are Monday through Friday, 8 AM to 5 PM.",
+        "We're open until 5 today.",
+        "We close at 4 on Fridays.",
+        "We're closed on Sundays.",  # right, and still the runtime's to say
+        "We're open until 7 PM on Wednesdays.",
+        "We're open until 9 PM tonight.",  # wrong: Monday closes at 5
+        "We're open on Sundays.",  # wrong: Sunday is closed
+    ],
+)
+def test_hours_stated_by_the_model_are_the_runtimes_to_say(said: str) -> None:
+    verdict = check(said, evidence())
+    assert (verdict.ok, verdict.kind, verdict.reason) == (False, "hours", "hours_from_code")
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "If we're closed, I can take a message.",  # a plan, not a statement
+        "I have 10 AM open on Tuesday.",  # an offered slot
+        "Are you hoping to come in when we open?",  # a question
+    ],
+)
+def test_talk_about_open_times_that_is_not_the_hours_passes(said: str) -> None:
+    assert check(said, evidence()).kind != "hours"
+
+
+def test_the_hours_rewrite_is_the_hours_from_config() -> None:
+    events: list[dict[str, object]] = []
+    guard = OutputGuardrail(CLINIC, Evidence(CLINIC, NOW), on_rewrite=events.append)
+    assert guard.hours_line().startswith("We're open Monday, Tuesday and Thursday from 8 AM")
+    down = _through(guard, "Sure. We're open until 7 every day. Anything else?")
+    assert "We're open until 7" not in down and guard.hours_line() in down
+    assert events[0]["kind"] == "hours"
+
+
+def test_hours_already_said_in_code_are_left_out_of_the_reply() -> None:
+    ev = Evidence(CLINIC, NOW)
+    ev.hours_said = True
+    events: list[dict[str, object]] = []
+    guard = OutputGuardrail(CLINIC, ev, on_rewrite=events.append)
+    down = _through(guard, "Our hours are 8 to 5 every weekday. I can book that checkup for you.")
+    assert down.strip() == "I can book that checkup for you."
+    assert events[0]["reason"] == "said_in_code"
+    assert ev.hours_said is False  # for this reply only
+
+
+def test_a_policy_with_no_source_is_not_said() -> None:
+    # Live, 2026-12-09: the search found nothing about walk-ins (D79).
+    verdict = check("We don't accept walk-ins.", evidence(retrieved=False))
+    assert (verdict.ok, verdict.reason) == (False, "policy_not_approved")
+    assert not check("We offer telehealth visits.", evidence(retrieved=False)).ok
+
+
+def test_a_policy_the_retrieved_knowledge_states_passes() -> None:
+    ev = Evidence(CLINIC, NOW)
+    ev.add_knowledge("What insurance do you accept? We accept most major plans, including Aetna.")
+    assert check("We accept most major insurance plans.", ev).ok
+    assert check("We have openings on Tuesday at 10 AM.", ev).ok  # not a policy
+
+
+@pytest.mark.parametrize(
+    "said",
+    ["Feel free to call back if you need anything else.", "You're free to call back anytime."],
+)
+def test_feel_free_is_not_a_price(said: str) -> None:
+    # Live: "feel free to call back" was rewritten as an unapproved "free" (D79).
+    assert check(said, evidence(retrieved=False)).ok
+    assert not check("Parking is free.", evidence(retrieved=False)).ok  # still a price

@@ -92,6 +92,9 @@ transport.input() → stt → aggregators.user() → shortcut → llm → guardr
   "Escalation from anywhere"). It reads the newest caller message even when a line the
   runtime spoke was committed to the context after it; live, that order once sent a clear
   "Yes. Book it." to the model (D77).
+  An hours question ("what are your hours?", "are you open Saturday?") is answered there too,
+  from `business_hours` (`spoken_hours`, D79); if the turn asked something else as well, the
+  model answers the rest.
 - **The LLM** is Groq's `openai/gpt-oss-120b` (D53, kept after a live comparison, D54), built
   from config by `build_llm` (`BudgetedGroqLLM`), behind a failover switch to a second LLM
   (`with_fallback`, `llm_failover.py`, D42): Groq's `openai/gpt-oss-20b` by default, switched
@@ -254,9 +257,15 @@ each clause (with the rest of its sentence so far) before it reaches TTS:
   result in this call from a tool whose contract entry says it backs that claim
   (`backs_claims` in `packages/tool-schema`). The time or id in the claim must match the tool
   result, so "booked for 3 PM" after a 10 AM booking is caught.
-- **Knowledge claims** (a fee, a policy, hours, an address) must be backed by approved text:
-  the deployment's FAQs and hours, and knowledge chunks retrieved in this call (D40). Every
-  number and proper noun has to appear there.
+- **Knowledge claims** (a fee, a policy, an address) must be backed by approved text: the
+  deployment's FAQs and hours, and knowledge chunks retrieved in this call (D40). Every number
+  and proper noun has to appear there. A policy said without the word ("we don't accept
+  walk-ins", "we only see adults") counts too, and most of its words must come from that text
+  (D79). Search scores can't tell a miss from a hit, so this is where an invented policy is
+  stopped. "Feel free to call back" isn't a price.
+- **Opening hours are the runtime's** (D79): the model's statement of them ("we're open until
+  5") is replaced with `spoken_hours`, said from `business_hours`, or left out if the runtime
+  said the hours this turn already.
 - **Instruction echo:** a reply that repeats nine or more words of the system prompt
   (`shingles`) is refused, so Ava can't read out her instructions (D43).
 - **Times nobody offered** (`offered_times_only`, D63): in the booking nodes, a date or clock
@@ -273,7 +282,7 @@ each clause (with the rest of its sentence so far) before it reaches TTS:
   and length, where an echo came from, never the words (D59). Those events go to the
   warehouse and are counted on the dashboard (step 9, D70).
 
-The six kinds a reply can trip are `action`, `knowledge`, `instructions`, `time`,
+The seven kinds a reply can trip are `action`, `knowledge`, `hours`, `instructions`, `time`,
 `reasoning_leak` and `repeated_question`.
 
 *Why after the LLM and not only in the prompt:* a prompt asks; this enforces. It's string
