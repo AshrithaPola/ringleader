@@ -88,7 +88,9 @@ def test_eager_end_of_turn_is_wired_on_both_ends() -> None:
 # -- D78: fillers, yield-only turns, the barge-in log, no-text turns, keyterms ---------------
 
 
-@pytest.mark.parametrize("fillers", ["Mm-hmm, yeah.", "Yeah, okay.", "Uh-huh, right, right."])
+@pytest.mark.parametrize(
+    "fillers", ["Mm-hmm, yeah.", "Yeah, okay.", "Uh-huh, right, right.", "Mhmm. Uhhuh."]
+)
 def test_two_fillers_still_do_not_interrupt_ava(fillers: str) -> None:
     # Counted as words before D78: "mm-hmm, yeah" was two and cut Ava off.
     down = _downstream([BotStartedSpeakingFrame(), _heard(fillers)])
@@ -107,8 +109,12 @@ def test_a_filler_when_ava_is_silent_is_still_a_turn() -> None:
 
 @pytest.mark.parametrize(
     ("text", "expected"),
-    [("Mm-hmm.", 0), ("yeah okay", 0), ("Great. Sorry.", 2), ("wait, that's wrong", 3)],
-)
+    [("Mm-hmm.", 0), ("yeah okay", 0), ("Great. Sorry.", 2), ("wait, that's wrong", 3),
+     # Spellings Flux uses (the 20b retest wrote "Mhmm", 2026-12-10)
+     ("Mhmm.", 0), ("Mhmm. Uhhuh.", 0), ("mm hmm", 0), ("Mmhmm", 0), ("Uh huh.", 0),
+     ("Hmmm, ummm.", 0), ("Mkay.", 0), ("Yea, yup.", 0),
+     ("Mhmm, I see.", 2), ("summer umbrella", 2)],
+)  # fmt: skip
 def test_counted_words(text: str, expected: int) -> None:
     from voice_runtime.turn_taking import counted_words
 
@@ -116,8 +122,10 @@ def test_counted_words(text: str, expected: int) -> None:
 
 
 @pytest.mark.parametrize(
-    "text", ["Stop. Wait.", "Hold on, sorry.", "Wait a sec.", "Okay, hang on one moment please."]
-)
+    "text", ["Stop. Wait.", "Hold on, sorry.", "Wait a sec.", "Okay, hang on one moment please.",
+             # Misheard yield words, with a yield word heard (the 20b retest, 2026-12-10)
+             "Stop. We", "Hold on. Old", "Wait, way.", "Mhmm, wait."]
+)  # fmt: skip
 def test_only_yield(text: str) -> None:
     from voice_runtime.turn_taking import only_yield
 
@@ -125,8 +133,9 @@ def test_only_yield(text: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "text", ["Sorry?", "No.", "Yes, book it.", "Wait, what time was that?", "Stop calling me", ""]
-)
+    "text", ["Sorry?", "No.", "Yes, book it.", "Wait, what time was that?", "Stop calling me", "",
+             "We.", "Wait, what?", "Wait, we need to reschedule."]
+)  # fmt: skip
 def test_not_only_yield(text: str) -> None:
     from voice_runtime.turn_taking import only_yield
 
@@ -168,7 +177,8 @@ def test_each_decision_is_logged_with_counts_not_words() -> None:
 
     final = TranscriptionFrame("Mm-hmm.", "caller", "2026-10-30T19:45:00Z")
     kept = _decisions([BotStartedSpeakingFrame(), _heard("Mm-hmm."), final])
-    assert kept == [{"msg": "barge-in: Ava kept talking", "why": "fillers", "words": 2,
+    # "Mm-hmm" is one word, "mhm", since filler spellings are rewritten first
+    assert kept == [{"msg": "barge-in: Ava kept talking", "why": "fillers", "words": 1,
                      "counted": 0, "min_words": 2}]  # fmt: skip
     cut = _decisions([BotStartedSpeakingFrame(), _heard("Stop.")])
     assert cut[0]["msg"] == "barge-in: Ava interrupted"

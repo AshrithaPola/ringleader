@@ -2822,3 +2822,52 @@ said as written). Both fail on the previous runtime. Unit tests: `spoken_hours` 
 closed, a holiday), the hours-question matcher, the hours verdict and its exceptions (plans,
 offered slots, questions, other places' hours), policies with and without a source, and
 "feel free".
+
+## D80. Held opening words are one turn, filler spellings are normalized, a yield is answered once
+
+**Context.** A scripted retest on 20b (2026-12-10, live harness, Deepgram caller voice) of the
+D78 human-test steps found three defects in the barge-in fixes:
+- Words said over the opening were handed on as the first turn (D78), but that turn never
+  ended. `OpeningHold` pushed the proposed start, the transcript and the proposed stop together.
+  The turn's start made the aggregator broadcast an interruption, which resets its queue, and
+  the stop queued behind the transcript was lost. The controller then saw the caller as still
+  speaking. The model answered the held words (the stop decision triggers inference), but the
+  aggregation was never cleared, so the words came back in the caller's next turn. "What are
+  your hours?" asked next was then not a whole hours turn: the hours were read from code and
+  the model ran too (3 of 3 runs).
+- Flux wrote "mm-hmm" as "Mhmm", which wasn't in `FILLERS`, so it counted as a word.
+- "Stop. Wait." was heard as "Stop. We". Flux predicted the end of the turn at "Stop.", the
+  speculative context reached `ChoiceShortcut`, and Ava said "Sure, go ahead." The caller went
+  on, the prediction was withdrawn, and the committed turn "Stop. We" came back as the same
+  turn (the same number of user messages). The shortcut only looks at new turns, so it went
+  to the model, which said a second line.
+
+**Decision.**
+- **The held turn ends after its own interruption.** `OpeningHold` pushes the proposed stop once
+  the interruption the turn's start broadcasts has passed back up through it, or after
+  `STOP_FALLBACK_S` (0.5 s) if none comes, and only once. The held words are used for exactly
+  that turn.
+- **Filler spellings are rewritten before words are counted.** One pattern per family (mhm:
+  mhmm, mmhmm, mm-hmm, mm hmm; uhhuh: uh huh, uh-huh; and hmm, um, uh, mm, ah, oh, yeah, yep,
+  okay), so `FILLERS` lists one spelling each. "Uh-uh" (no) is not "uh-huh".
+- **A turn answered with the yield line never goes to the model.** `ChoiceShortcut` remembers
+  the turn it yielded on. A later context for that same turn (re-committed with other text, or
+  run again on the caller's message) is dropped and logged ("turn already answered with the
+  yield line; no model run"). Runs for anything else (a developer message, a tool result) pass.
+  The cost: if the prediction stopped at "Wait." and the caller went on with a request in the
+  same breath, they've been told "Sure, go ahead." and say it again.
+- **Close mishearings count as yield words, only next to one.** In a turn with a YIELD_CORE
+  word, sound-alikes ("we", "way", "weight" for wait; "old", "hole" for hold; "stopped",
+  "stuff" for stop; ...) count as yield words. "We." alone, "Wait, what?" and "Wait, we need to
+  reschedule" are not requests to wait.
+
+**Tests.** Fake-LLM replays, each failing on the previous runtime:
+- `opening_words_one_turn`: talk over the opening, then "What are your hours?" (two caller
+  turns, hours with no model run).
+- `filler_spellings`: "Mhmm. Uhhuh." and "Mm hmm." while Ava answers (she keeps talking).
+- `yield_answered_once`: the live "Stop. | Stop. We" sequence, through a new sim step
+  `hear_resumed` (an eager end of turn, withdrawn, then the committed transcript), and "Wait.
+  We" as one turn. Live runs speak the committed text.
+
+Unit tests cover the deferred stop and its fallback, the filler spellings, and the
+sound-alikes.

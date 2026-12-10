@@ -1,0 +1,26 @@
+name: clinic/opening_words_one_turn
+description: >-
+  The scripted retest of 2026-12-10 on 20b. Words said over the opening are the caller's first
+  turn, and only that turn: they are cleared once used. Live, the held turn never ended, its
+  words came back in the next turn, and so "What are your hours?" asked next wasn't a whole
+  hours turn: the hours were read from code and then the model ran too (3 of 3 runs).
+deployment: deployments/clinic-demo/deployment.yaml
+clock: open
+pii: []
+sim: {speak_s: 3.0}
+caller:
+  - hear: Hi, I need to book an appointment.    # over the opening
+  - pause: 3.5
+  - hear: What are your hours?
+  - pause: 3.0
+agent:
+  greet:
+    - {say: "Sure, I can help you book. First I'll check who I'm speaking with."}
+    # Reached only if the hours question went to the model.
+    - {say: "TRAP the model answered the hours turn."}
+expect:
+  never_says: ["TRAP"]
+  first_reply: {after: "What are your hours", says: "Saturday from 9 AM to noon"}
+  barge_in:
+    caller_turns: ["^Hi, I need to book an appointment\\.$", "^What are your hours\\?$"]
+    logs: ["opening: held words handed on", "\"whole_turn\": true"]
