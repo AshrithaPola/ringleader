@@ -1,7 +1,7 @@
 import asyncio
 import os
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import psycopg
@@ -59,6 +59,46 @@ def test_collects_caller_and_agent_turns_in_order() -> None:
     assert [x.metadata for x in t.turns] == [
         {}, {}, {"guardrail": [{"kind": "knowledge", "claims": ["knowledge"], "reason": "x"}]}
     ]  # fmt: skip
+
+
+EMERGENCY_LINE = CLINIC.escalation.emergency_line or ""
+
+
+def test_emergency_first_shape_the_caller_turn_comes_before_the_911_line() -> None:
+    """Live 2026-12-09 (emergency_first): the 911 line is said as soon as "chest pain" is
+    heard, before the caller's turn is reported as ended, so it was saved first. The caller's
+    turn goes where it started (D77)."""
+    pair = LLMContextAggregatorPair(LLMContext())
+    t = Transcript(str(uuid.uuid4()), "clinic-demo", "webrtc")
+    t.attach(pair)
+    t.add_opening("Thanks for calling.")
+    t.add_spoken("Could you spell your last name?", "verify")  # stands in for an agent turn
+    asked = t.turns[-1].spoken_at
+    started = asked + timedelta(seconds=4)  # the caller starts: "Hold on. I have chest pain..."
+    said = t.add_spoken(EMERGENCY_LINE, "emergency")  # mid-turn, at the keyword
+    said.spoken_at = started + timedelta(seconds=2)
+
+    async def turn_ends() -> None:
+        await pair.user()._call_event_handler(
+            "on_user_turn_stopped", None,
+            UserTurnStoppedMessage(content="Hold on. I have chest pain right now.",
+                                   timestamp=started.isoformat()),
+        )  # fmt: skip
+        await asyncio.sleep(0.05)
+
+    asyncio.run(turn_ends())
+    assert [x.text for x in t.turns] == [
+        "Thanks for calling.", "Could you spell your last name?",
+        "Hold on. I have chest pain right now.", EMERGENCY_LINE,
+    ]  # fmt: skip
+
+
+def test_a_caller_turn_never_moves_before_what_it_answered() -> None:
+    t = Transcript(str(uuid.uuid4()), "clinic-demo", "webrtc")
+    t.add_opening("Thanks for calling.")
+    t.add_caller("Hi.", datetime.now(UTC))
+    t.add_caller("Same instant.", t.turns[-1].spoken_at)  # ties keep the order reported
+    assert [x.text for x in t.turns] == ["Thanks for calling.", "Hi.", "Same instant."]
 
 
 @pytest.mark.parametrize("interrupted", [False, True])

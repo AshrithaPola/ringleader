@@ -2642,3 +2642,72 @@ unrelated fails untouched, a fail about a transfer that did happen stands, and a
 CrewInput without `call_events` still loads. `test_grounding.py`: the transfer facts.
 `test_flows.py`: the flow records call 4's events, a failed transfer, and after hours.
 `test_transcripts.py`: the events round-trip through Postgres.
+
+## D77. Fixes from the 2026-12-09 120b live run: the read-back yes, logs, nulls, order, silence
+
+**Context.** `make live-tonight` on 120b (2026-12-09, 20:53 EST; LIVE_VERIFICATION step 3)
+showed five problems. Each is fixed here and tested with the fake LLM only.
+
+**1. A yes to the read-back didn't book.** There were three causes. Two reproduce in the
+harness, and the third is the live shape:
+- **The read-back can be committed after the caller's reply.** Live, the read-back the
+  runtime spoke can land in the LLM context after the caller's "Yes. Book it.". `ChoiceShortcut`
+  acted only when the context's last message was the caller's, so it skipped the turn. gpt-oss
+  then chose the same time again, and the read-back was repeated (`no_availability`). Now the
+  shortcut takes the newest caller message whenever the caller count grows. With the old rule,
+  the replay `clinic/yes_after_readback` (new caller kind `say_late`) gets the repeated
+  read-back; with the fix it books.
+- **A yes with polite words was too long.** D67 took only replies of six words or fewer, so
+  "Yes please, book it, thank you so much." went to the LLM. Now `only_yes` removes yes and
+  courtesy words and allows two leftover words. No question, take-back, reason or change may
+  ride along: "Yes, and it's for my knee" still goes to the model, and `clinic/claims_booked`
+  now uses that line to keep replaying the false "booked" claim.
+- **"Wait no the afternoon one" without commas** (Flux wrote it that way) read as "not the
+  afternoon", so 2 PM wasn't chosen (`interruption`). A "no" followed by "the / that / this /
+  I / make / it's / let's / actually / sorry" now ends the clause, as a correction. "Not the
+  afternoon" and "no afternoon" still negate. Replay: `clinic/interruption_unpunctuated`.
+- When the short-yes path declines, it logs why at INFO (`read-back reply left to the LLM`,
+  with `why` = fields / not_only_yes / unconfirmed and a word count, never the words).
+
+**2. Live runs keep the runtime's INFO lines.** `evals.run` sent only WARNING to stderr, so a
+live run's log couldn't show why a decision was made. Each JSON row now has `logs`: the
+runtime's INFO lines for that call, in production's format. These are the lines the
+no_pii_in_logs scorer checks. `make live-tonight` prints the booking decisions from them
+(`evals.events --logs "read-back reply,confirmed from,choice made,..."`).
+
+**3. Optional tool fields accept null.** gpt-oss sent `start_verification` with
+`"visit_reason": null`, and Groq refused the tool call three times. Optional LLM-facing fields
+(choice notes and optional contract fields) are now `["string", "null"]`, with null added to
+an enum. `call_tool` drops nulls, so the gateway's contract never sees one.
+
+**4. Caller turns are stored by when they started.** A caller turn is reported when it ends,
+so the 911 line said mid-turn at "chest pain" (D75) was saved before the caller's words, and
+the crew read it that way. `Transcript.add_caller` inserts the turn by its start time (Pipecat's
+turn timestamp); ties keep the reported order.
+
+**5. A silent line is not a provider failure.** After each scripted caller's last line, the
+stall watchdog saw Flux quiet, asked the caller to repeat, reconnected, and escalated
+("provider failure; escalating"). The eval's caller had simply stopped sending audio. A phone
+line streams silence even when the caller says nothing, so quiet Flux with audio flowing is
+still a stall. Quiet Flux with no audio sent for as long as the stall limit is the line's
+silence: it is logged once at INFO (`caller audio stopped`) and nothing escalates.
+
+Also: `--scenario clinic/interruption` matched `clinic/interruption_unpunctuated` too (the
+discovery fell back to a path fragment), which would have paid for an extra live call. An exact
+name now selects only that scenario. `LIVE_TONIGHT` is `slot_taken`, `interruption` and
+`no_availability`.
+
+**Trade-off.** `only_yes` books on a yes padded with courtesy words, where the model saw it
+before. A reason given in the same breath ("yes, it's for my knee") still goes to the model, so
+it isn't lost. The silence rule trusts the STT's own record of audio sent; a transport that
+stops sending audio while the caller is still there would now look like silence rather than
+a provider failure.
+
+**Tested.** `test_booking_times.py`: a yes books in code with courtesy words and with the
+read-back committed after it, the `no_availability` and `interruption` live shapes book, and
+a yes that carries more is left to the LLM. With the old shortcut, the late-commit cases fail.
+`test_short_yes.py` (evals): both replays pass, and each fails with its fix undone.
+`test_readback.py`: optional fields are nullable (enums too), and a null `visit_reason` is a
+valid `start_verification`. `test_transcripts.py`: the emergency_first shape stores the
+caller's turn before the 911 line. `test_failures.py`: no audio is silence, and audio with
+quiet Flux is still a stall.

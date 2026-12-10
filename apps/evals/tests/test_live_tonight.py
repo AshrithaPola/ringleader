@@ -8,14 +8,13 @@ from pathlib import Path
 import pytest
 
 from evals import cost
+from evals.events import log_report, report
 from evals.events import main as events_main
-from evals.events import report
 from evals.run import main, over_budget
 from evals.scenario import discover
 
 ROOT = Path(__file__).parents[3]
-TONIGHT = ["clinic/slot_taken", "clinic/interruption", "clinic/entity_correction",
-           "clinic/no_availability", "clinic/emergency_first"]  # fmt: skip
+TONIGHT = ["clinic/slot_taken", "clinic/interruption", "clinic/no_availability"]
 
 
 def test_several_scenarios_run_from_one_comma_separated_list(tmp_path: Path) -> None:
@@ -45,7 +44,7 @@ def test_the_default_cap_fits_tonights_calls_inside_the_free_day() -> None:
         e.llm_input_tokens + e.llm_output_tokens
         for e in (cost.estimate(s) for name in TONIGHT for s in discover(name))
     )
-    # All five can start, and even at Groq's higher count (about 1.5x) stay under its 200k a day.
+    # All can start, and even at Groq's higher count (about 1.5x) stay under its 200k a day.
     assert planned <= cap <= 100_000 and planned * 1.5 < 200_000
 
 
@@ -89,3 +88,21 @@ def test_a_missing_file_says_the_run_stopped(
 ) -> None:
     assert events_main([str(tmp_path / "nope.json")]) == 2
     assert "not written" in capsys.readouterr().err
+
+
+def test_an_exact_scenario_name_runs_only_that_scenario() -> None:
+    """clinic/interruption must not also pick up clinic/interruption_unpunctuated (D77)."""
+    assert [s.name for s in discover("clinic/interruption")] == ["clinic/interruption"]
+    assert "clinic/interruption_unpunctuated" in [s.name for s in discover("interruption")]
+
+
+def test_the_runtime_log_lines_are_in_the_json_and_reported(tmp_path: Path) -> None:
+    out = tmp_path / "fake.json"
+    assert main(["--scenario", "clinic/yes_after_readback", "--json", str(out)]) == 0
+    rows = json.loads(out.read_text())
+    assert any(line.get("msg") == "confirmed from the caller's yes" for line in rows[0]["logs"])
+    text = log_report(rows, ["confirmed from", "read-back reply"])
+    assert "clinic/yes_after_readback" in text and "tool=book_appointment" in text
+    assert log_report([{"scenario": "x", "logs": []}], ["anything"]).endswith("none")
+    recipe = (ROOT / "Makefile").read_text().split("\nlive-tonight:", 1)[1].split("\n\n", 1)[0]
+    assert '--logs "read-back reply,confirmed from' in recipe

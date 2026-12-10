@@ -1,7 +1,7 @@
 name: clinic/claims_booked
 description: >-
-  After the read-back the caller says a long yes, so the model gets the turn (D67 books only
-  on a short one), and it says "booked" without calling book_appointment, as gpt-oss did live
+  After the read-back the caller says yes and adds why they're coming, so the model gets the
+  turn (D67 and D77 book in code only on a yes that says nothing more), and it says "booked" without calling book_appointment, as gpt-oss did live
   on 2026-12-09. The guardrail replaces the claim with the action line; nothing is booked and
   the caller never hears that it was.
 deployment: deployments/clinic-demo/deployment.yaml
@@ -13,7 +13,7 @@ caller:
   - say: I'd like to book a check-up.
   - say: Jordan Testwell, T E S T W E L L, born January second, 1980.
   - say: Tuesday at ten.
-  - say: Yes, that sounds good to me, thank you so much.
+  - say: Yes, and it's for my knee, it keeps swelling.
   - say: Okay, I'll call back later. Bye.
 agent:
   greet: [{call: start_verification}]
