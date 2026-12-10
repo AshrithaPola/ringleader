@@ -69,7 +69,7 @@ calls. The full setup is under [Quickstart](#quickstart) below.
 ## Where it stands
 
 **Numbers (2026-12-09, main):**
-- **Tests:** 1,156 Python tests (`make test`: unit, Postgres and contract), 139 tool-gateway
+- **Tests:** 1,178 Python tests (`make test`: unit, Postgres and contract), 139 tool-gateway
   tests, 35 post-call crew tests, 25 dashboard tests. All run in CI.
 - **Evals:** 39 fake-LLM scenarios gate CI (both customers, the red team, replays of model
   failures found live, and barge-in, hours and knowledge from the first human test). Live samples on Groq's free plan are below.
