@@ -242,10 +242,13 @@ class ChoiceShortcut(FrameProcessor):
     async def _chose(self, frame: LLMContextFrame) -> bool:
         messages = [m for m in frame.context.get_messages() if isinstance(m, dict)]
         replies = [m for m in messages if m.get("role") == "user"]
-        if not messages or messages[-1].get("role") != "user" or len(replies) <= self._replies:
+        if len(replies) <= self._replies:
             return False  # not a new caller turn (a tool result, a node's first run)
         self._replies = len(replies)
-        content = messages[-1].get("content")
+        # The newest caller message, even if a line the runtime spoke (a read-back) was
+        # committed to the context after it: live, that order made the shortcut skip a clear
+        # "Yes. Book it." and leave it to the LLM (D77).
+        content = replies[-1].get("content")
         if isinstance(content, list):
             content = " ".join(str(p.get("text", "")) for p in content if isinstance(p, dict))
         text = str(content or "")

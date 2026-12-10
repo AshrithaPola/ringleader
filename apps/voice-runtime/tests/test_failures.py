@@ -77,6 +77,7 @@ class Stage(FrameProcessor):
         self.llm, self.tts = llm, tts
         self.handler: ProviderFailureHandler | None = None
         self.last_message_at: float | None = None
+        self.audio_sent_s_ago: float | None = None  # like WatchedFluxSTT's
         self.reconnects = 0
 
     async def reconnect(self) -> bool:
@@ -281,6 +282,19 @@ def test_stt_watchdog_tolerates_quiet_flux_between_turns(clinic: Deployment) -> 
     clock.now += 1.4
     assert handler.stalled(clock.now) is None
     clock.now += 0.2
+    assert handler.stalled(clock.now) is stt
+
+
+def test_a_line_with_no_caller_audio_is_a_silence_not_a_provider_stall(clinic: Deployment) -> None:
+    """Live 2026-12-09: each eval call ended with "provider failure; escalating" once the
+    scripted caller stopped sending audio. Quiet Flux with no audio sent is the line's silence
+    (D77); with audio flowing it is still a stall."""
+    handler, stt, _, clock = _handler(clinic)
+    stt.last_message_at = clock.now
+    clock.now += 1.6  # past the idle limit (3 x 0.5 s)
+    stt.audio_sent_s_ago = 1.6  # nothing sent since Flux last spoke
+    assert handler.stalled(clock.now) is None
+    stt.audio_sent_s_ago = 0.02  # audio flowing, Flux silent: a real stall
     assert handler.stalled(clock.now) is stt
 
 

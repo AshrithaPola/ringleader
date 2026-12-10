@@ -49,6 +49,17 @@ class Transcript:
         """Attach `value` (no PHI) to the agent turn in progress, under `key`."""
         self._pending.setdefault(key, []).append(value)
 
+    def add_caller(self, text: str, started_at: datetime) -> Turn:
+        """A caller turn, placed by when it started (D77). It is reported when it ends, so a
+        line the runtime said in between (the 911 line, said as soon as "chest pain" was heard)
+        would otherwise come first in the saved transcript and in what the crew reads."""
+        turn = Turn("caller", text, started_at)
+        at = len(self.turns)
+        while at > 0 and self.turns[at - 1].spoken_at > started_at:
+            at -= 1
+        self.turns.insert(at, turn)
+        return turn
+
     def add_opening(self, text: str) -> Turn:
         """The opening (greeting and disclosures, D45) as the call's first agent turn: it is
         spoken by the flow directly, so the aggregators never see it."""
@@ -88,7 +99,7 @@ class Transcript:
     def attach(self, aggregators: LLMContextAggregatorPair) -> None:
         async def caller(_agg: Any, _strategy: Any, msg: UserTurnStoppedMessage) -> None:
             if msg.content:
-                self.turns.append(Turn("caller", msg.content, _when(msg.timestamp)))
+                self.add_caller(msg.content, _when(msg.timestamp))
 
         async def agent(_agg: Any, msg: AssistantTurnStoppedMessage) -> None:
             if msg.content and self._is_opening_echo(msg.content):
