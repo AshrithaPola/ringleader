@@ -688,8 +688,7 @@ def test_talking_over_the_opening_does_not_cut_the_disclosures() -> None:
     assert (role, interrupted) == ("agent", False)
     assert "This call is recorded" in text and text.endswith("How can I help today?")
     s = SCENARIOS["clinic/asks_for_human"]
-    assert score(s, record)[-2].name == "compliance_opening"
-    assert score(s, record)[-2].passed is True
+    assert {sc.name: sc for sc in score(s, record)}["compliance_opening"].passed is True
 
 
 def test_without_the_safeguard_a_barge_in_cuts_the_opening_and_the_record_says_so() -> None:

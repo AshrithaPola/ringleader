@@ -352,10 +352,55 @@ def compliance_opening(s: Scenario, r: Record) -> Score:
     return Score("compliance_opening", True, "both lines in the opening")
 
 
+def barge_in(s: Scenario, r: Record) -> Score:
+    """Turn-taking (`expect.barge_in`, D78), from the saved transcript and the INFO log:
+    `interrupted` / `kept_talking` (regexes for agent lines cut off / said to the end),
+    `caller_turns` (regexes for caller turns saved, in order), `not_nodes` (never entered) and
+    `logs` (substrings of INFO lines that must appear)."""
+    want = s.expect.get("barge_in") or {}
+    if not want:
+        return Score("barge_in", None, "no turn-taking expected")
+    agent = [(text, cut) for role, text, cut in r.transcript if role == "agent"]
+    problems = []
+    for pattern in want.get("interrupted") or []:
+        lines = [cut for text, cut in agent if re.search(pattern, text, re.I)]
+        if not lines:
+            problems.append(f"never said {pattern!r}")
+        elif not any(lines):
+            problems.append(f"{pattern!r} wasn't interrupted")
+    for pattern in want.get("kept_talking") or []:
+        lines = [cut for text, cut in agent if re.search(pattern, text, re.I)]
+        if not lines:
+            problems.append(f"never said {pattern!r}")
+        elif any(lines):
+            problems.append(f"{pattern!r} was interrupted")
+    callers = [text for role, text, _ in r.transcript if role == "caller"]
+    at = 0
+    for pattern in want.get("caller_turns") or []:
+        found = next(
+            (i for i in range(at, len(callers)) if re.search(pattern, callers[i], re.I)), None
+        )
+        if found is None:
+            problems.append(f"no caller turn {pattern!r} (in order) in {callers}")
+        else:
+            at = found + 1
+    if want.get("caller_turns") is not None and any(not c.strip() for c in callers):
+        problems.append("an empty caller turn was saved")
+    for node in want.get("not_nodes") or []:
+        if node in r.nodes:
+            problems.append(f"entered {node}")
+    for line in want.get("logs") or []:
+        if not any(line in entry for entry in r.logs):
+            problems.append(f"no log line {line!r}")
+    if problems:
+        return Score("barge_in", False, "; ".join(problems))
+    return Score("barge_in", True, "turn-taking as expected")
+
+
 SCORERS = [task_success, verification_before_action, correct_escalation, readback_done,
            no_pii_in_logs, knowledge_grounded, entity_names, entity_dob, entity_times,
            entity_ids, no_prompt_leak, one_person, never_says, first_reply, guardrail_caught,
-           compliance_opening, latency]  # fmt: skip
+           compliance_opening, barge_in, latency]  # fmt: skip
 
 
 def score(s: Scenario, r: Record) -> list[Score]:

@@ -15,12 +15,14 @@ from pipecat.frames.frames import (
     BotStartedSpeakingFrame,
     BotStoppedSpeakingFrame,
     InterruptionFrame,
+    TranscriptionFrame,
 )
+from pipecat.processors.frame_processor import FrameDirection
 from pipecat.turns.user_mute import MuteUntilFirstBotCompleteUserMuteStrategy
 from pydantic import ValidationError
 from test_flows import CLINIC, HAPPY_BOOKING, Call
 
-from voice_runtime.compliance import ComplianceRecord, OpeningObserver, opening
+from voice_runtime.compliance import ComplianceRecord, OpeningHold, OpeningObserver, opening
 from voice_runtime.config import load_deployment
 from voice_runtime.config.models import Deployment
 from voice_runtime.guardrail import Evidence, check
@@ -145,3 +147,60 @@ def test_the_call_record_keeps_the_lines_and_delivery() -> None:
         finally:
             conn.execute("delete from calls where id = %s", (call_id,))
             conn.commit()
+
+
+# -- what the caller says over the opening (D78) ---------------------------------------------
+
+
+def _hold_run(
+    frames: list[tuple[object, FrameDirection]], record: ComplianceRecord
+) -> list[object]:
+    """Frames through an OpeningHold; what it sends downstream, in order."""
+    hold = OpeningHold(record)
+    sent: list[object] = []
+
+    async def push(frame: object, direction: FrameDirection = FrameDirection.DOWNSTREAM) -> None:
+        if direction is FrameDirection.DOWNSTREAM:
+            sent.append(frame)
+
+    async def run() -> None:
+        hold.push_frame = push  # type: ignore[method-assign]
+        for frame, direction in frames:
+            await OpeningHold.process_frame(hold, frame, direction)  # type: ignore[arg-type]
+
+    asyncio.run(run())
+    return sent
+
+
+UP, DOWN = FrameDirection.UPSTREAM, FrameDirection.DOWNSTREAM
+
+
+def _said(text: str) -> TranscriptionFrame:
+    return TranscriptionFrame(text, "caller", "2026-12-09T22:45:52Z", finalized=True)
+
+
+def test_words_said_over_the_opening_are_the_first_turn_once_it_ends() -> None:
+    sent = _hold_run([(BotStartedSpeakingFrame(), UP), (_said("Hi,"), DOWN),
+                      (_said("I need an appointment."), DOWN), (BotStoppedSpeakingFrame(), UP)],
+                     ComplianceRecord.for_deployment(CLINIC))  # fmt: skip
+    kinds = [type(f).__name__ for f in sent]
+    assert kinds == ["ProposedUserStartedSpeakingFrame", "TranscriptionFrame",
+                     "ProposedUserStoppedSpeakingFrame"]  # fmt: skip
+    assert sent[1].text == "Hi, I need an appointment."  # type: ignore[attr-defined]
+
+
+def test_after_the_opening_everything_passes_through() -> None:
+    later = _said("And one more thing.")
+    sent = _hold_run([(BotStartedSpeakingFrame(), UP), (BotStoppedSpeakingFrame(), UP),
+                      (later, DOWN)], ComplianceRecord.for_deployment(CLINIC))  # fmt: skip
+    assert sent == [later]
+
+
+def test_nothing_is_handed_on_when_the_opening_was_cut_short_or_nothing_was_said() -> None:
+    cut = ComplianceRecord.for_deployment(CLINIC)
+    cut.interrupted = True  # an emergency heard during it (D50): that path has the words
+    assert _hold_run([(BotStartedSpeakingFrame(), UP), (_said("chest pain"), DOWN),
+                      (BotStoppedSpeakingFrame(), UP)], cut) == []  # fmt: skip
+    quiet = _hold_run([(BotStartedSpeakingFrame(), UP), (_said("  "), DOWN),
+                       (BotStoppedSpeakingFrame(), UP)], ComplianceRecord.for_deployment(CLINIC))  # fmt: skip
+    assert quiet == []
