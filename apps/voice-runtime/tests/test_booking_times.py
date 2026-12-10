@@ -222,15 +222,49 @@ def test_a_day_named_in_the_offer_node_is_searched_with_its_part_of_day() -> Non
     assert call.fm.state["offers"]["slots"].keys() == {afternoon[0]["slot_id"]}
 
 
-def test_a_day_with_nothing_open_goes_to_the_llm_to_say_so() -> None:
+def test_a_day_with_nothing_open_nor_near_it_goes_to_the_llm_to_say_so() -> None:
     script = {**ENTITY_CORRECTION, "offer_slots": [
         ("say", "Nothing is open on Tuesday. Would another day suit you?")]}  # fmt: skip
-    gateway = FakeGateway(search_open_slots=[(200, {"slots": []})])
+    gateway = FakeGateway(search_open_slots=[(200, {"slots": []}), (200, {"slots": []})])
     call = Call(script, gateway).run("Book me in.", "Tuesday, please.")
-    assert len(_searches(call)) == 1
+    assert len(_searches(call)) == 2  # the day, then the days around it (D74)
     # A searched day may be named even with nothing found on it.
     assert "Nothing is open on Tuesday" in _llm_text(call)
     assert call.nodes()[-1] == "offer_slots"
+
+
+def _slot_on(day: int, hour: int) -> dict[str, Any]:
+    return {**_slot(hour), "starts_at": f"2030-03-{day:02d}T{hour:02d}:00:00-05:00",
+            "ends_at": f"2030-03-{day:02d}T{hour:02d}:30:00-05:00"}  # fmt: skip
+
+
+NEAREST = ("There's nothing open on Friday, March 8th. The nearest days with openings are "
+           "Tuesday, March 5th and Thursday, March 7th. Would one of those work?")  # fmt: skip
+
+
+def test_no_availability_the_runtime_says_the_nearest_days_with_openings() -> None:
+    """D74: nothing on Friday, so one search of the week either side, and the runtime names
+    the two nearest days with openings instead of the call stalling. Tuesday and Monday are
+    both three days off; the earlier one wins."""
+    script = {**ENTITY_CORRECTION, "offer_slots": [("say", "Which day would you like?")]}
+    around = [_slot_on(5, 10), _slot_on(7, 14), _slot_on(11, 9), _slot_on(13, 9)]
+    gateway = FakeGateway(search_open_slots=[(200, {"slots": []}), (200, {"slots": around})])
+    call = Call(script, gateway).run("Book me in.", "Friday, please.")
+    first, nearby = _searches(call)
+    assert (first["date_from"], first["date_to"]) == ("2030-03-08", "2030-03-08")
+    assert (nearby["date_from"], nearby["date_to"]) == ("2030-03-04", "2030-03-15")
+    assert NEAREST in call.tts.said
+    assert "Which day would you like?" not in _llm_text(call)  # no LLM run that turn
+
+
+def test_no_availability_then_a_nearest_day_is_searched_and_offered() -> None:
+    script = {**ENTITY_CORRECTION, "offer_slots": [("say", "Which day would you like?")]}
+    around = [_slot_on(7, 14), _slot_on(11, 9)]
+    gateway = FakeGateway(search_open_slots=[
+        (200, {"slots": []}), (200, {"slots": around}), (200, {"slots": [_slot_on(7, 14)]})])  # fmt: skip
+    call = Call(script, gateway).run("Book me in.", "Friday, please.", "Thursday then.")
+    assert len(_searches(call)) == 3
+    assert "On Thursday, March 7th, I have 2:00 PM." in " ".join(call.tts.said)
 
 
 def test_a_failed_search_leaves_the_turn_to_the_llm() -> None:

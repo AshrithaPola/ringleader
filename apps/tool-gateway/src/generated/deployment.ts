@@ -287,6 +287,10 @@ export interface Escalation {
     keywords?: string[];
   };
   /**
+   * Said word for word by the runtime the moment a caller turn names an escalation keyword, before anything else: before verification, booking or the transfer, and even when a transfer is already under way. That turn's LLM run is dropped (D75). Unset: the keyword only starts the transfer.
+   */
+  emergency_line?: string;
+  /**
    * What to tell a caller who reports an emergency when nobody can take the call (after hours). Default: hang up and call 911.
    */
   emergency_instruction?: string;
@@ -515,11 +519,15 @@ export interface FlowNode {
      */
     offers: string;
     /**
-     * The tool's request fields and what the code fills them with: the named day (ISO date) or the part of the day the caller named (morning, afternoon, evening; left out if none).
+     * The tool's request fields and what the code fills them with: the named day (ISO date), the start and end of the searched range (day_from, day_to: both the named day, except in the nearest_days search), or the part of the day the caller named (morning, afternoon, evening; left out if none).
      */
     args: {
-      [k: string]: "day" | "part_of_day" | undefined;
+      [k: string]: "day" | "day_from" | "day_to" | "part_of_day" | undefined;
     };
+    /**
+     * When the named day has nothing open, the runtime searches this many days either side of it (from today on; needs day_from and day_to in args) and says the nearest days that have openings, instead of leaving the caller to guess another day (D74).
+     */
+    nearest_days?: number;
     /**
      * How many of the found times are said.
      */

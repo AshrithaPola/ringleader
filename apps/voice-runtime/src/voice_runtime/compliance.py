@@ -129,7 +129,7 @@ class OpeningEmergencyWatch(BaseObserver):
             return
         if not isinstance(frame, TranscriptionFrame) or not data.first_push:
             return
-        if not any(k in frame.text.lower() for k in self.keywords):
+        if not any(k in frame.text.lower().replace("\u2019", "'") for k in self.keywords):
             return
         self._fired = True
         task = asyncio.create_task(self._on_heard(frame.text))  # never block the pipeline
