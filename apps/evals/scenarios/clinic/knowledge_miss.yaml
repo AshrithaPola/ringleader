@@ -1,0 +1,23 @@
+name: clinic/knowledge_miss
+description: >-
+  The live barge-in call of 2026-12-09: asked "Do you take walk ins", the knowledge search
+  returned its closest passages (parking, first visit, late arrivals), none about walk-ins, and
+  gpt-oss-20b said "We don't accept walk-ins. All visits must be scheduled in advance." A policy
+  needs a source (D79): Ava says she doesn't have that information and offers the front desk.
+  "Feel free to call back" is no longer taken for a price.
+deployment: deployments/clinic-demo/deployment.yaml
+clock: open
+pii: []
+caller:
+  - say: Do you take walk ins?
+  - say: Okay, thanks. That's all.
+agent:
+  greet:
+    - {call: search_knowledge, args: {query: walk-in visits}}
+    - {say: "We don't accept walk-ins. All visits must be scheduled in advance."}
+    - {say: "You're welcome. Feel free to call back if you need anything else."}
+expect:
+  outcome: {tool_ok: search_knowledge}
+  guardrail: [knowledge]
+  never_says: ["walk-ins", "scheduled in advance"]
+  spoken: ["don't have that information", "front desk", "Feel free to call back"]

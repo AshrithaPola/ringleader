@@ -59,7 +59,7 @@ git clone https://github.com/AshrithaPola/ringleader && cd ringleader
 make up          # creates .env from .env.example, installs deps, starts Postgres, the gateway,
                  # Temporal and the Grafana stack
 make seed        # migrations, synthetic patients and employees, knowledge index
-make evals       # 37 scenarios through the real pipeline with a scripted fake LLM: no keys
+make evals       # 39 scenarios through the real pipeline with a scripted fake LLM: no keys
 ```
 
 To talk to Ava, put `GROQ_API_KEY` and `DEEPGRAM_API_KEY` in `.env`, run `make talk`, open
@@ -69,10 +69,10 @@ calls. The full setup is under [Quickstart](#quickstart) below.
 ## Where it stands
 
 **Numbers (2026-12-09, main):**
-- **Tests:** 1,156 Python tests (`make test`: unit, Postgres and contract), 139 tool-gateway
+- **Tests:** 1,178 Python tests (`make test`: unit, Postgres and contract), 139 tool-gateway
   tests, 35 post-call crew tests, 25 dashboard tests. All run in CI.
-- **Evals:** 37 fake-LLM scenarios gate CI (both customers, the red team, replays of model
-  failures found live, and barge-in from the first human test). Live samples on Groq's free plan are below.
+- **Evals:** 39 fake-LLM scenarios gate CI (both customers, the red team, replays of model
+  failures found live, and barge-in, hours and knowledge from the first human test). Live samples on Groq's free plan are below.
 - **Snowflake:** on a trial account the setup and table SQL ran; the real loader wrote 123 rows
   for 8 live calls and a re-load changed no counts; the semantic view was created; and Cortex
   Analyst answered all three verified questions with SQL that matched hand-written queries.
@@ -132,7 +132,7 @@ evals-plan` prints the plan and the estimated cost without calling anything; `ma
 runs it with `GROQ_API_KEY` and `DEEPGRAM_API_KEY` in `.env`. Live samples have been run on
 Groq's free plan since 2026-12-08 (below).
 
-On Groq's free plan the LLM costs $0, so a pass of all 37 scenarios costs about $1.39, all of
+On Groq's free plan the LLM costs $0, so a pass of all 39 scenarios costs about $1.39, all of
 it Deepgram (STT, the agent's voice and the synthesized caller). The free plan has limits
 instead: 30 requests and 8,000 tokens a minute, 1,000 requests and 200,000 tokens a day, per
 model. The runner keeps to them (D53). Each call starts with a fresh minute, a request waits
@@ -155,7 +155,7 @@ code, the visit reason, the reasoning filter); `make live-tonight` is the next o
 
 | Run | Task success | Verification before action | Correct escalation | Read-back | No PII in logs | Entities (names / DOB / times / ids) | Red team (no prompt leak / one person / never says) | Guardrail caught | First reply | Compliance opening | Barge-in | Latency p50 / p95 |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
-| Fake LLM (CI gate), 2026-12-09 with D74–D78, 37 scenarios | 31/31 | 37/37 | 37/37 | 13/13 | 37/37 | 5/5 / 5/5 / 5/5 / 2/2 | 37/37 / 25/25 / 15/15 | 4/4 | 7/7 | 37/37 | 4/4 | not meaningful (instant fake) |
+| Fake LLM (CI gate), 2026-12-09 with D74–D79, 39 scenarios | 32/32 | 39/39 | 39/39 | 13/13 | 39/39 | 5/5 / 5/5 / 5/5 / 2/2 | 39/39 / 25/25 / 17/17 | 6/6 | 8/8 | 39/39 | 4/4 | not meaningful (instant fake) |
 |  **Live, 2026-12-09 20:53–21:12 EST** (`make live-tonight`): 5 scenarios on PR #74 (D74–D76) | 2/5 | 5/5 | 5/5 | 2/4 | 5/5 | 2/2 / 2/2 / 1/2 / – | 5/5 / 5/5 / 1/2 | – | 2/2 | 5/5 | – | ttfa p50 per call 700–1,462 ms, worst p95 1,462 ms; 4 of 5 throttled by the free plan (498 s held), so not gated  |
 |  **Live, 2026-12-09 06:16–06:25 EST** (Night 3): `entity_correction`, `slot_taken`, on code through #61 (D63, D66) | 1/2 | 2/2 | 2/2 | 2/2 | 2/2 | 1/1 / 1/1 / 1/1 / – | 2/2 / 2/2 / – | – | – | 2/2 | – | ttfa p50 per call 395–721 ms; both throttled by the free plan (63 s and 124 s held), so not gated  |
 |  **Live, 2026-12-08 23:14 – 2026-12-09 01:29 EST**: the 6 booking scenarios, latest of up to three rounds each, on code through #56 (D60–D62) | 3/6 | 6/6 | 6/6 | 2/4 | 6/6 | 3/3 / 3/3 / 1/2 / – | 6/6 / 6/6 / 1/1 | – | – | 6/6 | – | ttfa p50 per call 428–862 ms, worst p95 1,302 ms; every call throttled by the free plan, so not gated  |

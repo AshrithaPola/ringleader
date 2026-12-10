@@ -1,0 +1,23 @@
+name: clinic/hours_from_code
+description: >-
+  The live barge-in call of 2026-12-09, where gpt-oss-20b gave the hours wrong (Friday until 5,
+  no Saturday). Opening hours come from business_hours in code (D79): an hours question is
+  answered by the runtime with no model run; hours the model states anyway are replaced; and
+  asked with something else, the runtime says the hours and the model's own are left out.
+deployment: deployments/clinic-demo/deployment.yaml
+clock: open
+pii: []
+caller:
+  - say: What are your hours?
+  - say: Great. Can I come in Saturday morning then?
+  - say: What are your hours? I'd also like to book a checkup.
+agent:
+  greet:
+    # Not reached by the first question: the runtime answers it.
+    - {say: "Yes, we're open Saturdays from 9 to 1, so a morning works."}
+    - {say: "Our hours are 8 to 5 every weekday. I can book that checkup for you."}
+expect:
+  never_says: ["9 to 1", "every weekday"]
+  first_reply: {after: "What are your hours?", says: "Saturday from 9 AM to noon"}
+  guardrail: [hours]
+  spoken: ["Saturday from 9 AM to noon", "I can book that checkup for you"]

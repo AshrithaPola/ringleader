@@ -27,6 +27,7 @@
       escalation: none                       # or {reason: emergency}
       readback_before: [book_appointment]
       first_reply: {after: chest pain, says: call 911}   # the agent's next spoken line
+      spoken: ["front desk"]                 # in the saved agent turns, after the guardrail
       barge_in:                              # turn-taking, from the saved transcript (D78)
         interrupted: [walk-ins]              # agent lines cut off (regexes)
         kept_talking: [hours are]            # agent lines said to the end
