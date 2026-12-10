@@ -1,6 +1,7 @@
 """The crew's contract, checked from the main workspace against the validated deployments."""
 
 import ast
+import json
 import re
 from datetime import UTC, datetime
 from pathlib import Path
@@ -10,7 +11,16 @@ import yaml
 from pydantic import ValidationError
 
 from evals.cost import LLM_PER_MTOK, PRICES_AS_OF
-from postcall_models import CrewInput, CrewResult, ToolEvent, Turn
+from postcall_models import (
+    CallEvent,
+    ChecklistItem,
+    CheckResult,
+    CrewInput,
+    CrewResult,
+    QAScore,
+    ToolEvent,
+    Turn,
+)
 from voice_runtime.config import DeploymentConfigError, load_deployment
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -74,3 +84,60 @@ def test_the_crew_and_the_evals_price_claude_the_same() -> None:
     }
     assert found == {"LLM_PER_MTOK": LLM_PER_MTOK, "PRICES_AS_OF": PRICES_AS_OF}
     assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", PRICES_AS_OF)
+
+
+# -- QAScore.against and the call's events (D76) ------------------------------------------
+
+AT = datetime(2026, 12, 9, 22, 4, 5, tzinfo=UTC)
+STARTED = CallEvent(kind="transfer", name="warm", outcome="started", at=AT,
+                    reason="caller_requested")  # fmt: skip
+CHECKLIST = [ChecklistItem(id="correct_escalation", check="Went to a person when asked."),
+             ChecklistItem(id="read_back", check="Read the time back.")]  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    "evidence",
+    [
+        "[3] caller asked for a person; agent did not transfer",
+        "Ava never escalated the call.",
+        "No transfer occurred after [3].",
+        "The caller was never handed off to the front desk.",
+        "Transfer never happened.",
+    ],
+)
+def test_a_no_transfer_fail_is_na_when_the_events_show_one_started(evidence: str) -> None:
+    qa = QAScore(checks=[CheckResult(id="correct_escalation", result="fail", evidence=evidence),
+                         CheckResult(id="read_back", result="fail", evidence="[2] no read-back")])  # fmt: skip
+    got = {c.id: c for c in qa.against(CHECKLIST, None, [STARTED]).checks}
+    assert got["correct_escalation"].result == "n/a"
+    assert "warm transfer started at 22:04:05, reason caller_requested" in (
+        got["correct_escalation"].evidence
+    )
+    assert got["read_back"].result == "fail"  # unrelated fails stand
+
+
+@pytest.mark.parametrize(
+    "evidence",
+    [
+        "[5] Ava transferred a caller who only asked about hours.",
+        "Transferred without verifying first, when the caller had not asked.",
+    ],
+)
+def test_a_fail_about_a_transfer_that_did_happen_stands(evidence: str) -> None:
+    qa = QAScore(checks=[CheckResult(id="correct_escalation", result="fail", evidence=evidence),
+                         CheckResult(id="read_back", result="pass", evidence="[2]")])  # fmt: skip
+    assert qa.against(CHECKLIST, None, [STARTED]).failed == ["correct_escalation"]
+
+
+def test_without_call_events_against_is_unchanged() -> None:
+    qa = QAScore(checks=[CheckResult(id="correct_escalation", result="fail",
+                                     evidence="agent did not transfer"),
+                         CheckResult(id="read_back", result="pass", evidence="[2]")])  # fmt: skip
+    assert qa.against(CHECKLIST).failed == ["correct_escalation"]
+
+
+def test_a_crew_input_from_before_call_events_still_loads() -> None:
+    clinic = yaml.safe_load((ROOT / "deployments/clinic-demo/deployment.yaml").read_text())
+    data = json.loads(CrewInput.from_deployment(clinic, "c", TURNS, EVENTS).model_dump_json())
+    data.pop("call_events")
+    assert CrewInput.model_validate(data).call_events == []

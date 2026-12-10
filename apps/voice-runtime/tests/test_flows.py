@@ -222,6 +222,8 @@ class Call:
             self.transport, d, {}, services=services, flow=self.flow, caller_number=caller_number
         )
         self.fm: FlowManager | None = None
+        self.events: list[tuple[str, str, str, str | None]] = []
+        self.flow.on_event = lambda *e: self.events.append(e)
 
     def run(self, *caller: str, settle: float = 0.3) -> "Call":
         async def go() -> None:
@@ -615,6 +617,69 @@ def test_keyword_escalates_in_code_even_if_the_llm_does_not() -> None:
     assert len(call.briefings) == 1
 
 
+EMERGENCY_LINE = CLINIC.escalation.emergency_line or ""
+
+
+def test_the_emergency_line_comes_first_and_the_turn_gets_no_llm_run() -> None:
+    """D75: mid-verification, "chest pain" is answered by the runtime's 911 line before any
+    verification, booking or transfer logic, and the LLM never runs on that turn."""
+    script: dict[str, list[Action]] = {
+        **HAPPY_BOOKING,
+        "verify": [("say", "Could you spell your last name?")] * 3,
+    }
+    call = Call(script).run("Book me in.", "Wait, I have chest pain right now.")
+    after = call.tts.said[call.tts.said.index(EMERGENCY_LINE) :]
+    assert after[0] == EMERGENCY_LINE
+    assert "Could you spell your last name?" not in call.tts.said
+    assert call.gateway.tools_called()[-1] == "escalate_to_human"
+    assert len(call.briefings) == 1
+
+
+def test_the_emergency_line_is_said_even_after_a_transfer_started() -> None:
+    """Call 2 of 2026-12-09: the caller asked for a person, the transfer began, then said
+    "Chest pain right now." The keyword was ignored because the call was already escalated."""
+    script = {"greet": [("call", "escalate_to_human", {"reason": "caller_requested"})]}
+    call = Call(script).run("Just get me a person.", "Chest pain right now.")
+    assert call.tts.said.count(EMERGENCY_LINE) == 1
+    assert len(call.briefings) == 1  # still one transfer
+
+
+def test_the_emergency_line_is_said_once() -> None:
+    script: dict[str, list[Action]] = {"greet": [("say", "Okay.")] * 3}
+    call = Call(script).run("I have chest pain.", "!turn I can\u2019t breathe")
+    assert call.tts.said.count(EMERGENCY_LINE) == 1
+
+
+@pytest.mark.parametrize(
+    "said", ["I CAN\u2019T BREATHE", "chest pain", "I think it's a heart attack"]
+)
+def test_is_emergency_reads_keywords_whatever_the_case_or_apostrophe(said: str) -> None:
+    flow = ConfigFlow(CLINIC, GatewayClient(GatewaySettings("http://x", "t" * 32), "c"))
+    assert flow.is_emergency(said)
+    assert not flow.is_emergency("my chest is fine, just a checkup")
+
+
+def test_call_4_the_flow_records_the_transfer_the_transcript_cannot_show() -> None:
+    """D76: the warm transfer leaves no transcript line, so the call's events carry it."""
+    script = {"greet": [("call", "escalate_to_human", {"reason": "caller_requested"})]}
+    call = Call(script).run("Can I just talk to a person?")
+    assert call.events == [
+        ("tool", "escalate_to_human", "ok", None),
+        ("transfer", "warm", "started", "caller_requested"),
+    ]
+
+
+def test_a_failed_transfer_and_tool_errors_are_call_events() -> None:
+    script = {"greet": [("call", "escalate_to_human", {"reason": "caller_requested"})]}
+    call = Call(script, warm_fails=True).run("A person, please.")
+    assert call.events[-2:] == [
+        ("transfer", "warm", "started", "caller_requested"),
+        ("transfer", "warm", "failed", None),
+    ]
+    after = Call(script, now=CLOSED).run("A person, please.")
+    assert after.events[-1] == ("transfer", "after_hours", "not_started", "caller_requested")
+
+
 def test_escalation_after_hours_goes_to_the_after_hours_path() -> None:
     script = {
         **HAPPY_BOOKING,
@@ -725,15 +790,22 @@ def test_keyword_hook_never_waits_on_the_pipeline() -> None:
     async def never_finishes(_node: Any) -> None:
         await stuck.wait()  # a pipeline that can't move
 
+    queued: list[Any] = []
+
+    async def queue_frame(frame: Any) -> None:
+        queued.append(frame)  # a pipeline task's queue_frame only queues
+
     fm = SimpleNamespace(
-        state={"verified": False}, current_node="greet", set_node_from_config=never_finishes
-    )
+        state={"verified": False}, current_node="greet", set_node_from_config=never_finishes,
+        worker=SimpleNamespace(queue_frame=queue_frame),
+    )  # fmt: skip
 
     async def go() -> None:
         await asyncio.wait_for(flow.on_caller_turn(fm, "I have chest pain"), 0.5)  # type: ignore[arg-type]
         await asyncio.sleep(0.3)  # the escalation carries on in the background
 
     asyncio.run(go())
+    assert [f.text for f in queued] == [CLINIC.escalation.emergency_line]  # said first (D75)
     assert gw.tools_called() == ["escalate_to_human"]
     assert len(briefings) == 1
 

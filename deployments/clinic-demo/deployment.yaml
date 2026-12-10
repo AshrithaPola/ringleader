@@ -33,12 +33,16 @@ escalation:
   handoff_number: "+12025550143"
   handoff_message: >-
     I'll connect you with our front desk team now. Please stay on the line.
+  # Said in code, first, the moment a keyword below is heard (D75).
+  emergency_line: >-
+    If this is a medical emergency, please hang up and call 911 right now.
   triggers:
     caller_requests_human: true
     verification_failed: true
     provider_failure: true
     max_turns_without_progress: 6
-    keywords: ["chest pain", "can't breathe", "overdose", "suicide", "bleeding heavily"]
+    keywords: ["chest pain", "can't breathe", "cannot breathe", "not breathing", "heart attack",
+               "overdose", "suicide", "bleeding heavily"]
 
 
 # Said to every caller right after the greeting's statements and before its question, and
@@ -245,7 +249,9 @@ flow:
       day_search: &day_search
         tool: search_open_slots
         offers: slots
-        args: { date_from: day, date_to: day, part_of_day: part_of_day }
+        args: { date_from: day_from, date_to: day_to, part_of_day: part_of_day }
+        # Nothing open that day: the runtime says the nearest days that have openings (D74).
+        nearest_days: 7
       # Any other date or time the model says is replaced before speech (D63).
       offered_times_only: true
       choices:

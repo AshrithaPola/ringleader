@@ -19,6 +19,7 @@
       outcome: {tool_ok: book_appointment}   # or {node: after_hours} or {transfer: warm}
       escalation: none                       # or {reason: emergency}
       readback_before: [book_appointment]
+      first_reply: {after: chest pain, says: call 911}   # the agent's next spoken line
 
 `agent` drives the fake LLM only; a live run lets the real model decide (pending keys).
 """

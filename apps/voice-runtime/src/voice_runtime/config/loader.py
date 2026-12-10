@@ -295,8 +295,13 @@ def _flow_problems(d: Deployment) -> list[str]:
                 for field in search.args:
                     if field not in request:
                         problems.append(f"{where_s}.args: {search.tool} has no field {field!r}")
-            if "day" not in search.args.values():
+            sources = set(search.args.values())
+            if not sources & {"day", "day_from", "day_to"}:
                 problems.append(f"{where_s}.args: one field must take the day")
+            if ("day_from" in sources) != ("day_to" in sources):
+                problems.append(f"{where_s}.args: day_from and day_to go together")
+            if search.nearest_days and not {"day_from", "day_to"} <= sources:
+                problems.append(f"{where_s}.nearest_days: needs day_from and day_to in args")
             results = offers.get(search.offers)
             if results is None:
                 problems.append(f"{where_s}.offers: no offers list {search.offers!r}")
