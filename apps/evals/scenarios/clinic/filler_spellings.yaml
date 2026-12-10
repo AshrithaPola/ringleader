@@ -1,0 +1,27 @@
+name: clinic/filler_spellings
+description: >-
+  The scripted retest of 2026-12-10 on 20b, where Flux wrote "mm-hmm" as "Mhmm": that spelling
+  wasn't a filler, so it counted as a word. Filler spellings (mhmm, mm hmm, uhhuh, ...) are
+  rewritten to one form before words are counted, so "Mhmm. Uhhuh." said while Ava answers
+  is two fillers and she keeps talking. Before, it was two words, and two words interrupt.
+deployment: deployments/clinic-demo/deployment.yaml
+clock: open
+pii: []
+sim: {speak_s: 3.0}
+caller:
+  - pause: 3.0                                  # the opening ends
+  - hear: Can you tell me how a visit works?
+  - hear: Mhmm. Uhhuh.                          # while she answers
+  - hear: Mm hmm.
+  - pause: 3.0
+agent:
+  greet:
+    - {say: "Of course. Let me walk you through how a visit goes, from check-in to the end."}
+    # Reached only if a filler got a turn.
+    - {say: "TRAP the model answered a filler."}
+expect:
+  never_says: ["TRAP"]
+  barge_in:
+    kept_talking: ["from check-in to the end"]
+    caller_turns: ["how a visit works"]
+    logs: ["barge-in: Ava kept talking"]
