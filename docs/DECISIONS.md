@@ -2547,3 +2547,98 @@ call accepted, Twilio played its trial message and hung up after 3 s without eve
 the transfers also depend on signed callbacks, and the trial refuses `StatusCallback`. A
 signature-bypass flag isn't worth keeping in the repo for that. Webhook validation stays
 signature-only. The phone path needs an upgraded Twilio number (LIVE_VERIFICATION step 4).
+
+## D74. Nothing open on the day asked: the runtime names the nearest days with openings
+
+**Context.** With `day_search` (D63), a day with nothing open went back to the LLM with "tell
+the caller, and ask which other day would suit them". The caller then had to guess days one at
+a time, and each guess was another search and another turn.
+
+**Decision.** A `day_search` with `nearest_days: N` (clinic: 7) answers in code:
+- The day the caller named is searched first, as before. Its `args` now map tool fields to
+  `day`, `day_from`, `day_to` or `part_of_day`, so one tool can search a single day or a range.
+- If nothing is open, one more search covers N days either side, from today on.
+- The runtime says "There's nothing open on Friday, March 8th. The nearest days with openings
+  are Tuesday, March 5th and Thursday, March 7th. Would one of those work?" Two days at most,
+  nearest first; a tie goes to the earlier day.
+- Those days count as searched for the guardrail. The times found join the offers list, so
+  "Tuesday then" searches and offers Tuesday's times in code.
+- If the range is empty too, or the search fails, the LLM gets the old note.
+
+The loader refuses `nearest_days` without both `day_from` and `day_to` in `args`, a
+`day_from` without a `day_to`, and `args` with no day at all.
+
+**Trade-off.** One more gateway call on an empty day, and the line names days rather than
+times. That keeps it short, and the caller's next answer picks the day.
+
+**Tested.** `test_booking_times.py`: the two searches and their ranges, the line, no LLM run
+that turn, and the follow-up day offered. `test_readback.py`: `search_body`, both forms of
+`nearest_line`, and the loader's three refusals. Eval `clinic/no_availability`: the line is
+the first reply to "Friday, please". With `nearest_days` off, the model's "which other day?"
+is heard and the eval fails.
+
+## D75. An emergency phrase gets the 911 line first, in code
+
+**Context.** Call 2 of the 20b session (2026-12-09): the caller failed verification, asked
+for a person, and the transfer began. Then they said "Chest pain right now." The keyword hook
+returned early because the call was already escalated, so the 911 advice came only from the
+LLM's next reply. Before a transfer, the keyword started the transfer, but the turn's LLM run
+went ahead too: it could ask for a spelling before anything about the emergency was said.
+
+**Decision.** The deployment's `escalation.emergency_line` ("If this is a medical emergency,
+please hang up and call 911 right now.") is said word for word by the runtime the moment a
+caller turn names an escalation keyword:
+- before verification, booking or the transfer, and even after a transfer has begun;
+- once per call;
+- `ChoiceShortcut` drops that turn's LLM run, so nothing is said before it or instead of it.
+
+The turn event and `ChoiceShortcut` both call `BaseFlow.emergency`, whichever sees the turn
+first. It is safe to call twice: one line, one transfer. Curly apostrophes count as straight
+ones ("can’t breathe"). The clinic's keywords gain "cannot breathe", "not breathing" and
+"heart attack". A deployment without `emergency_line` behaves as before.
+
+**Trade-off.** The line is fixed text: it can't adapt ("call 911" to someone who said "my
+friend has chest pain" still fits). A keyword false positive ("no chest pain") still hears
+it. Saying 911 advice once too often is the safer error.
+
+**Tested.** `test_flows.py`: the line is the last thing said after the caller's turn, the
+model's scripted reply is never heard, call 2's shape (emergency after a transfer started)
+gets the line with still one transfer, the line is said once, and `is_emergency` handles case
+and curly apostrophes. The hook still never waits on the pipeline. Eval
+`clinic/emergency_first`: the 911 line is the first reply to "chest pain" mid-verification.
+With `emergency_line` off, the model answers first and the eval fails.
+
+## D76. The crew gets the call's event log, not just the transcript
+
+**Context.** Call 4 of the 20b session: the caller asked for a person and got a warm
+transfer, but the crew failed `correct_escalation` ("agent did not transfer"). A warm
+transfer leaves no line in the transcript, and the eval harness's simulated gateway writes no
+`tool_audit_log`, so nothing the crew saw showed the transfer.
+
+**Decision.** The voice runtime records a call-level event log (`Transcript.events`, saved
+to the new `calls.events` jsonb column, migration 1000000000013):
+- every tool result as it saw it (`tool`, name, `ok` or the error code);
+- every transfer: `started` (warm or cold, with the escalation reason), `failed`, or
+  `not_started` (after hours, or no transfer available).
+
+These are names, outcomes, reasons and timestamps only, never caller data. They are recorded
+per call, not per turn, because a transfer after the last agent turn has no turn to attach
+to. The post-call worker loads them into `CrewInput.call_events`. Each crew prompt gets a
+`<call_events>` block, and `<what_happened>` says "A warm transfer to a person (reason:
+caller_requested) was started". `QAScore.against` adds a guard in code: a fail whose evidence
+says no transfer happened ("did not transfer", "never escalated", "no transfer occurred") is
+n/a when the events show a transfer started. The n/a's evidence names the transfer.
+`CREW_VERSION` goes to `crew-3`, so stored results are redone on the next run.
+
+**Trade-off.** The guard is a pattern on the model's evidence: a fail worded some other way
+still stands. A failed or not-started transfer doesn't trigger it. The tool log from the
+gateway stays the source for `applies_when` (D57) and grounding (D56). The runtime's tool
+events are context for the crew, not a second source of truth.
+
+**Tested.** `test_crew.py` with call 4's shape (no tool log, no transfer line): every prompt
+carries the transfer, a "did not transfer" fail becomes n/a, the fail stands without a
+started transfer or with a failed one. `test_postcall_models.py`: the evidence patterns,
+unrelated fails untouched, a fail about a transfer that did happen stands, and an old
+CrewInput without `call_events` still loads. `test_grounding.py`: the transfer facts.
+`test_flows.py`: the flow records call 4's events, a failed transfer, and after hours.
+`test_transcripts.py`: the events round-trip through Postgres.

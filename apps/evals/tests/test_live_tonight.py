@@ -14,7 +14,8 @@ from evals.run import main, over_budget
 from evals.scenario import discover
 
 ROOT = Path(__file__).parents[3]
-TONIGHT = ["clinic/slot_taken", "clinic/interruption", "clinic/entity_correction"]
+TONIGHT = ["clinic/slot_taken", "clinic/interruption", "clinic/entity_correction",
+           "clinic/no_availability", "clinic/emergency_first"]  # fmt: skip
 
 
 def test_several_scenarios_run_from_one_comma_separated_list(tmp_path: Path) -> None:
@@ -37,17 +38,18 @@ def test_the_token_cap_counts_the_next_calls_estimate() -> None:
     assert over_budget(50_000, s, 70_000) is (50_000 + need > 70_000)
 
 
-def test_the_default_cap_fits_tonights_three_calls_inside_the_free_day() -> None:
+def test_the_default_cap_fits_tonights_calls_inside_the_free_day() -> None:
     target = (ROOT / "Makefile").read_text()
     cap = int(re.search(r"--max-tokens \$\(or \$\(MAX_TOKENS\),(\d+)\)", target).group(1))  # type: ignore[union-attr]
     planned = sum(
         e.llm_input_tokens + e.llm_output_tokens
         for e in (cost.estimate(s) for name in TONIGHT for s in discover(name))
     )
-    assert planned <= cap <= 150_000  # all three can start; far under Groq's 200k a day
+    # All five can start, and even at Groq's higher count (about 1.5x) stay under its 200k a day.
+    assert planned <= cap <= 100_000 and planned * 1.5 < 200_000
 
 
-def test_the_make_target_stops_talk_runs_the_three_and_prints_the_events() -> None:
+def test_the_make_target_stops_talk_runs_them_and_prints_the_events() -> None:
     text = (ROOT / "Makefile").read_text()
     recipe = text.split("\nlive-tonight:", 1)[1].split("\n\n", 1)[0]
     assert "LIVE_TONIGHT := " + ",".join(TONIGHT) in text

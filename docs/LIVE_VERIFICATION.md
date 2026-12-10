@@ -702,7 +702,9 @@ booking-quality claims.
   out. One wrong verdict: call 4 `correct_escalation` = fail ("agent did not transfer"),
   because a warm transfer leaves no transcript line and the simulated gateway leaves no tool
   log for the crew to check (D56). So "a call that deliberately fails an item" is **not**
-  verified: Ava broke no rule, and the one fail was a false one.
+  verified: Ava broke no rule, and the one fail was a false one. Fixed since: the crew now gets
+  the runtime's call events, transfers included (D76). Call 2's late 911 line is fixed too: the
+  runtime says it first, even mid-transfer (D75).
 
 ---
 
