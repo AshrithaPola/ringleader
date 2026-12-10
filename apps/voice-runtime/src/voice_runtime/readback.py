@@ -100,6 +100,29 @@ def confirmed(reply: str) -> bool:
     return bool(YES.search(reply)) and not NO.search(reply)
 
 
+# What a yes to a read-back is padded with, and says nothing more: "Yes please, book it, thank
+# you so much." What's left after these and the yes itself decides whether it's only a yes.
+COURTESY = re.compile(
+    r"\b(?:please|thank you|thanks|so much|very much|great|perfect|lovely|wonderful|awesome"
+    r"|fine|good|that's|thats|that|this|it|one|is|sounds|works|for me|go ahead|and|then|let's"
+    r"|lets|book|do|yes|yeah|yep|yup|ya|ok|okay|sure|right|correct|absolutely|definitely"
+    r"|confirm(?:ed)?|the|appointment|slot|time|me|in|oh|alright|all right)\b",
+    re.I,
+)
+ONLY_YES_LEFT = 2  # words left over that still leave it only a yes ("Yes, that one, Ava.")
+
+
+def only_yes(reply: str) -> bool:
+    """A clear yes to a read-back and nothing else: no question, no take-back, no reason or
+    change carried along (D77). Politeness doesn't count: "Yes. Book it.", "Yes please, go
+    ahead and book that for me, thank you so much." A yes that carries more ("yes, and it's
+    for my knee") is left to the LLM."""
+    if reply.rstrip().endswith("?") or not confirmed(reply):
+        return False
+    rest = COURTESY.sub(" ", reply)
+    return len(re.findall(r"[A-Za-z']+", rest)) <= ONLY_YES_LEFT
+
+
 # Three or more single letters in a row: "t e s t w e l l", "J-O-R-D-A-N", "T, E, S, T".
 SPELLED = re.compile(r"(?<![A-Za-z])(?:[A-Za-z](?:[\s,.\-]+|$)){3,}")
 SIMILAR = 0.6  # how close a heard word must be to a spelled one to be the same word, misheard
@@ -176,7 +199,10 @@ STILL_LOOKING = re.compile(
     r"|are there|can i|could i)\b",
     re.I,
 )
-CLAUSE_END = re.compile(r"[.;!,]|\band\b|\bbut\b", re.I)
+# "Wait no the afternoon one": speech-to-text often drops the commas, and a "no" followed by
+# what the caller does want is a correction, not a negation of it. It ends the clause (D77).
+NO_THEN = r"\bno\b(?=\s+(?:the|that|this|i|i'm|make|it's|let's|actually|sorry)\b)"
+CLAUSE_END = re.compile(rf"[.;!,]|\band\b|\bbut\b|{NO_THEN}", re.I)
 
 
 def named_times(text: str) -> list[tuple[int, int, str | None]]:

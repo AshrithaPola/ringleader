@@ -154,6 +154,7 @@ class ProviderFailureHandler(BaseObserver):
         self._stt_window_start = 0.0  # a retry restarts the stall window
         self._tts_waiting_since: float | None = None
         self._caller_in_turn = False
+        self._audio_stopped = False  # logged once while no caller audio reaches STT
         self._tasks: set[asyncio.Task[Any]] = set()
 
     # -- signals -----------------------------------------------------------------------------
@@ -272,6 +273,17 @@ class ProviderFailureHandler(BaseObserver):
             last_stt = max(last_stt, self._stt_window_start)
         stt_limit = self.timeout_s * (1 if self._caller_in_turn else STT_IDLE_FACTOR)
         if last_stt is not None and now - last_stt > stt_limit:
+            sent_ago = getattr(self._stt, "audio_sent_s_ago", None)
+            if isinstance(sent_ago, int | float) and sent_ago > stt_limit:
+                # No caller audio reached STT either, so its quiet is the line's: a phone line
+                # streams silence even when the caller says nothing, so this is a caller who
+                # hung up (or an eval's caller that finished), not a provider failure (D77).
+                if not self._audio_stopped:
+                    self._audio_stopped = True
+                    logger.info("caller audio stopped; a silence, not a provider stall",
+                                audio_sent_s_ago=sent_ago)  # fmt: skip
+                return None
+            self._audio_stopped = False
             return self._stt
         if self._tts_waiting_since is not None and now - self._tts_waiting_since > self.timeout_s:
             return self._tts

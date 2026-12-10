@@ -240,3 +240,34 @@ def test_the_nearest_line_names_the_day_asked_and_the_days_found() -> None:
         "There's nothing open on Friday, March 8th. The nearest day with openings is "
         "Thursday, March 7th. Would that work?"
     )
+
+
+# -- optional fields may be null (D77) -------------------------------------------------------
+
+
+def test_optional_llm_fields_accept_null_and_required_ones_do_not() -> None:
+    from voice_runtime.tools import llm_parameters
+
+    _, props, required = llm_parameters("search_open_slots")
+    for name, schema in props.items():
+        if name in required:
+            assert "null" not in schema.get("type", [])
+        elif "type" in schema:
+            assert "null" in schema["type"]
+            assert "enum" not in schema or None in schema["enum"]
+
+
+def test_a_null_visit_reason_is_a_valid_start_verification_call() -> None:
+    import jsonschema
+    from test_flows import CLINIC, FakeGateway  # noqa: F401  (the clinic's real flow)
+
+    from voice_runtime.flows import ConfigFlow
+    from voice_runtime.gateway import GatewayClient, GatewaySettings
+
+    flow = ConfigFlow(CLINIC, GatewayClient(GatewaySettings("http://x", "t" * 32), "c"))
+    (choice,) = [c for c in CLINIC.flow.nodes["greet"].choices or []
+                 if c.name == "start_verification"]  # fmt: skip
+    schema = flow._choice(choice)
+    params = {"type": "object", "properties": schema.properties, "required": schema.required}
+    jsonschema.validate({"visit_reason": None}, params)  # what gpt-oss sent, refused by Groq
+    jsonschema.validate({}, params)
