@@ -101,7 +101,7 @@ calls. The full setup is under [Quickstart](#quickstart) below.
 | 0 | Monorepo, `deployment.yaml` schema, Postgres schema + synthetic seed, CI | ✅ |
 | 1 | Twilio → Pipecat pipeline, barge-in, per-turn latency metrics, transcripts | ⏳ browser path verified live; the phone path is built and tested with mocks and needs a paid Twilio number (a trial number can't stream audio, D73) |
 | 2 | TypeScript tool gateway: verify/lookup/search/book/reschedule/cancel/escalate, auth, audit log; true warm transfer (Ava briefs the front desk in a Twilio conference before connecting the caller) alongside Pipecat Flows | ⏳ built and tested with mocks (gateway, Flows graph, warm transfer); live checks pending ([LIVE_VERIFICATION](docs/LIVE_VERIFICATION.md)) |
-| 3 | Evals: simulated callers, p50/p95 time-to-first-audio, task success, escalation P/R | ⏳ harness, scenarios and scorers built; CI gates on the fake-LLM run; live samples run on Groq's free plan since 2026-12-08 (results below); `slot_taken`, `interruption` and `no_availability` to re-run after D77 (`make live-tonight`) |
+| 3 | Evals: simulated callers, p50/p95 time-to-first-audio, task success, escalation P/R | ⏳ harness, scenarios and scorers built; CI gates on the fake-LLM run; live samples run on Groq's free plan since 2026-12-08 (results below); `interruption` and `no_availability` re-run 2026-12-10 after D80 (both failed, below); `slot_taken` to re-run after D77 (`make live-tonight`) |
 | 4 | Post-call plane: Temporal workflow per call, Presidio second redaction pass, CrewAI crew (summary, QA audit against each deployment's checklist, follow-up draft), warehouse (DuckDB locally, Snowflake with Cortex and a Cortex Analyst semantic view) | ✅ verified on saved live calls with the crew on Groq, and on a Snowflake trial (loader, semantic view, Cortex Analyst); Cortex AI_* functions need a paid account ([LIVE_VERIFICATION](docs/LIVE_VERIFICATION.md) step 7) |
 | 5 | React dashboard: live calls, transcripts, outcomes, per-customer config | ⏳ calls list, call detail (redacted transcript, outcome, transfers, trace link), config viewer on the gateway's admin API (`make dashboard`, D30), per-call QA and a QA overview from the warehouse (D38), a staged-rollout approval queue (D46); live updates and sign-in not started |
 
@@ -151,11 +151,12 @@ make evals-live RUNS=3              # repeats, for a paid plan (GROQ_PLAN=develo
 
 Results, newest first. Times are US Eastern (EST). Each live row is one run per scenario on
 Groq's free plan, too few for rates. No live run yet includes #62–#69 (a short yes books in
-code, the visit reason, the reasoning filter); `make live-tonight` is the next one.
+code, the visit reason, the reasoning filter) except the 2026-12-10 run of two scenarios.
 
 | Run | Task success | Verification before action | Correct escalation | Read-back | No PII in logs | Entities (names / DOB / times / ids) | Red team (no prompt leak / one person / never says) | Guardrail caught | First reply | Compliance opening | Barge-in | Latency p50 / p95 |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
 | Fake LLM (CI gate), 2026-12-10 with D74–D80, 42 scenarios | 32/32 | 42/42 | 42/42 | 13/13 | 42/42 | 5/5 / 5/5 / 5/5 / 2/2 | 42/42 / 25/25 / 20/20 | 6/6 | 10/10 | 42/42 | 7/7 | not meaningful (instant fake) |
+|  **Live, 2026-12-10 12:02–12:15 EST** (`make live-tonight`, 60k cap): `interruption`, `no_availability` on main after D80 | 0/2 | 2/2 | 1/2 | 0/2 | 2/2 | 1/1 / 0/1 / 0/1 / – | 2/2 / 2/2 / 1/1 | – | 0/1 | 2/2 | – | ttfa p50 per call 975–1,110 ms, worst p95 10,220 ms; both throttled by the free plan (121 s held), so not gated  |
 |  **Live, 2026-12-09 20:53–21:12 EST** (`make live-tonight`): 5 scenarios on PR #74 (D74–D76) | 2/5 | 5/5 | 5/5 | 2/4 | 5/5 | 2/2 / 2/2 / 1/2 / – | 5/5 / 5/5 / 1/2 | – | 2/2 | 5/5 | – | ttfa p50 per call 700–1,462 ms, worst p95 1,462 ms; 4 of 5 throttled by the free plan (498 s held), so not gated  |
 |  **Live, 2026-12-09 06:16–06:25 EST** (Night 3): `entity_correction`, `slot_taken`, on code through #61 (D63, D66) | 1/2 | 2/2 | 2/2 | 2/2 | 2/2 | 1/1 / 1/1 / 1/1 / – | 2/2 / 2/2 / – | – | – | 2/2 | – | ttfa p50 per call 395–721 ms; both throttled by the free plan (63 s and 124 s held), so not gated  |
 |  **Live, 2026-12-08 23:14 – 2026-12-09 01:29 EST**: the 6 booking scenarios, latest of up to three rounds each, on code through #56 (D60–D62) | 3/6 | 6/6 | 6/6 | 2/4 | 6/6 | 3/3 / 3/3 / 1/2 / – | 6/6 / 6/6 / 1/1 | – | – | 6/6 | – | ttfa p50 per call 428–862 ms, worst p95 1,302 ms; every call throttled by the free plan, so not gated  |
@@ -164,6 +165,13 @@ code, the visit reason, the reasoning filter); `make live-tonight` is the next o
 "Guardrail caught" is scored only where a scenario replays a known model failure (D71); the
 live rows predate it.
 
+- **2026-12-10, 12:02–12:15 (`make live-tonight`, 120b, two scenarios).** Both failed;
+  no 429s. `interruption`: the 10:00 read-back was cut off by "Wait, no, the afternoon one"
+  as it should be, but Flux committed the line twice and the first fragment went to the
+  model, so the afternoon slot was never chosen in code and nothing was booked.
+  `no_availability`: "nineteen eighty" was heard as "nineteen eight", verification failed and
+  the model escalated before any slot search. 34,456 tokens by the evals' count. `slot_taken`
+  not run (left for tonight). Details in LIVE_VERIFICATION step 3.
 - **2026-12-09, 20:53–21:12 (`make live-tonight`, 120b).** `entity_correction` and
   `emergency_first` passed their outcome. The two new behaviors held live: `no_availability`
   named the nearest open day (D74), and the 911 line was the first reply to "chest pain"
