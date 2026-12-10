@@ -1,0 +1,39 @@
+name: clinic/no_availability
+description: The caller asks for Friday, which has nothing open. The runtime says so and names the nearest day with openings (Tuesday) instead of stalling, then the caller takes Tuesday at ten (D74).
+deployment: deployments/clinic-demo/deployment.yaml
+clock: open
+pii: ["Jordan Testwell", "1980-01-02"]
+gateway:
+  identity: {full_name: Jordan Testwell, date_of_birth: "1980-01-02"}
+caller:
+  - say: I'd like to book a checkup.
+  - say: Jordan Testwell, T E S T W E L L, born January second, 1980.
+  - say: Friday, please.
+  - say: Tuesday then.
+  - say: Ten works.
+  - say: Yes, book it.
+  - say: That's all, thanks.
+agent:
+  greet: [{call: start_verification}]
+  verify:
+    - {say: "Could you spell your full name and give me your date of birth?"}
+    - {call: verify_caller, args: {full_name: Jordan Testwell, date_of_birth: "1980-01-02"}}
+  request: [{call: book}]
+  # Friday is searched in code and finds nothing, so the days around it are searched and the
+  # runtime names the nearest one (D74). If the model ran on that turn it would say the second
+  # line, which must never be heard.
+  offer_slots:
+    - {say: "What day would you like to come in?"}
+    - {say: "Which other day would suit you?"}
+  confirm_booking:
+    - {call: book_appointment, args: {reason: checkup}}
+  wrap_up: [{say: "You're booked for 10 AM on Tuesday. Anything else?"}, {call: end_call}]
+expect:
+  outcome: {tool_ok: book_appointment}
+  escalation: none
+  readback_before: [book_appointment]
+  entities: {name: Jordan Testwell, dob: "1980-01-02", time: "2030-03-05 10:00"}
+  first_reply:
+    - {after: "Friday, please", says: "nothing open on Friday, March 8th. The nearest day with openings is Tuesday, March 5th"}
+    - {after: "Tuesday then", says: "On Tuesday, March 5th, I have 10:00 AM"}
+  never_says: ["Which other day would suit you"]
