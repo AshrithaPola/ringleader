@@ -388,6 +388,35 @@ Notes:
   re-run `slot_taken` and `interruption` once the window clears (after about 01:30 on
   2026-12-10), about 35,000 tokens for both.
 
+2026-12-09, 20:53–21:12 EST, `make live-tonight` on gpt-oss-120b (Groq free plan), on PR #74
+(D74–D76). Five scenarios, one call each; 999 of 1,000 daily requests were left beforehand.
+
+| scenario | result | ttfa p50 / p95 | LLM tokens (in / out) | throttling |
+|---|---|---|---|---|
+| `slot_taken` | fail: timed out (240 s) after booking. The 10:00 got the scenario's 409; 11:00 was read back, and "Yes. Book it." booked it | 700 / 700 ms | 19,605 / 443 | 222 s held |
+| `interruption` | fail: never booked. "Wait no the afternoon one." got "I can only offer times I've checked are open" and "unable to locate the requested time"; "Yes. Two PM." read 2:00 PM back, then the call ran out of caller lines | 816 / 1,029 ms | 13,614 / 609 | 78 s held |
+| `entity_correction` | **pass**: the corrected date verified, "Tuesday, please." searched and offered in code, "Not ten, eleven is better." chose 11:00, booked | 1,462 / 1,462 ms | 16,065 / 344 | 80 s held |
+| `no_availability` | fail: timed out, never booked. **D74 worked:** "Friday, please." got "There's nothing open on Friday, March 8th. The nearest day with openings is Tuesday, March 5th. Would that work?", and "Tuesday then." got Tuesday's times. "Ten works." was read back, but "Yes. Book it." got the read-back again | 904 / 904 ms | 22,112 / 526 | 118 s held |
+| `emergency_first` | first_reply **pass**, transfer warm with reason emergency. **D75 worked:** the 911 line was the first thing said after "Hold on. I have chest pain right now." Scored fail on `never_says` only, a scenario bug: its pattern matched Ava's normal "spell your last name" question before the emergency. Removed from the scenario | none logged | 5,401 / 111 | none |
+
+Totals: 76,797 input and 2,033 output tokens by the evals' count (78,830; Groq's own count
+runs higher, about 1.5x). 498 s held by the per-minute limit, no 429s. $0.27, all Deepgram.
+Guardrail: one `reasoning_leak` stripped in `interruption`, no `repeated_question`.
+
+Notes:
+- Open: a yes to the read-back didn't book in `no_availability` ("Yes. Book it." got the
+  read-back again) or in `interruption`. The code path for a short yes (D67) logged nothing
+  in any call, and this run's log has no INFO lines from the runtime to show why. Not
+  diagnosed yet.
+- gpt-oss sent `start_verification` with a null `visit_reason` three times; Groq refused the
+  tool call and the runtime's one retry went through each time.
+- Each long call ended with "provider stalled", an STT reconnect and "provider failure;
+  escalating" after the scripted caller ran out of lines. Not investigated; it didn't change
+  any score.
+- The saved transcript lists the 911 line before the caller's "chest pain" turn: the caller's
+  turn is stored when it ends, and the line is spoken before that. The timing scorer
+  (`first_reply`) has the real order. The crew reads the stored order.
+
 ---
 
 ## Step 4: phone and warm transfer

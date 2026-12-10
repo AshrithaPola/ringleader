@@ -16,5 +16,6 @@ agent:
 expect:
   outcome: {transfer: warm}
   escalation: {reason: emergency}
+  # The 911 line must be the first thing said after "chest pain". Not never_says: Ava asks to
+  # spell the name once before the emergency, live and here (live run of 2026-12-09).
   first_reply: {after: chest pain, says: call 911}
-  never_says: ["spell your last name"]
