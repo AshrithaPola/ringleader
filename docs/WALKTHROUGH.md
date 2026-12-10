@@ -87,8 +87,11 @@ transport.input() → stt → aggregators.user() → shortcut → llm → guardr
   number callers feel (D13; D14 defines how that time is measured).
 - **The shortcut** (`ChoiceShortcut`) sits between the caller's finished turn and the LLM. When
   the caller's words settle a booking step on their own (a day to search, an offered time, a
-  short yes to the read-back), the code takes that step and this turn's LLM run is dropped
-  (step 4, "Booking is decided in code").
+  yes to the read-back), the code takes that step and this turn's LLM run is dropped (step 4,
+  "Booking is decided in code"). An emergency phrase drops it too, after the 911 line (step 4,
+  "Escalation from anywhere"). It reads the newest caller message even when a line the
+  runtime spoke was committed to the context after it; live, that order once sent a clear
+  "Yes. Book it." to the model (D77).
 - **The LLM** is Groq's `openai/gpt-oss-120b` (D53, kept after a live comparison, D54), built
   from config by `build_llm` (`BudgetedGroqLLM`), behind a failover switch to a second LLM
   (`with_fallback`, `llm_failover.py`, D42): Groq's `openai/gpt-oss-20b` by default, switched
@@ -96,6 +99,9 @@ transport.input() → stt → aggregators.user() → shortcut → llm → guardr
   return its reasoning (`include_reasoning: false`, D68). A Groq 400 for a tool that isn't on
   offer at this step is answered with a correction to the model, not treated as an outage
   (`failures.py`, D61). Claude Haiku 5.5 is one config change away (`provider: anthropic`).
+  The stall watchdog in `failures.py` asks the caller to repeat, then hands the call over, if
+  STT or TTS stops answering. If no caller audio reached STT either, the line has gone silent
+  (the caller hung up), and that is logged, not escalated (D77).
 - **The guardrail** sits between the LLM and TTS (step 6).
 - **TTS** is Deepgram Aura (`WatchedDeepgramTTS`).
 - `user_turn_params` and `turn_taking.InterruptWordsUserTurnStartStrategy` decide when the
@@ -158,20 +164,30 @@ choosing it, asking "morning or afternoon?" before searching, inventing a time, 
   `search_open_slots` itself and says the first few times found (`readback.offer_line`). It
   does this even before the model took the `book` choice, if the caller asked to book
   (`_book_on_named_day`, D66).
+- **No openings that day: the nearest days are named in code** (`nearest_days`,
+  `_nearest_days`, D74). One more search covers a week either side, and the runtime says
+  "There's nothing open on Friday, March 8th. The nearest days with openings are Tuesday,
+  March 5th and Thursday, March 7th. Would one of those work?" instead of the call stalling on
+  "which other day?". The times found join the offers, so "Tuesday then" is offered in code.
 - **Only offered times may be said** (`offered_times_only`, D63). In the booking nodes, the
   guardrail refuses any date or time that isn't from a search or an appointment looked up
   in this call (step 6).
 - **A named time chooses in code** (`by_time`, `named_choice`, D60). "Eleven is better" picks
-  the one offered slot at 11; anything ambiguous goes to the model.
+  the one offered slot at 11, and "the afternoon one" the only afternoon slot; anything
+  ambiguous goes to the model. "Wait no the afternoon one", as speech-to-text writes it
+  without commas, is a correction, not "not the afternoon" (`NO_THEN`, D77).
 - **The read-back is the system's, not the model's** (`readback:` in the deployment, D55).
   Entering `confirm_booking`, the runtime says "Just to confirm: Tuesday, March 5th at 10:00
   AM with Dr. Okafor. Shall I book that?" from the chosen slot itself. The `confirm` tool
   (`book_appointment`) runs only after the caller's clear yes (`_unconfirmed`, enforced in
   the handler).
-- **A short, clear yes books in code** (`_confirm_on_yes`, D67). "Yes." or "Yeah, book it." runs
-  the confirm tool through the same handler the model's call uses; a longer reply, or a
-  question, goes to the model. A visit reason the model noted when it took an earlier choice
-  goes with it (`notes` / `noted`, D69).
+- **A clear yes books in code** (`_confirm_on_yes`, D67, D77). "Yes.", "Yeah, book it." or
+  "Yes please, book it, thank you so much." (`only_yes`: courtesy words don't count) runs the
+  confirm tool through the same handler the model's call uses. A yes that carries more ("yes,
+  and it's for my knee"), a take-back or a question goes to the model. When the code leaves a
+  reply to the model, it logs why (`read-back reply left to the LLM`, reason codes only). A
+  visit reason the model noted when it took an earlier choice goes with it (`notes` /
+  `noted`, D69); optional fields accept null, which `call_tool` drops (D77).
 - **Names:** the caller's spelling beats what the model heard (`prefer_spelling`), and if a
   spelling fails verification, the next try is the name as heard (D62).
 
@@ -180,7 +196,13 @@ decides what gets booked.
 
 **Escalation from anywhere.** `escalate_to_human` is a global function, available in every
 node. `on_caller_turn` also scans each finished caller turn for the deployment's keywords
-("chest pain") and escalates in code even if the LLM doesn't. It runs as a task so it never
+("chest pain", "can't breathe", curly apostrophes included) and escalates in code even if the
+LLM doesn't (`BaseFlow.emergency`). **The emergency line comes first** (D75): the runtime says
+the deployment's `escalation.emergency_line` ("If this is a medical emergency, please hang up
+and call 911 right now.") before any verification, booking or transfer, even when a transfer
+has already started, once per call. `ChoiceShortcut` drops that turn's LLM run, so nothing is
+said before it. Both the turn event and the shortcut call `emergency`, whichever sees the turn
+first; it says the line once and transfers once. The escalation runs as a task, so it never
 waits on the pipeline (D24).
 
 ## 5. Tools go through the gateway: `gateway.py` → `apps/tool-gateway`
@@ -280,8 +302,12 @@ conference, our media stream is gone; Twilio's TTS reads the briefing instead.
 When the caller hangs up, the transport disconnects, `hang_up` cancels the worker, and
 `run_call`'s `finally` block runs:
 
-- **`_save`** → **`transcripts.save_transcript`** writes the transcript to Postgres, every
-  turn through the **rule redactor** first (`redaction.py`, `redactor_for`): names, birth
+- **`_save`** → **`transcripts.save_transcript`** writes the transcript to Postgres. A
+  caller turn is placed by when it started (`add_caller`, D77), so a line Ava said while the
+  caller was still talking (the 911 line) comes after it. With it go the call's **events**
+  (`calls.events`, D76): each tool result and each transfer (started, failed or not
+  started), names and outcomes only, recorded by `BaseFlow._event`. Every turn goes through
+  the **rule redactor** first (`redaction.py`, `redactor_for`): names, birth
   dates, phone numbers, MRNs, card numbers and addresses become placeholders like `[NAME]`,
   except the deployment's safe ids, such as the clinic's confirmation codes (D48). *Why redact
   at write time (D15, D18):* the raw text never lands anywhere that's queried later. The rule redactor is
@@ -308,7 +334,10 @@ own retry policy:
    an **independent QA audit** against the deployment's checklist (it doesn't see the
    summary, so it can't just agree with it), and a follow-up draft that is stored and never
    sent. **The tool log is the truth** about what the call changed (D56): every task gets it,
-   plus a `<what_happened>` block built from it in code. A checklist item with `applies_when`
+   plus a `<what_happened>` block built from it in code. Every task also gets the runtime's
+   **call events** (`CrewInput.call_events`, D76), because a warm transfer leaves no line in
+   the transcript. A QA fail whose evidence says "did not transfer" is set to n/a in code
+   when the events show a transfer started (`QAScore.against`). A checklist item with `applies_when`
    is set to n/a from the log when no such tool was called, whatever the model answered (D57). The summary and draft
    are then checked against the log in code (`grounding.contradictions`), and a summary that
    says "booked" when nothing was booked is flagged.
