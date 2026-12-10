@@ -59,6 +59,7 @@ from voice_runtime.redaction import PLACEHOLDERS, redactor_for
 from voice_runtime.spoken_dates import named_day
 from voice_runtime.tools import call_tool, llm_parameters, name_fields
 from voice_runtime.tracing import tracer
+from voice_runtime.turn_taking import asks_to_wait
 
 PREFETCH_TIMEOUT_S = 3.0  # it only matters if it's back before verification, which takes longer
 Transfer = Callable[[str], Awaitable[None]]  # cold: say this line, then dial the front desk
@@ -90,6 +91,9 @@ SPOKEN_PLACEHOLDERS = {
 # Said before a write that waits for an operator's approval (assisted rollout, D46).
 HOLD_LINE = "One moment while I check that with the team."
 NOTE_CHARS = 200  # a choice's note, as long as book_appointment's reason may be (D69)
+NOT_THE_END = (
+    "The caller asked you to wait, not to end the call. Say you're listening and let them speak."
+)
 
 
 class FlowGateError(RuntimeError):
@@ -355,7 +359,9 @@ class BaseFlow:
 
     # -- handlers --------------------------------------------------------------------------
 
-    async def _end_call(self, _args: FlowArgs, _fm: FlowManager) -> tuple[Any, NodeConfig]:
+    async def _end_call(self, _args: FlowArgs, fm: FlowManager) -> tuple[Any, NodeConfig | None]:
+        if asked_to_wait(fm):
+            return _result(error=NOT_THE_END), None
         return None, self.end()
 
     async def _escalate_handler(
@@ -734,6 +740,8 @@ class ConfigFlow(BaseFlow):
                     # The LLM can only choose what the gateway offered in this call.
                     message = f"Only one of the {offer} offered in this call can be chosen."
                     return _result(error=message), None
+            if self.flow.nodes[choice.to].end_call and asked_to_wait(fm):
+                return _result(error=NOT_THE_END), None
             ids = {a: str(args[a]) for a in picks}
             # The caller named a day in the reply that led here ("Tuesday, please"): search for
             # it now, in code, rather than the model asking for a more exact time first (D63).
@@ -1001,6 +1009,17 @@ def _replies_here(fm: FlowManager) -> str | None:
     """The caller's latest reply, if it came after the current node was entered."""
     replies = _caller_replies(fm)
     return replies[-1] if len(replies) > fm.state.get("node_replies", len(replies)) else None
+
+
+def asked_to_wait(fm: FlowManager) -> bool:
+    """The caller's newest words asked Ava to stop or wait, with no goodbye ("Stop. Wait.",
+    "Actually, stop, I need to think"): the call never ends on them (D78), whatever the model
+    makes of them."""
+    replies = _caller_replies(fm)
+    if not replies or not asks_to_wait(replies[-1]):
+        return False
+    logger.info("end_call refused: the caller asked Ava to wait")
+    return True
 
 
 def _caller_replies(fm: FlowManager) -> list[str]:

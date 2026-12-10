@@ -63,7 +63,11 @@ def test_services_come_from_config(clinic: Deployment) -> None:
     stt, llm, tts = build_services(clinic, KEYS, now=NOW)
     assert isinstance(stt, DeepgramFluxSTTService)
     assert stt._settings.model == "flux-general-en"
-    assert stt._settings.keyterm == clinic.providers.stt.keywords
+    # The STT keywords, then the interrupt words, so "wait" isn't heard as "great" (D78).
+    assert stt._settings.keyterm == [
+        *(clinic.providers.stt.keywords or []),
+        *clinic.turn_taking.interrupt_words,
+    ]
     assert isinstance(llm, GroqLLMService)  # the default (D53)
     assert llm._settings.model == "openai/gpt-oss-120b"
     assert llm._settings.max_completion_tokens == 512

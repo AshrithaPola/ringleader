@@ -5,7 +5,8 @@ They are spoken as part of the opening, after the greeting's statements and befo
 question, so the opening still ends on the question. With `uninterruptible_opening` (the
 default) the caller is muted until the opening has been spoken once, so it can't be talked
 over. The call record keeps the exact text and whether the opening was delivered: started and
-finished playing before the call ended.
+finished playing before the call ended. What the caller says over it isn't lost: OpeningHold
+keeps it and hands it on as their first turn once the opening has been spoken (D78).
 """
 
 import asyncio
@@ -15,13 +16,21 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
+from loguru import logger
 from pipecat.frames.frames import (
     BotStartedSpeakingFrame,
     BotStoppedSpeakingFrame,
+    ErrorFrame,
+    Frame,
+    InterimTranscriptionFrame,
     InterruptionFrame,
+    ProposedUserStartedSpeakingFrame,
+    ProposedUserStoppedSpeakingFrame,
     TranscriptionFrame,
 )
 from pipecat.observers.base_observer import BaseObserver, FramePushed
+from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
+from pipecat.utils.time import time_now_iso8601
 
 from voice_runtime.config import Deployment
 
@@ -135,3 +144,60 @@ class OpeningEmergencyWatch(BaseObserver):
         task = asyncio.create_task(self._on_heard(frame.text))  # never block the pipeline
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
+
+
+class OpeningHold(FrameProcessor):
+    """Between STT and the user aggregator, while the caller is muted for the opening (D45):
+    what they say is kept here instead of being dropped, and once the opening has been spoken
+    it goes on as their first turn, through the aggregator like any turn (D78). Live, "Hi, I
+    need an appointment" said over the disclosures was lost, and Ava asked "How can I help
+    today?" as if nothing had been said.
+
+    Not handed on if the opening was cut short (an emergency heard during it, D50: that path
+    has the words already). Words only: a turn of noise with no transcript stays dropped."""
+
+    def __init__(self, record: ComplianceRecord) -> None:
+        super().__init__()
+        self.record = record
+        self._held: list[str] = []
+        self._started = False
+        self._done = False
+
+    async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
+        await super().process_frame(frame, direction)
+        if self._done:
+            await self.push_frame(frame, direction)
+            return
+        if direction is FrameDirection.DOWNSTREAM and isinstance(frame, TranscriptionFrame):
+            if frame.text.strip():
+                self._held.append(frame.text.strip())
+                logger.info("opening: caller words held", turns=len(self._held),
+                            words=sum(len(t.split()) for t in self._held))  # fmt: skip
+            return  # muted downstream anyway; kept here instead
+        if direction is FrameDirection.DOWNSTREAM and isinstance(frame, InterimTranscriptionFrame):
+            return
+        await self.push_frame(frame, direction)
+        if direction is not FrameDirection.UPSTREAM:
+            return
+        if isinstance(frame, BotStartedSpeakingFrame):
+            self._started = True
+        elif (isinstance(frame, BotStoppedSpeakingFrame) and self._started) or (
+            isinstance(frame, ErrorFrame) and not self._started
+        ):
+            # The aggregator, upstream of here, has seen this frame and unmuted the caller.
+            self._done = True
+            await self._hand_on()
+
+    async def _hand_on(self) -> None:
+        held, self._held = " ".join(self._held), []
+        if not held:
+            return
+        if self.record.interrupted:
+            logger.info("opening: held words dropped (the opening was cut short)")
+            return
+        logger.info("opening: held words handed on as the caller's first turn",
+                    words=len(held.split()))  # fmt: skip
+        # As Flux reports a turn: a proposed start, the final transcript, a proposed stop.
+        await self.push_frame(ProposedUserStartedSpeakingFrame())
+        await self.push_frame(TranscriptionFrame(held, "", time_now_iso8601(), finalized=True))
+        await self.push_frame(ProposedUserStoppedSpeakingFrame())

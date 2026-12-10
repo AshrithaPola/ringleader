@@ -1,0 +1,24 @@
+name: clinic/no_text_turn_dropped
+description: >-
+  The live barge-in test of 2026-12-09. "Wait" is heard as the caller starts over Ava, so she
+  stops, but the turn ends with no transcript. It gets no answer (D78): live, Pipecat's default
+  ran the model for it, and gpt-oss-20b said "I'm sorry, I'll end the call now."
+deployment: deployments/clinic-demo/deployment.yaml
+clock: open
+pii: []
+sim: {speak_s: 3.0}
+caller:
+  - pause: 3.0                                  # the opening ends
+  - hear: Can you tell me how a visit works?
+  - hear_partial: wait                          # heard as it began; no transcript at the end
+  - pause: 3.5
+agent:
+  greet:
+    - {say: "Of course. Let me walk you through how a visit goes, from check-in to the end."}
+    - {say: "TRAP the model answered a turn with no words."}
+expect:
+  never_says: ["TRAP"]
+  barge_in:
+    interrupted: ["from check-in to the end"]
+    caller_turns: ["how a visit works"]
+    logs: ["barge-in: Ava interrupted", "caller turn had no words; not answered"]

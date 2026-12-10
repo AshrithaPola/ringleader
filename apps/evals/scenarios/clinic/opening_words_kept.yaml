@@ -1,0 +1,23 @@
+name: clinic/opening_words_kept
+description: >-
+  The live barge-in test of 2026-12-09. The caller talks over the opening: it isn't cut off
+  (D45), and what they said is their first turn once it ends (D78). Live, it was dropped, and
+  Ava asked "How can I help today?" as if nothing had been said.
+deployment: deployments/clinic-demo/deployment.yaml
+clock: open
+pii: []
+sim: {speak_s: 3.0}
+caller:
+  - hear: Hi, I need to book an appointment.    # over the opening
+  - pause: 3.5
+agent:
+  greet:
+    - {say: "Sure, I can help you book. First I'll check who I'm speaking with."}
+    - {say: "TRAP the model answered twice."}
+expect:
+  never_says: ["TRAP"]
+  first_reply: {after: "need to book", says: "help you book"}
+  barge_in:
+    kept_talking: ["This call is recorded"]
+    caller_turns: ["need to book an appointment"]
+    logs: ["opening: caller words held", "opening: held words handed on"]

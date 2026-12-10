@@ -42,6 +42,7 @@ from pipecat.turns.user_turn_strategies import UserTurnStrategies
 from voice_runtime.compliance import (
     ComplianceRecord,
     OpeningEmergencyWatch,
+    OpeningHold,
     OpeningObserver,
     opening,
 )
@@ -55,7 +56,12 @@ from voice_runtime.observability import TurnLatencyObserver
 from voice_runtime.tracing import tracer
 from voice_runtime.transcripts import Transcript, Turn
 from voice_runtime.tts_text import ClauseFirstTextAggregator
-from voice_runtime.turn_taking import InterruptWordsUserTurnStartStrategy
+from voice_runtime.turn_taking import (
+    YIELD_LINE,
+    InterruptWordsUserTurnStartStrategy,
+    SpeechLog,
+    only_yield,
+)
 
 if TYPE_CHECKING:
     from voice_runtime.flows import BaseFlow
@@ -63,7 +69,7 @@ if TYPE_CHECKING:
 # Turn-taking tuning; reasoning in docs/DECISIONS.md (D13).
 EOT_THRESHOLD = 0.7  # Flux end-of-turn confidence needed to reply
 EOT_TIMEOUT_MS = 3000  # reply after this much silence even if Flux is unsure
-MIN_WORDS_TO_INTERRUPT = 2  # while Ava speaks; "mm-hmm" shouldn't cut her off
+MIN_WORDS_TO_INTERRUPT = 2  # while Ava speaks, not counting fillers ("mm-hmm", "yeah"); D78
 TTS_START_AT_CLAUSE = True  # speak the first clause early; see D17
 EAGER_END_OF_TURN = True  # start the LLM on Flux's predicted end of turn; see D17
 
@@ -113,6 +119,11 @@ def system_prompt(d: Deployment, now: datetime) -> str:
     rules = confirmation_rules(d)
     if rules:
         prompt += f"\n\nGetting details right:\n{rules}"
+    prompt += (
+        "\n\nTaking turns:\n- If the caller says stop, wait or hold on, they want to speak: "
+        "stop and listen. It never means they want to end the call; only end it when they say "
+        "goodbye or that they're done."
+    )
     if d.tools.enabled:
         prompt += (
             "\n\nUsing tools:\n- Only say something is done (booked, moved, cancelled, "
@@ -256,6 +267,12 @@ class ChoiceShortcut(FrameProcessor):
             # The emergency line is said in code first (D75): this turn gets no LLM run, so
             # nothing is said before it or instead of it. Also called by the turn event.
             await self.flow.emergency(self.fm)
+            return True
+        if only_yield(text):
+            # "Stop. Wait." asks Ava to listen (D78): live, gpt-oss-20b took it as the end of
+            # the call and said goodbye. Said in code, kept in the context, and no LLM run.
+            logger.info("caller asked Ava to wait; yielding", words=len(text.split()))
+            await self.push_frame(TTSSpeakFrame(YIELD_LINE))
             return True
         settle = getattr(self.flow, "shortcut", None)  # a named time (D60) or day (D63)
         node = await settle(self.fm, text) if settle else None
@@ -416,6 +433,12 @@ def with_fallback(d: Deployment, primary: FrameProcessor, fallback: FrameProcess
     return switcher
 
 
+def keyterms(d: Deployment) -> list[str]:
+    """Flux keyterm prompting: the deployment's STT keywords and its interrupt words."""
+    terms = [*(d.providers.stt.keywords or []), *d.turn_taking.interrupt_words]
+    return list(dict.fromkeys(t for t in terms if t.strip()))
+
+
 def build_services(
     d: Deployment,
     env: Mapping[str, str],
@@ -440,7 +463,8 @@ def build_services(
         enable_eager_end_of_turn=EAGER_END_OF_TURN,
         settings=DeepgramFluxSTTService.Settings(
             model=p.stt.model,
-            keyterm=p.stt.keywords or [],
+            # The interrupt words too, so "wait" isn't heard as "great" (live, D78).
+            keyterm=keyterms(d),
             eot_threshold=EOT_THRESHOLD,
             eot_timeout_ms=EOT_TIMEOUT_MS,
         ),
@@ -501,7 +525,36 @@ def user_turn_params(d: Deployment) -> LLMUserAggregatorParams:
         ),
         # A barge-in mid-tool-call would cancel it; in Phase 2 that's a half-made booking.
         user_mute_strategies=mute,
+        # A turn with no words gets no answer (D78). Pipecat's default ran the LLM with "ask
+        # them to repeat" when one interrupted Ava; live, gpt-oss-20b answered "I'm sorry, I'll
+        # end the call now."
+        empty_user_turn=None,
     )
+
+
+def log_turns(aggregators: LLMContextAggregatorPair) -> None:
+    """Caller turns and the opening's mute at INFO (D78): word counts, never the words."""
+    user = aggregators.user()
+
+    async def started(_agg: Any, strategy: Any) -> None:
+        logger.info("caller turn started", by=type(strategy).__name__)
+
+    async def stopped(_agg: Any, _strategy: Any, msg: Any) -> None:
+        if msg.content:
+            logger.info("caller turn ended", words=len(str(msg.content).split()))
+        else:
+            logger.info("caller turn had no words; not answered")
+
+    async def muted(_agg: Any) -> None:
+        logger.info("caller muted")
+
+    async def unmuted(_agg: Any) -> None:
+        logger.info("caller unmuted")
+
+    user.add_event_handler("on_user_turn_started", started)
+    user.add_event_handler("on_user_turn_stopped", stopped)
+    user.add_event_handler("on_user_mute_started", muted)
+    user.add_event_handler("on_user_mute_stopped", unmuted)
 
 
 def build_worker(
@@ -553,12 +606,16 @@ def build_worker(
     aggregators = LLMContextAggregatorPair(context, user_params=user_turn_params(d))
     if transcript:
         transcript.attach(aggregators)
+    log_turns(aggregators)
 
     shortcut = ChoiceShortcut(flow) if flow else None
+    # What the caller says over the opening is their first turn once it ends (D78).
+    hold = OpeningHold(compliance) if d.compliance.uninterruptible_opening is not False else None
     pipeline = Pipeline(
         [
             transport.input(),
             stt,
+            *([hold] if hold else []),
             aggregators.user(),
             *([shortcut] if shortcut else []),
             llm,
@@ -582,7 +639,7 @@ def build_worker(
             audio_in_sample_rate=sample_rate,
             audio_out_sample_rate=sample_rate,
         ),
-        observers=[TurnLatencyObserver(d.customer.id), opening_observer],
+        observers=[TurnLatencyObserver(d.customer.id), opening_observer, SpeechLog()],
     )
 
     failover = llm.failover if isinstance(llm, FailoverLLM) else None
