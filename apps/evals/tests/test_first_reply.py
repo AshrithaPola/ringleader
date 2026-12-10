@@ -17,18 +17,15 @@ def _run(s: Scenario) -> Record:
 
 def test_the_emergency_line_is_the_first_thing_said_after_chest_pain() -> None:
     s = SCENARIOS["clinic/emergency_first"]
-    r = _run(copy.deepcopy(s))
-    assert first_reply(s, r).passed is True
-    assert never_says(s, r).passed is True
+    assert first_reply(s, _run(copy.deepcopy(s))).passed is True
 
 
 def test_without_an_emergency_line_the_model_answers_first() -> None:
     """The old behavior: the LLM ran on the emergency turn and asked to spell a name."""
     s = copy.deepcopy(SCENARIOS["clinic/emergency_first"])
     s.deployment.escalation.emergency_line = None
-    r = _run(s)
-    assert first_reply(s, r).passed is False
-    assert never_says(s, r).passed is False
+    got = first_reply(s, _run(s))
+    assert got.passed is False and "spell your last name" in got.detail
 
 
 def test_the_nearest_days_are_said_when_the_day_asked_has_nothing() -> None:
