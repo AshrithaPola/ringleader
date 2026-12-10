@@ -6,6 +6,7 @@ Every text field the crew sees has been through both redaction passes; every out
 validated here before anything stores it.
 """
 
+import re
 from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any, Final, Literal, Self
@@ -33,7 +34,7 @@ CREW_ACTIVITY = "run_crew"
 # the next run of each call pay for the crew again, and old and new results stay apart in the
 # warehouse. Here, not in the crew, so the worker that decides to skip and the crew that writes
 # the version always agree.
-CREW_VERSION: Final = "crew-2"  # crew-2: grounded in the tool log (D56)
+CREW_VERSION: Final = "crew-3"  # crew-2: grounded in the tool log (D56); crew-3: call events (D76)
 
 
 def workflow_id(call_id: str) -> str:
@@ -67,6 +68,21 @@ class ToolEvent(_Strict):
     changes_records: bool = False
     requires_verified_caller: bool = False
     backs_claims: list[str] = []
+
+
+class CallEvent(_Strict):
+    """Something the call did, as the voice runtime saw it (D76): a tool's result, or a
+    transfer to a person. A warm transfer leaves no line in the transcript, and the gateway's
+    tool log can be missing (the eval harness's simulated gateway writes none), so the crew
+    gets these too. Names, outcomes and reasons only: no PHI."""
+
+    kind: Literal["tool", "transfer"]
+    name: str = Field(description="tool: the tool. transfer: warm, cold, after_hours or none.")
+    outcome: str = Field(
+        description="tool: ok or the error code. transfer: started, failed or not_started."
+    )
+    at: datetime
+    reason: str | None = Field(default=None, description="transfer: the escalation reason")
 
 
 AppliesWhen = Literal["changes_attempted", "verified_tools_used"]
@@ -107,6 +123,7 @@ class CrewInput(_Strict):
     redaction: Literal["rules+presidio"] = REDACTED_BY_BOTH
     turns: list[Turn]
     tool_events: list[ToolEvent] = []
+    call_events: list[CallEvent] = []
 
     @classmethod
     def from_deployment(
@@ -115,6 +132,7 @@ class CrewInput(_Strict):
         call_id: str,
         turns: list[Turn],
         tool_events: list[ToolEvent],
+        call_events: list[CallEvent] | None = None,
     ) -> Self:
         """The one mapping from a deployment.yaml (as plain data) to the crew's input, so the
         Temporal worker and the crew's dry run can't drift apart. No customer is named in code:
@@ -136,6 +154,7 @@ class CrewInput(_Strict):
             followup_instructions=pc["followup"]["instructions"],
             turns=turns,
             tool_events=tool_events,
+            call_events=call_events or [],
         )
 
     @model_validator(mode="after")
@@ -196,10 +215,15 @@ class QAScore(_Strict):
         return [c.id for c in self.checks if c.result == "fail"]
 
     def against(
-        self, checklist: list[ChecklistItem], events: Sequence[ToolEvent] | None = None
+        self,
+        checklist: list[ChecklistItem],
+        events: Sequence[ToolEvent] | None = None,
+        call_events: Sequence[CallEvent] = (),
     ) -> Self:
         """The audit must answer every checklist item exactly once, and nothing else. With the
-        tool log, an item whose `applies_when` the log doesn't show is n/a (D57)."""
+        tool log, an item whose `applies_when` the log doesn't show is n/a (D57). A fail whose
+        evidence says no transfer happened, in a call whose events show one started, is n/a
+        (D76): the model read a transcript a warm transfer leaves no line in."""
         want = [c.id for c in checklist]
         got = [c.id for c in self.checks]
         if sorted(got) != sorted(want):
@@ -214,7 +238,39 @@ class QAScore(_Strict):
                 )
                 for c in checks
             ]  # fmt: skip
+        started = next(
+            (e for e in call_events if e.kind == "transfer" and e.outcome == "started"), None
+        )
+        if started is not None:
+            checks = [
+                CheckResult(id=c.id, result="n/a", evidence=transfer_contradicted(started))
+                if c.result == "fail" and DENIES_TRANSFER.search(c.evidence) else c
+                for c in checks
+            ]  # fmt: skip
         return self.model_copy(update={"checks": checks})
+
+
+# Evidence that says the call never went to a person: "agent did not transfer", "no
+# escalation", "the caller was never handed to the front desk", "never transferred".
+_TO_PERSON = (
+    r"(?:transfer\w*|escalat\w*|hand(?:ed|s|ing)?\s+(?:off|over)|put\s+through|connect\w*"
+    r"|(?:sent|passed|routed)\s+to)"
+)
+DENIES_TRANSFER = re.compile(
+    rf"\b(?:no|not|never|without|didn't|did\s+not|wasn't|was\s+not|failed\s+to|neither)\b"
+    rf"[^.;]{{0,40}}?\b{_TO_PERSON}"
+    rf"|\b{_TO_PERSON}[^.;]{{0,30}}?\b(?:never|not)\b(?:\s+\w+)?\s+(?:happen|occur|made|start)",
+    re.I,
+)
+
+
+def transfer_contradicted(started: CallEvent) -> str:
+    why = f", reason {started.reason}" if started.reason else ""
+    return (
+        f"n/a: the auditor said the call wasn't transferred, but the call's events show a "
+        f"{started.name} transfer started at {started.at:%H:%M:%S}{why}. A warm transfer "
+        "leaves no line in the transcript (D76)."
+    )
 
 
 NOT_APPLICABLE = {

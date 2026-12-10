@@ -123,6 +123,8 @@ class BaseFlow:
         self.on_note: Callable[[str, Any], None] | None = None
         # Lines spoken straight to TTS, for the transcript (text, kind).
         self.on_spoken: Callable[[str, str], Any] | None = None
+        # Tool results and transfers (kind, name, outcome, reason), for the crew (D76).
+        self.on_event: Callable[..., Any] | None = None
         self.transfer, self.warm_transfer = transfer, warm_transfer
         self._now = now or (lambda: datetime.now(ZoneInfo(d.business_hours.timezone)))
         # What this call has established, for the output guardrail (D39).
@@ -284,7 +286,17 @@ class BaseFlow:
         )
 
     def _absorb(self, tool: str, result: dict[str, Any], fm: FlowManager) -> None:
+        self.evidence.record_tool(tool, result)  # looked up before the call: no call event
+
+    def _record(self, tool: str, result: dict[str, Any]) -> None:
+        """A gateway result: evidence for the guardrail (D39) and a call event (D76)."""
         self.evidence.record_tool(tool, result)
+        error = result.get("error")
+        self._event("tool", tool, str(error) if error else "ok")
+
+    def _event(self, kind: str, name: str, outcome: str, reason: str | None = None) -> None:
+        if self.on_event is not None:
+            self.on_event(kind, name, outcome, reason)
 
     # -- nodes -----------------------------------------------------------------------------
 
@@ -362,15 +374,18 @@ class BaseFlow:
         if summary:
             body["summary"] = summary[:300]
         handoff = await call_tool(self.client, "escalate_to_human", body)  # audited at the gateway
-        self.evidence.record_tool("escalate_to_human", handoff)
+        self._record("escalate_to_human", handoff)
         if "handoff_message" in handoff:
             fm.state["handoff_message"] = handoff["handoff_message"]
         if not is_open(self.d.business_hours, self._now()):
+            self._event("transfer", "after_hours", "not_started", reason)
             return self.after_hours(emergency=reason == "emergency")
         if not (self.warm_transfer or self.transfer):
+            self._event("transfer", "none", "not_started", reason)
             return self.no_transfer()
         # Started here, not as a node action: Flows waits for a node's function actions to cross
         # the pipeline, and moving the call ends the pipeline. The transfer node stops Ava talking.
+        self._event("transfer", "warm" if self.warm_transfer else "cold", "started", reason)
         self._spawn(self._run_transfer(fm, self.briefing(fm, reason, summary)))
         return self.transfer_node()
 
@@ -388,6 +403,7 @@ class BaseFlow:
         except Exception as e:
             TRANSFERS.labels(self.d.customer.id, kind, "failed").inc()
             logger.error("transfer failed", error=type(e).__name__)
+            self._event("transfer", kind, "failed")
             fm.state["escalated"] = False
             await fm.set_node_from_config(self.no_transfer())
 
@@ -424,6 +440,7 @@ class BaseFlow:
         TURN_LATENCY.labels(self.d.customer.id, "retrieval").observe(total_ms / 1000)
         if total_ms > budget:
             logger.warning("retrieval over budget", total_ms=round(total_ms), budget_ms=budget)
+        self._event("tool", "search_knowledge", str(result.get("error") or "ok"))
         if "error" in result:
             return result, None
         for c in chunks:
@@ -672,7 +689,7 @@ class ConfigFlow(BaseFlow):
             result = await call_tool(self.client, tool, body)
             if entry.get("verifies") and result.get("verified") is False:
                 self._failed.add(_key(tool, body))
-            self.evidence.record_tool(tool, result)
+            self._record(tool, result)
             self._remember(tool, result, fm)
             if entry.get("verifies"):
                 target, verified = spec.on_verified, result
@@ -821,7 +838,7 @@ class ConfigFlow(BaseFlow):
         body = search_body(search.args, day, day, part)
         logger.info("searching the day the caller named", node=name, part_of_day=part)
         result = await call_tool(self.client, search.tool, body)
-        self.evidence.record_tool(search.tool, result)
+        self._record(search.tool, result)
         self._remember(search.tool, result, fm)
         if "error" in result:
             return None
@@ -880,7 +897,7 @@ class ConfigFlow(BaseFlow):
         result = await call_tool(
             self.client, search.tool, search_body(search.args, start, end, part)
         )
-        self.evidence.record_tool(search.tool, result)
+        self._record(search.tool, result)
         if "error" in result:
             return None
         self._remember(search.tool, result, fm)

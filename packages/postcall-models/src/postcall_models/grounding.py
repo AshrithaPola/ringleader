@@ -53,6 +53,19 @@ class Event(Protocol):
     def backs_claims(self) -> list[str]: ...
 
 
+class Happened(Protocol):
+    """A runtime call event (CallEvent, D76)."""
+
+    @property
+    def kind(self) -> str: ...
+    @property
+    def name(self) -> str: ...
+    @property
+    def outcome(self) -> str: ...
+    @property
+    def reason(self) -> str | None: ...
+
+
 def done(events: Iterable[Event]) -> list[str]:
     """Claims a successful tool in this call backs, in the order they first happened."""
     out: list[str] = []
@@ -67,8 +80,9 @@ def changed_records(events: Iterable[Event]) -> bool:
     return any(e.changes_records and e.outcome == "ok" for e in events)
 
 
-def facts(events: Sequence[Event]) -> str:
-    """The call's outcome as the tool log has it, for the crew's prompts."""
+def facts(events: Sequence[Event], call_events: Sequence[Happened] = ()) -> str:
+    """The call's outcome as the tool log has it, and any transfer to a person the runtime
+    recorded (D76), for the crew's prompts."""
     ok = [e.tool for e in events if e.changes_records and e.outcome == "ok"]
     failed = [f"{e.tool} ({e.outcome})" for e in events if e.changes_records and e.outcome != "ok"]
     lines = []
@@ -82,7 +96,22 @@ def facts(events: Sequence[Event]) -> str:
         )
     if failed:
         lines.append(f"Tried but did not succeed: {', '.join(failed)}.")
+    lines += [transfer_fact(e) for e in call_events if e.kind == "transfer"]
     return "\n".join(lines)
+
+
+TRANSFER_OUTCOMES = {
+    "started": "was started: the call went to a person (a warm transfer leaves no line in the "
+    "transcript)",
+    "failed": "failed: the call stayed with the assistant",
+    "not_started": "was not started (closed, or no transfer available)",
+}
+
+
+def transfer_fact(e: Happened) -> str:
+    why = f" (reason: {e.reason})" if e.reason else ""
+    how = TRANSFER_OUTCOMES.get(e.outcome, e.outcome)
+    return f"A {e.name.replace('_', ' ')} transfer to a person{why} {how}."
 
 
 def claims_in(text: str) -> list[str]:

@@ -1,17 +1,20 @@
 """The booking path's rules (readback.py): read-backs from the gateway's data, a clear yes,
 and the caller's spelling over what the LLM heard."""
 
+from datetime import date
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from voice_runtime.config import DeploymentConfigError, load_deployment
+from voice_runtime.flows import search_body
 from voice_runtime.readback import (
     ReadbackError,
     confirmed,
     match_time,
     named_times,
+    nearest_line,
     prefer_spelling,
     render,
     spelled_words,
@@ -196,3 +199,44 @@ def test_a_note_cannot_reuse_a_pick_argument(tmp_path: Path) -> None:
            "          # A reply naming")  # fmt: skip
     with pytest.raises(DeploymentConfigError, match=r"notes\.slot_id: already a pick"):
         load_deployment(_with(tmp_path, old, new))
+
+
+# -- the nearest days with openings (D74) -----------------------------------------------------
+
+ARGS = "args: { date_from: day_from, date_to: day_to, part_of_day: part_of_day }"
+
+
+@pytest.mark.parametrize(
+    ("new", "problem"),
+    [
+        ("args: { date_from: day, part_of_day: part_of_day }",
+         r"nearest_days: needs day_from and day_to in args"),
+        ("args: { date_from: day_from, part_of_day: part_of_day }",
+         r"day_from and day_to go together"),
+        ("args: { part_of_day: part_of_day }", r"one field must take the day"),
+    ],
+)  # fmt: skip
+def test_the_loader_checks_day_search_args(tmp_path: Path, new: str, problem: str) -> None:
+    with pytest.raises(DeploymentConfigError, match=problem):
+        load_deployment(_with(tmp_path, ARGS, new))
+
+
+def test_search_body_maps_the_range_to_the_tools_fields() -> None:
+    args = {"date_from": "day_from", "date_to": "day_to", "part_of_day": "part_of_day"}
+    monday, friday = date(2030, 3, 4), date(2030, 3, 8)
+    assert search_body(args, monday, friday, None) == {
+        "date_from": "2030-03-04", "date_to": "2030-03-08"}  # fmt: skip
+    assert search_body({"on": "day", "part_of_day": "part_of_day"}, friday, friday, "morning") == {
+        "on": "2030-03-08", "part_of_day": "morning"}  # fmt: skip
+
+
+def test_the_nearest_line_names_the_day_asked_and_the_days_found() -> None:
+    friday = date(2030, 3, 8)
+    assert nearest_line(friday, "morning", [date(2030, 3, 5), date(2030, 3, 11)]) == (
+        "There's nothing open on Friday, March 8th in the morning. The nearest days with "
+        "openings are Tuesday, March 5th and Monday, March 11th. Would one of those work?"
+    )
+    assert nearest_line(friday, None, [date(2030, 3, 7)]) == (
+        "There's nothing open on Friday, March 8th. The nearest day with openings is "
+        "Thursday, March 7th. Would that work?"
+    )
