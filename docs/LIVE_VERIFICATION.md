@@ -458,6 +458,53 @@ Notes:
   (`first_reply`) has the real order. The crew read the stored order; caller turns are now
   stored by when they started (D77).
 
+2026-12-10, 12:02–12:15 EST, `make live-tonight` on gpt-oss-120b (Groq free plan), on main
+after D80 (#80), with `make up` healthy (Postgres, gateway, Temporal, Prometheus). Only
+`interruption` and `no_availability`, capped at 60,000 tokens: Groq still counted the previous
+night's ~118k. No 429s, so nothing was cut short. `slot_taken`: not run, left for after 21:30.
+
+| scenario | result | ttfa p50 / p95 | LLM tokens (in / out) | throttling |
+|---|---|---|---|---|
+| `interruption` | fail: never booked | 975 / 975 ms | 18,394 / 401 | 84 s held |
+| `no_availability` | fail: verification failed, then escalated; never booked | 1,110 / 10,220 ms | 15,069 / 592 | 37 s held |
+| `slot_taken` | not run (left for tonight after 21:30) | | | |
+
+Totals: 33,463 input and 993 output tokens by the evals' count (34,456; Groq's count runs
+about 1.5x). 121 s held by the per-minute limit, no 429s. $0.11, all Deepgram. Guardrail: no
+`reasoning_leak`, no `repeated_question`.
+
+Booking decisions, from the runtime log:
+- `interruption`:
+  - `verify_caller` succeeded.
+  - "Tuesday at ten." was searched and chosen in code (`choice made`: `book`, then
+    `choose_slot`), and the 10:00 read-back started.
+  - "Wait, no, the afternoon one." cut the read-back off: `barge-in: Ava interrupted`,
+    `why: words`, 3 counted. So the barge-in worked.
+  - Flux then committed the line twice: a 3-word turn, then the 5-word one 3 s later. The
+    first went to the model, which left the read-back for `offer_slots`. The afternoon choice
+    was never made in code. The model named a time that wasn't offered, and the guardrail
+    replaced it (`time`, `time_not_offered`).
+  - "Yes, two PM." got the 2:00 PM read-back, but the script's next line, "That's all.", isn't
+    a yes. The model then said "booked" with no tool call; the guardrail replaced it (`action`,
+    `no_tool_result`). `book_appointment` was never called.
+- `no_availability`:
+  - Flux heard "born January second, nineteen eighty" as "nineteen eight", so `verify_caller`
+    found no match.
+  - Ava asked again (three questions in one reply), but the scripted caller went on with
+    "Friday, please". The model escalated (`escalate_to_human`), so the slot search (D74) was
+    never reached.
+  - After the scripted lines ran out, Flux stalled three times and the call ended with the
+    fallback line. Same as the 12-09 run; no score depends on it.
+
+Notes:
+- Not fixed in this change. Two things to look at:
+  - A same-turn re-commit by Flux ("Wait, no, the" then "Wait, no, the afternoon one") runs
+    the model on the fragment first. D80 drops a re-commit only for a turn answered with the
+    yield line.
+  - A misheard year in the date of birth ends verification for a scripted caller, who can't
+    answer the re-ask.
+- Barge-in itself held: the read-back was cut off by three real words.
+
 ---
 
 ## Step 4: phone and warm transfer
