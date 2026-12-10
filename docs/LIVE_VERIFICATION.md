@@ -70,10 +70,14 @@ Pipecat's dev runner (PR #1) and has only been tested with a loopback WebRTC cal
 speech services.
 
 **Basics (clinic)**
-- [ ] The opening includes the AI disclosure and the recording notice (D45), and talking over
+- [x] The opening includes the AI disclosure and the recording notice (D45), and talking over
       it doesn't cut it off. Afterwards, `select compliance from calls order by started_at desc
       limit 1` shows `"delivered": true`. Hang up during the opening on a second call: that
-      call shows `"delivered": false`. Have the customer approve both lines' wording.
+      call shows `"delivered": false`. *(verified on 20b, scripted caller, 2026-12-10: "Hi, I
+      need an appointment" said 1 s into the opening was held (`opening: caller words held`),
+      then handed on when the opening ended, and Ava answered it; `"delivered": true`. A
+      hang-up 3 s into the opening gave `"delivered": false`.)*
+- [ ] Have the customer approve both opening lines' wording.
 - [x] Ava's greeting plays; a two-way conversation works ("what are your hours?", "are you open
       now?"). FAQ answers come from the YAML. *(verified on 20b, scripted caller, 2026-12-09)*
 - [ ] Barge-in: two words interrupt Ava; "mm-hmm" doesn't; "stop" does.
@@ -87,8 +91,25 @@ speech services.
       `fillers_dont_interrupt`, `stop_wait_never_ends`, `no_text_turn_dropped`). The log now
       shows every barge-in decision (`barge-in: Ava interrupted` / `kept talking`) and when
       Ava started and stopped speaking. Retest on headphones.
-- [ ] `turn timing` JSON lines appear; http://localhost:8000/metrics shows
-      `ringleader_turn_latency_seconds`.
+      **Scripted retest, 2026-12-10 on 20b (live harness, Deepgram caller voice), from the
+      barge-in log:** "Mm-hmm" and "Yeah, okay" said while Ava was answering did not stop her
+      (`kept talking`, `why: fillers`; once Flux heard them as one turn, `why:
+      too_few_words`). "Wait, sorry" and "Stop. Wait." said mid-answer did stop her
+      (`interrupted`, `interrupt_word: wait` / `stop`), she said "Sure, go ahead." (`caller
+      asked Ava to wait; yielding`), and there was no goodbye and no `end_call`. Found along
+      the way, not yet fixed:
+      - The opening's held turn never logs `caller turn ended`, and its words are counted
+        again in the next turn. So an hours question asked right after is not treated as a
+        whole hours turn. The hours are read correctly from code, but then the model runs
+        too and adds a line (3 of 3 runs). The transcript also merges the two caller turns.
+      - Flux spelled "mm-hmm" as "Mhmm", which isn't in `FILLERS`, so it counted as a word.
+      - "Stop. Wait." was heard as "Stop. We": Ava yielded on "Stop.", then the full turn
+        ran the model and got a second reply ("Sure. What would you like to discuss?").
+      - On Groq's free plan, 20b's 8,000 tokens per minute throttled replies by up to a
+        minute, so this run needed the eval rate limiter.
+      The human box stays open: this shows the decisions, not how barge-in feels to a person.
+- [x] `turn timing` JSON lines appear; http://localhost:8000/metrics shows
+      `ringleader_turn_latency_seconds`. *(verified on 20b, scripted caller, 2026-12-10)*
 
 **Clinic graph with a real model** (the graph is in `deployment.yaml` since D31)
 - [ ] Ava asks for the name spelled out and the date of birth, reads them back, and calls
