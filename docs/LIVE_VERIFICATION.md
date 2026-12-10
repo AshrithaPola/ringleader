@@ -80,8 +80,16 @@ speech services.
 - [ ] Have the customer approve both opening lines' wording.
 - [x] Ava's greeting plays; a two-way conversation works ("what are your hours?", "are you open
       now?"). FAQ answers come from the YAML. *(verified on 20b, scripted caller, 2026-12-09)*
-- [ ] Barge-in: two words interrupt Ava; "mm-hmm" doesn't; "stop" does.
-      **Needs a real human test:** the scripted caller's interruption reached Ava (it was transcribed and escalated), but synthesized audio says nothing about how a person's
+- [x] Barge-in: two words interrupt Ava; "mm-hmm" doesn't; "stop" does. *(verified on 120b,
+      human call on headphones, 2026-12-10 11:35 EST, after D80; the caller reports everything
+      behaved correctly, and the barge-in log agrees: words said over the opening were held
+      and handed on as one turn of their own (`caller turn ended`, 10 words); "mm-hmm" /
+      "yeah, okay" mid-answer gave `kept talking`, `why: fillers`; "Stop. Wait." mid-answer
+      gave `interrupted`, `interrupt_word: stop`, then `caller asked Ava to wait; yielding`
+      and "Sure, go ahead." only, with no second reply, no goodbye and no `end_call`. Docker
+      wasn't running, so `search_knowledge` was unavailable and the call record wasn't saved;
+      neither touches barge-in.)*
+      **Before:** the scripted caller's interruption reached Ava (it was transcribed and escalated), but synthesized audio says nothing about how a person's
       barge-in feels.
       **First human test, 2026-12-09 22:45 EST on 20b: failed.** Talking over the opening didn't
       cut it off (call 1 `"delivered": true`; hanging up mid-opening gave `"delivered": false`),
